@@ -19,10 +19,11 @@ const files = {
   "likeness-text-only.json": { ckpt, faces: [], speed: { kind: "standard", ...S.standard } },
 };
 // FLUX.2 Klein 9B (what Likeness and Handy Adaptive send by default): text-to-image, and from 2 reference pictures.
+const kleinNeg = s.match(/const kleinNegativeDefault = "([^"]+)"/)[1];
 const klein = { unet: "pornmaster_flux2_klein_9b_turbo_fp8.safetensors", encoder: "qwen_3_8b_fp8mixed.safetensors", vae: "flux2-vae.safetensors", width: 896, height: 1152, seed: 123456, output: "SaveImage" };
 const kleinFiles = {
-  "klein-text-to-image.json": { ...klein, positive, steps: 4, cfg: 1 },
-  "klein-from-hearts.json": { ...klein, positive: "All people shown are adults. Image 2 shows the outfit (red satin slip dress): copy only its clothing onto the woman from image 1. Keep the person from image 1: same face, hair, eyes and body. New photo: mirror selfie in a hotel bathroom, phone visible, warm light.", steps: 4, cfg: 2, refs: ["likeness/hearted.png", "likeness/outfit.png"] },
+  "klein-text-to-image.json": { ...klein, positive: positive + " Each person has one head, one body, two arms, two legs and two hands with five fingers each, in natural proportions.", negative: kleinNeg, steps: 4, cfg: 1.3 },
+  "klein-from-hearts.json": { ...klein, positive: "All people shown are adults. Image 2 shows the outfit (red satin slip dress): copy only its clothing onto the woman from image 1. Keep the person from image 1: same face, hair, eyes and body. New photo: mirror selfie in a hotel bathroom, phone visible, warm light.", steps: 4, cfg: 2, negative: kleinNeg, refs: ["likeness/hearted.png", "likeness/outfit.png"] },
 };
 for (const [name, o] of Object.entries(kleinFiles)) {
   const g = KG(o);

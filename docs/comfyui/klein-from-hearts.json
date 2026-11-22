@@ -43,12 +43,16 @@
     }
   },
   "5": {
-    "class_type": "ConditioningZeroOut",
+    "class_type": "CLIPTextEncode",
     "inputs": {
-      "conditioning": [
-        "4",
+      "text": "extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, distorted face, bad anatomy, unnatural proportions, child, underage",
+      "clip": [
+        "2",
         0
       ]
+    },
+    "_meta": {
+      "title": "Negative prompt"
     }
   },
   "6": {

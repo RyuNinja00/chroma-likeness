@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.3.1";
+const manifestVersion = "3.4.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -579,7 +579,16 @@ function fitRatio(want, allowed) {
     .sort((a, b) => Math.abs(Math.log(value(a) / target)) - Math.abs(Math.log(value(b) / target)))[0] || want;
 }
 // Negative prompt for models whose schema has one; models without one get a short positive anatomy line.
-const defaultNegative = "extra limbs, extra arms, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, malformed anatomy, mutated body, duplicate person, cloned face, blurry, watermark, text, logo, child, underage";
+const defaultNegative = "extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, malformed anatomy, mutated body, distorted face, unnatural proportions, duplicate person, cloned face, blurry, watermark, text, logo, child, underage";
+// FLUX.2 Klein: Black Forest Labs says to describe what you want rather than list what you don't, and the distilled
+// model ignores a negative prompt at CFG 1. So Klein gets both: this positive anatomy line in every prompt, and a short,
+// targeted negative prompt, which only counts because Likeness samples Klein at CFG above 1 (see kleinSpeed).
+const kleinAnatomy = " Each person has one head, one body, two arms, two legs and two hands with five fingers each, in natural proportions.";
+const kleinNegativeDefault = "extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, distorted face, bad anatomy, unnatural proportions, child, underage";
+// The user's own negative prompt when they changed it in Settings; otherwise the Klein list above.
+function kleinNegative() {
+  return config.negative === undefined || String(config.negative).trim() === defaultNegative ? kleinNegativeDefault : String(config.negative).trim();
+}
 const anatomyHint = " Correct, natural anatomy: two arms, two hands with five fingers each.";
 function negativePrompt() {
   return config.negative === undefined ? defaultNegative : String(config.negative).trim();
@@ -1042,13 +1051,16 @@ const kleinEncoder = /qwen[-_]?3[-_]?8b/i;
 const kleinVae = /flux2[-_]?vae|full[-_]encoder[-_]small[-_]decoder|flux[-_]?2.*vae/i;
 // Distilled ("turbo") Klein: 4 steps. "Detailed" uses the finetune's 8-step, CFG 1.5 setting (more realistic skin).
 // Edits get CFG 2, as PornMaster's page recommends; base (undistilled) files need many more steps.
-function kleinSpeed(model, editing) {
+// CFG stays above 1 so the negative prompt takes effect (at CFG 1 the distilled model ignores it). Guides on Klein's
+// anatomy report fewer extra fingers around CFG 1.3-1.5, and far fewer extra limbs at 8 steps than 4 in complex poses,
+// so two-person pictures always get the 8-step setting.
+function kleinSpeed(model, editing, people = 1) {
   const base = /base/i.test(model) && !/turbo|distill/i.test(model);
   if (base) return { kind: "Klein base", steps: 24, cfg: 3.5 };
-  if (config.comfy?.klein === "detailed") return { kind: "Klein detailed", steps: 8, cfg: 1.5 };
-  return { kind: "Klein fast", steps: 4, cfg: editing ? 2 : 1 };
+  if (config.comfy?.klein === "detailed" || people > 1) return { kind: people > 1 ? "Klein two people" : "Klein detailed", steps: 8, cfg: 1.5 };
+  return { kind: "Klein fast", steps: 4, cfg: editing ? 2 : 1.3 };
 }
-function kleinGraph({ unet, encoder, vae, positive, width, height, seed, steps, cfg, refs = [], output = "PreviewImage" }) {
+function kleinGraph({ unet, encoder, vae, positive, negative = "", width, height, seed, steps, cfg, refs = [], output = "PreviewImage" }) {
   const g = {}, at = (id, class_type, inputs, title) => { g[id] = { class_type, inputs, ...(title ? { _meta: { title } } : {}) }; return id; };
   at("1", "UNETLoader", { unet_name: unet, weight_dtype: "default" }, "FLUX.2 Klein 9B");
   let model = ["1", 0];
@@ -1056,7 +1068,9 @@ function kleinGraph({ unet, encoder, vae, positive, width, height, seed, steps, 
   at("2", "CLIPLoader", { clip_name: encoder, type: "flux2", device: "default" }, "Text encoder (Qwen3 8B)");
   at("3", "VAELoader", { vae_name: vae }, "FLUX.2 VAE");
   at("4", "CLIPTextEncode", { text: positive, clip: ["2", 0] }, "Prompt");
-  at("5", "ConditioningZeroOut", { conditioning: ["4", 0] });
+  // Above CFG 1 the negative prompt counts, so encode it; at CFG 1 it would be ignored, so use the template's zero-out.
+  if (cfg > 1 && negative) at("5", "CLIPTextEncode", { text: negative, clip: ["2", 0] }, "Negative prompt");
+  else at("5", "ConditioningZeroOut", { conditioning: ["4", 0] });
   let pos = ["4", 0], neg = ["5", 0];
   refs.forEach((name, i) => {
     const n = 20 + i * 10;
@@ -1083,15 +1097,16 @@ function kleinProblem() {
   if (!k.vae) return "the VAE flux2-vae.safetensors is missing from ComfyUI/models/vae";
   return "";
 }
-async function kleinImage(prompt, model, width, height, references, address = comfyAddress(), timeoutMs = 600000) {
+async function kleinImage(prompt, model, width, height, references, address = comfyAddress(), timeoutMs = 600000, people = 1) {
   if (!address) throw Error("Enter ComfyUI’s address in Settings (for example " + comfyGuess() + ").");
   if (!comfyCatalog.ready || comfyCatalog.address !== address) await loadComfyCatalog(true, address);
   const problem = kleinProblem();
   if (problem) throw Error("FLUX.2 Klein can’t run yet: " + problem + ".");
-  const speed = kleinSpeed(model, references.length > 0);
+  const speed = kleinSpeed(model, references.length > 0, people);
   const refs = [];
   for (const b of references) refs.push(await comfyUpload(b, address));
-  const graph = kleinGraph({ unet: model, encoder: comfyCatalog.klein.encoder, vae: comfyCatalog.klein.vae, positive: String(prompt), width, height,
+  const positive = /two arms, two legs/.test(prompt) ? String(prompt) : String(prompt).slice(0, 1900) + kleinAnatomy;
+  const graph = kleinGraph({ unet: model, encoder: comfyCatalog.klein.encoder, vae: comfyCatalog.klein.vae, positive, negative: kleinNegative(), width, height,
     seed: Math.floor(Math.random() * 2 ** 32), steps: speed.steps, cfg: speed.cfg, refs });
   return comfyRun(graph, address, model + " · " + speed.kind + " (" + speed.steps + " steps, CFG " + speed.cfg + ") · " + refs.length + " reference picture" + (refs.length === 1 ? "" : "s"), timeoutMs);
 }
@@ -1110,7 +1125,8 @@ function comfyPrompt(scene, traits, pair, raw, limit = 1500) {
   return text;
 }
 async function comfyRender({ scene, reference, hearts, pair, traits, raw, model, width, height, address, caption }) {
-  const positive = comfyPrompt(scene, traits, pair, raw, comfyCatalog.meta.get(model)?.maxPrompt || 1500);
+  let positive = comfyPrompt(scene, traits, pair, raw, comfyCatalog.meta.get(model)?.maxPrompt || 1500);
+  if (comfySpeed(model).cfg <= 1.5 && !raw) positive = positive.slice(0, 1500 - anatomyHint.length) + anatomyHint;
   const faces = reference && !pair ? [reference, ...(hearts || []).filter(Boolean)].slice(0, 3) : [];
   const sides = pair && reference && pair.blob ? { left: reference, right: pair.blob } : null;
   const { blob, cost } = await comfyImage({ positive, negative: negativePrompt() || "", model, width, height, faces, pair: sides, address });
@@ -1444,7 +1460,7 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   const sentRefs = reference ? [reference, ...moreHearts, ...(pair ? [pair.blob] : []), ...extras.map((o) => o.blob)].slice(0, cap) : [];
   if (submitted.length > limit) throw Error("Shorten the scene to fit the " + limit + "-character prompt limit of " + model + ".");
   const { blob, cost } = onKlein
-    ? await kleinImage(submitted, model, width, height, sentRefs, token)
+    ? await kleinImage(submitted, model, width, height, sentRefs, token, undefined, pair ? 2 : 1)
     : imageProvider() === "runware"
     ? await runwareImage(submitted, model, ratio, width, height, sentRefs, token)
     : await spicyImage(submitted, model, ratio, width, height, sentRefs, token);
@@ -2249,7 +2265,7 @@ const draftKeys = { spicyapi: "", runware: "", comfyui: "" };
 const comfyBox = node("div");
 settings.append(comfyBox);
 const comfyKleinSelect = label(comfyBox, "FLUX.2 Klein · quality", node("select"));
-options(comfyKleinSelect, [["fast", "Fast · 4 steps (CFG 1 for new pictures, 2 for pictures from hearts)"], ["detailed", "Detailed · 8 steps, CFG 1.5, more realistic skin, about twice the time"]]);
+options(comfyKleinSelect, [["fast", "Fast · 4 steps (CFG 1.3 for new pictures, 2 from hearts; two people always get 8 steps)"], ["detailed", "Detailed · 8 steps, CFG 1.5: best anatomy and more realistic skin, about twice the time"]]);
 const comfySpeedSelect = label(comfyBox, "Lustify / SDXL checkpoints · sampler settings", node("select"));
 options(comfySpeedSelect, [["auto", "Auto · from the checkpoint’s name (DMD2, Lightning or standard)"], ...Object.entries(comfySpeeds).map(([id, v]) => [id, v.label])]);
 const comfyLikenessSelect = label(comfyBox, "Lustify / SDXL · how strongly hearted faces are held (IPAdapter)", node("select"));
