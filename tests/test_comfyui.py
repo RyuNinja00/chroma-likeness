@@ -42,7 +42,7 @@ def validate(graph):
             if k not in REQUIRED[ct] + OPTIONAL.get(ct, []): errs.append("%s %s: unexpected input %s" % (nid, ct, k))
             if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and v[0] not in graph: errs.append("%s: link to missing node %s" % (nid, v[0]))
         if ct == "CheckpointLoaderSimple" and n["inputs"]["ckpt_name"] not in CKPTS: errs.append("ckpt_name: value_not_in_list")
-        if ct == "UNETLoader" and n["inputs"]["unet_name"] not in UNETS: errs.append("unet_name: value_not_in_list")
+        if ct == "UNETLoader" and (not comfy["klein"] or n["inputs"]["unet_name"] not in UNETS): errs.append("unet_name: value_not_in_list")
         if ct == "CLIPLoader" and (n["inputs"]["clip_name"] not in ENCODERS or n["inputs"]["type"] != "flux2"): errs.append("clip_name: value_not_in_list")
         if ct == "VAELoader" and n["inputs"]["vae_name"] not in VAES: errs.append("vae_name: value_not_in_list")
     return errs
@@ -232,8 +232,17 @@ async def main():
         await click("Generate and post", 3000); e = await out(); print("NO ENCODER:", e)
         check("missing text encoder explained", "qwen_3_8b_fp8mixed" in e and "text_encoders" in e, e)
         comfy["encoder"] = True
+        # ComfyUI started after Marinara: the extension's list is stale; the next picture reads it again by itself
+        await page.evaluate("0")
+        gN = len(comfy["graphs"])
+        await click("Generate and post", 4000); e = await out(); print("STALE LIST, NO REFRESH:", e)
+        check("stale model list re-read before the picture (no Refresh needed)", len(comfy["graphs"]) == gN + 1 and "UNETLoader" in [n["class_type"] for n in comfy["graphs"][-1].values()], e)
+        comfy["klein"] = False
+        await click("Generate and post", 3000); e = await out(); print("KLEIN REMOVED:", e)
+        check("a model that vanished is explained", "can’t find a FLUX.2 Klein file" in e, e)
+        comfy["klein"] = True
 
-        check("every graph valid", all(not validate(g) for g in comfy["graphs"] if any(n["class_type"].startswith("IPAdapter") for n in g.values()) is False) and len(comfy["graphs"]) >= 8)
+        check("every graph valid", all(not validate(g) for g in comfy["graphs"][:-1] if any(n["class_type"].startswith("IPAdapter") for n in g.values()) is False) and len(comfy["graphs"]) >= 8)
         errors = await page.evaluate("__errors")
         print("UPLOADS:", comfy["uploads"], "| GRAPHS:", len(comfy["graphs"]))
         await page.evaluate("document.querySelector('#chroma-likeness-panel').scrollTop=0")

@@ -5,7 +5,8 @@ rem makes a "Start ComfyUI for Likeness" shortcut that phones on your Tailscale 
 rem port 8188 for your Tailscale and home network only. Safe to run again: it skips what is already there.
 setlocal
 title ComfyUI setup for Likeness
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText('%~f0'); $i=$s.IndexOf('#'+'PS1START'); iex $s.Substring($i)"
+set "LIKENESS_SETUP=%~f0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$s=[IO.File]::ReadAllText($env:LIKENESS_SETUP); $i=$s.IndexOf('#'+'PS1START'); iex $s.Substring($i)"
 echo.
 pause
 exit /b
@@ -36,10 +37,11 @@ Say ''
 # ---------------------------------------------------------------- 1. find or install ComfyUI
 $portable = $null
 $desktopModels = $null
+$docs = [Environment]::GetFolderPath('MyDocuments')
 $candidates = @(
     "$env:USERPROFILE\ComfyUI_windows_portable", "C:\ComfyUI_windows_portable", "C:\AI\ComfyUI_windows_portable",
     "D:\ComfyUI_windows_portable", "D:\AI\ComfyUI_windows_portable", "$env:USERPROFILE\Desktop\ComfyUI_windows_portable",
-    "$env:USERPROFILE\Downloads\ComfyUI_windows_portable", "$env:USERPROFILE\Documents\ComfyUI_windows_portable"
+    "$env:USERPROFILE\Downloads\ComfyUI_windows_portable", "$docs\ComfyUI_windows_portable", "$env:USERPROFILE\Documents\ComfyUI_windows_portable"
 )
 foreach ($c in $candidates) { if (Test-Path "$c\ComfyUI\main.py") { $portable = $c; break } }
 if (-not $portable) {
@@ -50,7 +52,7 @@ if (-not $portable) {
         if ($found) { $portable = $found.FullName; break }
     }
 }
-if (-not $portable -and (Test-Path "$env:USERPROFILE\Documents\ComfyUI\models")) { $desktopModels = "$env:USERPROFILE\Documents\ComfyUI\models" }
+if (-not $portable) { foreach ($d in @("$docs\ComfyUI\models", "$env:USERPROFILE\Documents\ComfyUI\models")) { if (-not $desktopModels -and (Test-Path $d)) { $desktopModels = $d } } }
 
 if ($portable) {
     Say "Found ComfyUI (portable) at $portable" Green
@@ -95,7 +97,7 @@ if ($portable -and (Test-Path "$portable\update\update.py")) {
     Push-Location "$portable\update"
     try { & "$portable\python_embeded\python.exe" .\update.py "..\ComfyUI\" 2>&1 | Out-Null } catch { Say "  Update skipped: $($_.Exception.Message)" Yellow }
     Pop-Location
-    Say 'Updating ComfyUI''s Python packages...'
+    Say 'Updating ComfyUI''s Python packages (can take a few minutes with no output)...'
     try { & "$portable\python_embeded\python.exe" -s -m pip install -q -r "$portable\ComfyUI\requirements.txt" 2>&1 | Out-Null } catch { Say "  Package update skipped: $($_.Exception.Message)" Yellow }
 }
 $models = $desktopModels
@@ -134,8 +136,21 @@ function Get-Model($name, $dest, $urls, $minBytes, $auth) {
     return $false
 }
 
+# Look up the newest "turbo fp8" version of PornMaster Flux2 Klein (not int8, which needs a custom node);
+# fall back to V4 turbo fp8 (version 2973304) if Civitai can't be asked.
+$kleinUrls = @()
+if (-not (Test-Path $kleinFile)) {
+    foreach ($site in 'https://civitai.com', 'https://civitai.red') {
+        try {
+            $info = Invoke-RestMethod -Uri "$site/api/v1/models/2382648" -Headers @{ Authorization = "Bearer $civitaiKey"; 'User-Agent' = 'likeness-setup' } -TimeoutSec 30
+            $v = $info.modelVersions | Where-Object { $_.name -match 'turbo' -and $_.name -match 'fp8' -and $_.name -notmatch 'int8|bf16' } | Select-Object -First 1
+            if ($v) { Say "  Newest version on Civitai: $($v.name) (id $($v.id))"; $kleinUrls += "$site/api/download/models/$($v.id)"; break }
+        } catch { }
+    }
+}
+$kleinUrls += @('https://civitai.com/api/download/models/2973304', 'https://civitai.red/api/download/models/2973304')
 $ok = $true
-$r = Get-Model 'FLUX.2 Klein 9B (PornMaster V4 turbo, fp8, ~9 GB)' $kleinFile @('https://civitai.com/api/download/models/2973304', 'https://civitai.red/api/download/models/2973304') 5GB $civitaiKey
+$r = Get-Model 'FLUX.2 Klein 9B (PornMaster turbo, fp8, ~9 GB)' $kleinFile $kleinUrls 5GB $civitaiKey
 if (-not $r) {
     $ok = $false
     Say '  The Klein model did not download (a wrong or missing Civitai key, or Civitai is busy).' Yellow
@@ -177,20 +192,27 @@ if ($portable) {
     } catch { Say "Made $start (start ComfyUI with it)." Green }
 } else {
     Say ''
-    Say 'ComfyUI Desktop: open its Settings -> Server-Config and set:' Yellow
-    Say '  Host: 0.0.0.0     Enable CORS header: *     Port: 8188     then restart ComfyUI.' Yellow
+    Say 'ComfyUI Desktop: in its Settings -> Server-Config, set the listen address (Host) to 0.0.0.0, turn on the CORS header with *,' Yellow
+    Say '  keep port 8188 and restart ComfyUI. If those settings are missing, install the portable version instead: move' Yellow
+    Say '  the Documents\ComfyUI folder aside and run this setup again.' Yellow
 }
 
 Say ''
 Say 'Opening port 8188 for your Tailscale and home network only (Windows asks for permission once)...'
-$rule = "New-NetFirewallRule -DisplayName 'ComfyUI for Likeness (8188)' -Direction Inbound -Protocol TCP -LocalPort 8188 -Action Allow -Profile Any -RemoteAddress 100.64.0.0/10,LocalSubnet -ErrorAction SilentlyContinue | Out-Null"
+$rule = "New-NetFirewallRule -DisplayName 'ComfyUI for Likeness (8188)' -Direction Inbound -Protocol TCP -LocalPort 8188 -Action Allow -Profile Any -RemoteAddress @('100.64.0.0/10','LocalSubnet') | Out-Null"
+$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($rule))
 if (-not (Get-NetFirewallRule -DisplayName 'ComfyUI for Likeness (8188)' -ErrorAction SilentlyContinue)) {
-    try { Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', $rule } catch { Say '  Skipped. If the phone cannot reach ComfyUI, allow Python through Windows Firewall when it asks.' Yellow }
+    try { Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList "-NoProfile -EncodedCommand $encoded" } catch { }
 }
+if (Get-NetFirewallRule -DisplayName 'ComfyUI for Likeness (8188)' -ErrorAction SilentlyContinue) { Say '  [ok] Port 8188 is open to Tailscale and your home network.' Green }
+else { Say '  The firewall rule was not added (permission declined?). Run the setup again, or allow Python when Windows asks.' Yellow }
+# A "block" rule for Python (from clicking Cancel on an earlier Windows Firewall prompt) beats any "allow" rule.
+$blocks = Get-NetFirewallRule -Direction Inbound -Action Block -Enabled True -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*python*' }
+if ($blocks) { Say '  Windows Firewall has a rule BLOCKING Python. Open "Windows Defender Firewall with Advanced Security" -> Inbound Rules, and delete the "python" rules marked with a red circle.' Yellow }
 
 Say ''
 if ($ok) { Say '=== Done ===' Green } else { Say '=== Almost done: fix the items in yellow above, then run this setup again ===' Yellow }
-Say '1. Start ComfyUI with the "Start ComfyUI for Likeness" shortcut and leave its window open.'
+Say '1. Start ComfyUI with the "Start ComfyUI for Likeness" shortcut and leave its window open. If Windows Firewall asks, tick Private and Public and click Allow (never Cancel).'
 if ($tsIp) {
     Say "2. In Chroma Likeness and Handy Adaptive, the ComfyUI address is:  http://$($tsIp):8188" Cyan
     Say '   (If Marinara runs on this same PC, the extensions fill this in by themselves.)'

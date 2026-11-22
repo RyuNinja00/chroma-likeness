@@ -800,6 +800,8 @@ function comfyLikeness() {
 function comfyJson(path, opts = {}, address = comfyAddress()) {
   if (!address) throw Error("Enter ComfyUI’s address in Settings (for example " + comfyGuess() + ").");
   return request(address + path, { credentials: "omit", ...opts }).then((r) => r.json()).catch((e) => {
+    if (/Could not reach/.test(e.message) && location.protocol === "https:" && /^http:/i.test(address))
+      throw Error("This Marinara page is opened over https, so the browser blocks ComfyUI’s plain http address (" + address + "). Open Marinara with its http:// address (for example the Tailscale IP), or serve ComfyUI over https too.");
     if (/Could not reach/.test(e.message))
       throw Error("Could not reach ComfyUI at " + address + ". Check that it is running, that it was started with --listen --enable-cors-header, and that this address opens ComfyUI in the phone’s browser.");
     throw e;
@@ -920,7 +922,10 @@ function comfyGraph({ ckpt, positive, negative, width, height, seed, speed, like
 async function comfyUpload(blob, address) {
   const x = await portableImage(blob);
   const f = new FormData();
-  f.append("image", new File([dataUriBlob("data:" + x.mime + ";base64," + x.bytes)], "likeness-" + uid() + (x.mime === "image/png" ? ".png" : ".jpg"), { type: x.mime }));
+  // Named by content, so the same heart overwrites one file instead of piling up in ComfyUI's input folder.
+  let h = 2166136261;
+  for (let i = 0; i < x.bytes.length; i += 7) h = Math.imul(h ^ x.bytes.charCodeAt(i), 16777619) >>> 0;
+  f.append("image", new File([dataUriBlob("data:" + x.mime + ";base64," + x.bytes)], "likeness-" + h.toString(36) + "-" + x.bytes.length.toString(36) + (x.mime === "image/png" ? ".png" : ".jpg"), { type: x.mime }));
   f.append("subfolder", "likeness");
   f.append("overwrite", "true");
   const r = await comfyJson("/upload/image", { method: "POST", body: f }, address);
@@ -1344,6 +1349,15 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   if (!model) throw Error("Choose a " + imageProviderNames[imageProvider()] + " image model in Settings and save it.");
   const clean = prompt.trim();
   if (!clean) throw Error("Enter an image prompt.");
+  // ComfyUI started after Marinara (or a model was added): its list is out of date, so read it again first.
+  // Also when something was missing last time (a file, IPAdapter): it may be fixed now, without pressing Refresh.
+  const known = imageProvider() === "comfyui" && comfyCatalog.meta.get(model);
+  if (imageProvider() === "comfyui" && (!known || (known.klein && !known.edit) || ((reference || pair) && !known.klein && !known.edit))) {
+    await loadComfyCatalog(true, token || comfyAddress()).catch(() => {});
+    if (!comfyCatalog.meta.has(model)) throw Error(comfyCatalog.error ? "ComfyUI: " + comfyCatalog.error : "ComfyUI has no model called " + model + ". Press Refresh model lists in Settings and choose one.");
+    await adoptKlein();
+    for (const p of Object.values(pickers)) if (imageRoles.has(p.role) && !p.touched) p.fill(modelFor(p.role));
+  }
   const meta = modelMeta(model);
   // ComfyUI without IPAdapter: still make the picture, from the written appearance notes alone.
   const onKlein = imageProvider() === "comfyui" && Boolean(meta?.klein);
@@ -2689,7 +2703,7 @@ button(controls, "Check connection (free)", async () => {
   for (const l of lines) logStep("Check connection: " + l, /^[✗⚠]/.test(l) ? "warn" : "info");
   note(lines.join("\n"));
 });
-button(controls, "Test generation + edit (2 paid image calls)", async () => {
+button(controls, "Test generation + edit (2 image calls, free on ComfyUI)", async () => {
   const gen = pickers.gen.value, edit = pickers.edit.value;
   if (!keyInput.value.trim()) throw Error(imageProviderSelect.value === "comfyui" ? "Enter ComfyUI’s address first." : "Enter your " + imageProviderNames[imageProviderSelect.value] + " key first.");
   clearTests();
