@@ -9,7 +9,7 @@ const check = (name, ok, extra = "") => { console.log((ok ? "✓ " : "✗ FAIL "
 const env = `let config = {}; const own = "chroma-likeness"; const adultAnchor = "All people shown are adults.";
 function withoutSelfieNote(x){return x}`;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + line("const comfyFacePreset") + span("const comfySpeeds", "function comfyLikeness") + grab("function comfyGraph(") + grab("function comfyPrompt(") + grab("function madeByImageModel(") +
+eval(env + span("const kleinName", "function kleinSpeed") + grab("function kleinSpeed(") + grab("function kleinGraph(") + ";globalThis.KG=kleinGraph;globalThis.KS=kleinSpeed;" + line("const comfyFacePreset") + span("const comfySpeeds", "function comfyLikeness") + grab("function comfyGraph(") + grab("function comfyPrompt(") + grab("function madeByImageModel(") +
   ";globalThis.G=comfyGraph;globalThis.P=comfyPrompt;globalThis.S=comfySpeed;globalThis.M=madeByImageModel;globalThis.setCfg=(c)=>{config=c};");
 
 const std = S("lustifySDXLNSFW_olt.safetensors"), dmd = S("lustify_endgameDMD2.safetensors"), light = S("x_lightning.safetensors");
@@ -38,6 +38,18 @@ const pair = P("at a bar", "red bob", { first: "Alex", second: "Sam", traits: "b
 check("pair prompt places each person", pair.includes("On the left: Alex, red bob") && pair.includes("On the right: Sam, black curls"));
 check("raw prompt has no anchor", !P("an apple", "", null, true).includes("adults"));
 
+// FLUX.2 Klein
+let kg = KG({ unet: "pm_klein_9b_turbo_fp8.safetensors", encoder: "qwen_3_8b_fp8mixed.safetensors", vae: "flux2-vae.safetensors", positive: "p", width: 896, height: 1152, seed: 1, steps: 4, cfg: 1 });
+check("Klein text-to-image: no references, core nodes only", !kinds(kg).includes("ReferenceLatent") && kinds(kg).includes("SamplerCustomAdvanced") && kg["10"].inputs.positive[0] === "4" && links(kg));
+kg = KG({ unet: "x.safetensors", encoder: "e", vae: "v", positive: "p", width: 896, height: 1152, seed: 1, steps: 4, cfg: 2, refs: ["a.png", "b.png", "c.png", "d.png"] });
+const rl = Object.entries(kg).filter(([, n]) => n.class_type === "ReferenceLatent");
+check("Klein with 4 references: chained in order on both sides", rl.length === 8 && kg["10"].inputs.positive[0] === "53" && kg["10"].inputs.negative[0] === "54" && kg["23"].inputs.conditioning[0] === "4" && kg["33"].inputs.conditioning[0] === "23" && links(kg));
+kg = KG({ unet: "flux-2-klein-9b-kv-fp8.safetensors", encoder: "e", vae: "v", positive: "p", width: 896, height: 1152, seed: 1, steps: 4, cfg: 1 });
+check("KV model gets the KV cache node", kg["15"]?.class_type === "FluxKVCache" && kg["10"].inputs.model[0] === "15" && links(kg));
+check("Klein speeds", KS("pm_turbo.safetensors", false).steps === 4 && KS("pm_turbo.safetensors", false).cfg === 1 && KS("pm_turbo.safetensors", true).cfg === 2 && KS("pm_v4_base_fp8.safetensors", true).steps === 24);
+setCfg({ comfy: { klein: "detailed" } });
+check("detailed Klein: 8 steps CFG 1.5", KS("pm_turbo.safetensors", true).steps === 8 && KS("pm_turbo.safetensors", true).cfg === 1.5);
+setCfg({});
 check("Likeness and Marinara pictures can be hearted", M({ provider: "chroma-likeness" }) && M({ provider: "image_generation", model: "x" }));
 check("uploads can't be hearted", !M({ provider: "" }) && !M({}) && !M({ provider: "upload" }) && !M(null));
 console.log(fails ? fails + " FAILED" : "ALL PASSED");

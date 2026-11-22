@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.2.0";
+const manifestVersion = "3.3.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -373,7 +373,11 @@ function modelFor(role, ignoreSaved = false) {
   if (saved !== undefined && saved !== null && (saved || role === "vision" || role === "video")) return saved;
   const cat = catFor(role);
   // ComfyUI: the same checkpoint makes new pictures and hearted ones (IPAdapter holds the face). Lustify first.
-  if (onComfy) return (role === "edit" && config.comfyModels?.gen) || cat.lists[role]?.[0]?.[0] || cat.lists.gen?.[0]?.[0] || "";
+  if (onComfy) {
+    const gen = config.comfyModels?.gen;
+    if (role === "edit" && gen && cat.meta.get(gen)?.edit) return gen;
+    return cat.lists[role]?.[0]?.[0] || cat.lists.gen?.[0]?.[0] || "";
+  }
   if (onRunware) return marinaraModels(role).find(([id]) => cat.meta.has(id))?.[0] || runwareDefaults[role];
   if (role === "video") return cat.lists.video?.find(([id]) => /spicy/i.test(id))?.[0] || cat.lists.video?.[0]?.[0] || (offered(defaultModels.video) ? defaultModels.video : "");
   return (
@@ -613,6 +617,9 @@ function soloPlan(max) {
 }
 function capacityText(model) {
   const { max, stated } = refCapacity(model);
+  if (imageProvider() === "comfyui" && comfyCatalog.meta.get(model)?.klein) return max < 1
+    ? "⚠ FLUX.2 Klein can’t run yet: " + (kleinProblem() || "not ready")
+    : "FLUX.2 Klein takes up to 4 reference pictures · sent for one person: main heart + 2 extra hearts + outfit picture · two people: each main heart, then outfit pictures as room allows";
   if (imageProvider() === "comfyui") return max < 1
     ? "⚠ hearted pictures need IPAdapter in ComfyUI: " + (comfyCatalog.ready ? comfyFaceProblem() || "not available" : "model list not loaded yet")
     : "keeps the face with IPAdapter Plus Face from the main heart + up to 2 extra hearts · outfits come from their written description · two people: each main heart, one on the left and one on the right";
@@ -763,7 +770,7 @@ let comfyNoFaceWarned = false;
 const comfyFaceFiles = { ipadapter: "ip-adapter-plus-face_sdxl_vit-h.safetensors", clip_vision: "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors" };
 const comfyCatalog = {
   ready: false, error: "", schemas: new Map(), live: new Set(), meta: new Map(), lists: { gen: [], edit: [] },
-  ipadapter: false, faceFiles: { ipadapter: false, clip_vision: false }, system: null, address: "",
+  ipadapter: false, faceFiles: { ipadapter: false, clip_vision: false }, klein: { nodes: false, encoder: "", vae: "", files: [] }, system: null, address: "",
 };
 function comfyAddress(value = config.comfyUrl) {
   let a = String(value || "").trim().replace(/\/+$/, "");
@@ -809,9 +816,28 @@ async function loadComfyCatalog(force = false, address = comfyAddress()) {
   const meta = new Map(), lists = { gen: [], edit: [] };
   let error = "", ipadapter = false;
   const faceFiles = { ipadapter: false, clip_vision: false };
+  const klein = { nodes: false, encoder: "", vae: "", files: [] };
   try {
     const info = await comfyJson("/object_info/CheckpointLoaderSimple", {}, address);
     const names = comboValues(info?.CheckpointLoaderSimple?.input?.required?.ckpt_name);
+    // FLUX.2 Klein lives in models/diffusion_models, with its own text encoder and VAE.
+    const unets = comboValues((await comfyJson("/object_info/UNETLoader", {}, address).catch(() => null))?.UNETLoader?.input?.required?.unet_name);
+    klein.files = unets.filter((n) => kleinName.test(n));
+    const encoders = comboValues((await comfyJson("/object_info/CLIPLoader", {}, address).catch(() => null))?.CLIPLoader?.input?.required?.clip_name);
+    const vaes = comboValues((await comfyJson("/object_info/VAELoader", {}, address).catch(() => null))?.VAELoader?.input?.required?.vae_name);
+    klein.encoder = encoders.find((n) => kleinEncoder.test(n) && /fp8/i.test(n)) || encoders.find((n) => kleinEncoder.test(n)) || "";
+    klein.vae = vaes.find((n) => /flux2[-_]?vae/i.test(n)) || vaes.find((n) => kleinVae.test(n)) || "";
+    if (klein.files.length) {
+      const nodes = await Promise.all(["ReferenceLatent", "EmptyFlux2LatentImage", "Flux2Scheduler"].map((c) => comfyJson("/object_info/" + c, {}, address).then((x) => Boolean(x?.[c])).catch(() => false)));
+      klein.nodes = nodes.every(Boolean);
+    }
+    const kleinReady = klein.files.length && klein.nodes && klein.encoder && klein.vae;
+    for (const n of klein.files) {
+      meta.set(n, { name: n, gen: true, edit: Boolean(kleinReady), maxInputs: kleinReady ? 4 : 0, maxPrompt: 2000, local: true, klein: true });
+      const text = n.replace(/\.(safetensors|gguf|sft)$/i, "") + " · FLUX.2 Klein";
+      lists.gen.push([n, text]);
+      if (kleinReady) lists.edit.push([n, text + " · hearts, extra hearts and outfit as references"]);
+    }
     const ip = await comfyJson("/object_info/IPAdapterUnifiedLoader", {}, address).catch(() => null);
     ipadapter = Boolean(ip?.IPAdapterUnifiedLoader);
     for (const folder of Object.keys(faceFiles)) {
@@ -827,12 +853,12 @@ async function loadComfyCatalog(force = false, address = comfyAddress()) {
       lists.gen.push([n, text]);
       if (faceReady) lists.edit.push([n, text + " · face from hearts"]);
     }
-    if (!names.length) error = "ComfyUI lists no checkpoints: put the Lustify .safetensors file in ComfyUI/models/checkpoints and press Refresh model lists";
+    if (!names.length && !klein.files.length) error = "ComfyUI lists no models: run the setup (or put FLUX.2 Klein in ComfyUI/models/diffusion_models), restart ComfyUI and press Refresh model lists";
     comfyCatalog.system = await comfyJson("/system_stats", {}, address).catch(() => null);
   } catch (e) {
     error = e.message;
   }
-  Object.assign(comfyCatalog, { ready: true, meta, lists, error, ipadapter, faceFiles, address, live: new Set(meta.keys()) });
+  Object.assign(comfyCatalog, { ready: true, meta, lists, error, ipadapter, faceFiles, klein, address, live: new Set(meta.keys()) });
   return comfyCatalog;
 }
 function comfyFaceProblem() {
@@ -901,6 +927,18 @@ async function comfyUpload(blob, address) {
   if (!r?.name) throw Error("ComfyUI did not accept the reference picture.");
   return (r.subfolder ? r.subfolder + "/" : "") + r.name;
 }
+// The first time a ready FLUX.2 Klein shows up in ComfyUI, use it for new and hearted pictures (it keeps the
+// likeness and outfit far better than Lustify with IPAdapter). Done once; later choices in Settings are kept.
+async function adoptKlein() {
+  if (imageProvider() !== "comfyui" || config.kleinAdopted || !comfyCatalog.ready) return;
+  const k = comfyCatalog.lists.edit.find(([id]) => comfyCatalog.meta.get(id)?.klein)?.[0];
+  if (!k) return;
+  config = { ...config, kleinAdopted: true, comfyModels: { ...config.comfyModels, gen: k, edit: k } };
+  await store("settings", "put", "config", config);
+  for (const r of ["gen", "edit"]) if (pickers[r]) pickers[r].touched = false;
+  logStep("FLUX.2 Klein found in ComfyUI: now used for new and hearted pictures (" + k + ")");
+  note("FLUX.2 Klein found in ComfyUI: Likeness now uses it for new pictures and for pictures from hearts (" + k + "). You can still pick Lustify for new pictures in Settings.");
+}
 // Plain words for ComfyUI's validation errors.
 function comfyProblem(body) {
   const text = JSON.stringify(body || {});
@@ -908,6 +946,10 @@ function comfyProblem(body) {
     return "IPAdapter Plus isn’t installed in ComfyUI, so hearted pictures can’t be used. Install ComfyUI_IPAdapter_plus (see the setup guide), restart ComfyUI and press Refresh model lists.";
   if (/ipadapter model not found|clipvision model not found/i.test(text))
     return "IPAdapter can’t find its face model files. Put " + comfyFaceFiles.ipadapter + " in ComfyUI/models/ipadapter and " + comfyFaceFiles.clip_vision + " in ComfyUI/models/clip_vision, then restart ComfyUI.";
+  if (/ReferenceLatent|EmptyFlux2LatentImage|Flux2Scheduler/.test(text) && /not found|does not exist|invalid prompt/i.test(text))
+    return "this ComfyUI is too old for FLUX.2 Klein. Update ComfyUI (run the setup again), restart it and press Refresh model lists.";
+  if (/(unet_name|clip_name|vae_name)/.test(text) && /not in list|value_not_in_list/i.test(text))
+    return "ComfyUI can’t find a FLUX.2 Klein file. Run the setup again (it checks every file), restart ComfyUI and press Refresh model lists.";
   if (/ckpt_name/.test(text) && /not in list|value_not_in_list/i.test(text))
     return "ComfyUI doesn’t have that checkpoint any more. Press Refresh model lists and choose one that is in ComfyUI/models/checkpoints.";
   if (/out of memory|OutOfMemory|CUDA out of memory/i.test(text))
@@ -921,17 +963,23 @@ async function comfyImage({ positive, negative, model, width, height, faces = []
     const problem = comfyFaceProblem();
     if (problem) throw Error("Hearted pictures need IPAdapter in ComfyUI: " + problem + ". See the setup guide, then press Refresh model lists.");
   }
-  const speed = comfySpeed(model), started = Date.now();
+  const speed = comfySpeed(model);
   const names = await Promise.all(faces.map((b) => comfyUpload(b, address)));
   const sides = pair ? { left: [await comfyUpload(pair.left, address)], right: [await comfyUpload(pair.right, address)] } : null;
   const seed = Math.floor(Math.random() * 2 ** 32);
   const graph = comfyGraph({ ckpt: model, positive, negative, width, height, seed, speed, likeness: comfyLikeness(), faces: names, pair: sides, detail: config.comfy?.detail === "on" });
+  const refs = names.length + (sides ? 2 : 0);
+  return comfyRun(graph, address, model + " · " + speed.kind + " · " + refs + " face reference" + (refs === 1 ? "" : "s") + (config.comfy?.detail === "on" ? " · detail pass" : ""), timeoutMs);
+}
+// Queue a graph, wait for it and fetch the picture. Shared by Lustify (SDXL) and FLUX.2 Klein.
+async function comfyRun(graph, address, label, timeoutMs = 600000) {
+  const started = Date.now();
   let r;
   try {
     r = await marinara.fetch(address + "/prompt", { method: "POST", credentials: "omit", cache: "no-store", signal: lifetime.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: graph, client_id: "chroma-likeness" }) });
   } catch (e) {
     if (e?.name === "AbortError") throw e;
-    throw Error("Could not reach ComfyUI at " + address + ". Check that it is running, that it was started with --listen --enable-cors-header, and that this address opens ComfyUI in the phone’s browser.");
+    throw Error("Could not reach ComfyUI at " + address + ". Check that it is running (use the “Start ComfyUI for Likeness” shortcut the setup made) and that this address opens ComfyUI in the phone’s browser.");
   }
   const queued = await r.json().catch(() => ({}));
   if (!r.ok || !queued?.prompt_id) {
@@ -940,7 +988,7 @@ async function comfyImage({ positive, negative, model, width, height, faces = []
     throw Error("ComfyUI: " + why);
   }
   const id = queued.prompt_id;
-  logStep("ComfyUI job " + id.slice(0, 8) + " started · " + model + " · " + speed.kind + " · " + (names.length + (sides ? 2 : 0)) + " face reference" + (names.length + (sides ? 2 : 0) === 1 ? "" : "s") + (config.comfy?.detail === "on" ? " · detail pass" : ""));
+  logStep("ComfyUI job " + id.slice(0, 8) + " started · " + label);
   let lostContact = false;
   for (;;) {
     await sleep(1200);
@@ -978,6 +1026,67 @@ async function comfyImage({ positive, negative, model, width, height, faces = []
     logStep("ComfyUI job " + id.slice(0, 8) + ": picture received after " + Math.round((Date.now() - started) / 1000) + "s");
     return { blob, cost: 0, taskId: id, mime: blob.type, graph };
   }
+}
+// ---- FLUX.2 Klein 9B: one model for new pictures and for pictures drawn from hearts. It is an editing model:
+// the hearts, extra hearts and outfit picture go in as reference images 1, 2, 3… exactly as with Seedream on
+// SpicyAPI, so the same prompt rules apply. All nodes are built into ComfyUI (no custom nodes).
+const kleinName = /klein|flux[-_.]?2/i;
+const kleinEncoder = /qwen[-_]?3[-_]?8b/i;
+const kleinVae = /flux2[-_]?vae|full[-_]encoder[-_]small[-_]decoder|flux[-_]?2.*vae/i;
+// Distilled ("turbo") Klein: 4 steps. "Detailed" uses the finetune's 8-step, CFG 1.5 setting (more realistic skin).
+// Edits get CFG 2, as PornMaster's page recommends; base (undistilled) files need many more steps.
+function kleinSpeed(model, editing) {
+  const base = /base/i.test(model) && !/turbo|distill/i.test(model);
+  if (base) return { kind: "Klein base", steps: 24, cfg: 3.5 };
+  if (config.comfy?.klein === "detailed") return { kind: "Klein detailed", steps: 8, cfg: 1.5 };
+  return { kind: "Klein fast", steps: 4, cfg: editing ? 2 : 1 };
+}
+function kleinGraph({ unet, encoder, vae, positive, width, height, seed, steps, cfg, refs = [], output = "PreviewImage" }) {
+  const g = {}, at = (id, class_type, inputs, title) => { g[id] = { class_type, inputs, ...(title ? { _meta: { title } } : {}) }; return id; };
+  at("1", "UNETLoader", { unet_name: unet, weight_dtype: "default" }, "FLUX.2 Klein 9B");
+  let model = ["1", 0];
+  if (/[-_.]kv[-_.]/i.test(unet)) model = [at("15", "FluxKVCache", { model }), 0];
+  at("2", "CLIPLoader", { clip_name: encoder, type: "flux2", device: "default" }, "Text encoder (Qwen3 8B)");
+  at("3", "VAELoader", { vae_name: vae }, "FLUX.2 VAE");
+  at("4", "CLIPTextEncode", { text: positive, clip: ["2", 0] }, "Prompt");
+  at("5", "ConditioningZeroOut", { conditioning: ["4", 0] });
+  let pos = ["4", 0], neg = ["5", 0];
+  refs.forEach((name, i) => {
+    const n = 20 + i * 10;
+    at(String(n), "LoadImage", { image: name }, "Reference image " + (i + 1));
+    at(String(n + 1), "ImageScaleToTotalPixels", { image: [String(n), 0], upscale_method: "lanczos", megapixels: 1, resolution_steps: 1 });
+    at(String(n + 2), "VAEEncode", { pixels: [String(n + 1), 0], vae: ["3", 0] });
+    pos = [at(String(n + 3), "ReferenceLatent", { conditioning: pos, latent: [String(n + 2), 0] }), 0];
+    neg = [at(String(n + 4), "ReferenceLatent", { conditioning: neg, latent: [String(n + 2), 0] }), 0];
+  });
+  at("6", "EmptyFlux2LatentImage", { width, height, batch_size: 1 });
+  at("7", "Flux2Scheduler", { steps, width, height });
+  at("8", "KSamplerSelect", { sampler_name: "euler" });
+  at("9", "RandomNoise", { noise_seed: seed });
+  at("10", "CFGGuider", { model, positive: pos, negative: neg, cfg });
+  at("11", "SamplerCustomAdvanced", { noise: ["9", 0], guider: ["10", 0], sampler: ["8", 0], sigmas: ["7", 0], latent_image: ["6", 0] });
+  at("12", "VAEDecode", { samples: ["11", 0], vae: ["3", 0] });
+  at("13", output, output === "SaveImage" ? { images: ["12", 0], filename_prefix: "likeness" } : { images: ["12", 0] });
+  return g;
+}
+function kleinProblem() {
+  const k = comfyCatalog.klein || {};
+  if (!k.nodes) return "this ComfyUI is too old for FLUX.2 (update it: run the setup again, or ComfyUI’s update folder)";
+  if (!k.encoder) return "the text encoder qwen_3_8b_fp8mixed.safetensors is missing from ComfyUI/models/text_encoders";
+  if (!k.vae) return "the VAE flux2-vae.safetensors is missing from ComfyUI/models/vae";
+  return "";
+}
+async function kleinImage(prompt, model, width, height, references, address = comfyAddress(), timeoutMs = 600000) {
+  if (!address) throw Error("Enter ComfyUI’s address in Settings (for example " + comfyGuess() + ").");
+  if (!comfyCatalog.ready || comfyCatalog.address !== address) await loadComfyCatalog(true, address);
+  const problem = kleinProblem();
+  if (problem) throw Error("FLUX.2 Klein can’t run yet: " + problem + ".");
+  const speed = kleinSpeed(model, references.length > 0);
+  const refs = [];
+  for (const b of references) refs.push(await comfyUpload(b, address));
+  const graph = kleinGraph({ unet: model, encoder: comfyCatalog.klein.encoder, vae: comfyCatalog.klein.vae, positive: String(prompt), width, height,
+    seed: Math.floor(Math.random() * 2 ** 32), steps: speed.steps, cfg: speed.cfg, refs });
+  return comfyRun(graph, address, model + " · " + speed.kind + " (" + speed.steps + " steps, CFG " + speed.cfg + ") · " + refs.length + " reference picture" + (refs.length === 1 ? "" : "s"), timeoutMs);
 }
 // The prompt Lustify (SDXL) reads: short and plain. The scene comes from the writer; the hearted look is kept by
 // IPAdapter, and its written notes are added so hair and build stay right too.
@@ -1237,7 +1346,9 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   if (!clean) throw Error("Enter an image prompt.");
   const meta = modelMeta(model);
   // ComfyUI without IPAdapter: still make the picture, from the written appearance notes alone.
-  if (imageProvider() === "comfyui" && (reference || pair) && refCapacity(model).max < 1) {
+  const onKlein = imageProvider() === "comfyui" && Boolean(meta?.klein);
+  if (onKlein && !meta.edit) throw Error("FLUX.2 Klein can’t run yet: " + (kleinProblem() || "ComfyUI is missing a part") + ". Run the setup again, restart ComfyUI and press Refresh model lists.");
+  if (imageProvider() === "comfyui" && !onKlein && (reference || pair) && refCapacity(model).max < 1) {
     if (!comfyNoFaceWarned) {
       comfyNoFaceWarned = true;
       logStep("ComfyUI can’t use hearted pictures (" + (comfyFaceProblem() || "IPAdapter not found") + "); drawing from the written appearance only", "warn");
@@ -1256,7 +1367,7 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   const sizes = { "3:4": [896, 1152], "1:1": [1024, 1024], "4:3": [1152, 896] };
   const [width, height] = sizes[ratio] || sizes["3:4"];
   // ComfyUI builds its own short SDXL prompt and holds the face with IPAdapter (outfit pictures are not sent).
-  if (imageProvider() === "comfyui")
+  if (imageProvider() === "comfyui" && !onKlein)
     return comfyRender({ scene: clean, reference: reference || null, hearts: raw ? [] : heartExtras, pair, traits, raw, model, width, height, address: token, caption });
   // Fill the room the model has: one person gets the main heart, then 1 extra heart, the outfit picture and a
   // 2nd extra heart; two people get both main hearts, then their outfit pictures.
@@ -1316,7 +1427,9 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   }
   const sentRefs = reference ? [reference, ...moreHearts, ...(pair ? [pair.blob] : []), ...extras.map((o) => o.blob)].slice(0, cap) : [];
   if (submitted.length > limit) throw Error("Shorten the scene to fit the " + limit + "-character prompt limit of " + model + ".");
-  const { blob, cost } = imageProvider() === "runware"
+  const { blob, cost } = onKlein
+    ? await kleinImage(submitted, model, width, height, sentRefs, token)
+    : imageProvider() === "runware"
     ? await runwareImage(submitted, model, ratio, width, height, sentRefs, token)
     : await spicyImage(submitted, model, ratio, width, height, sentRefs, token);
   const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
@@ -2119,11 +2232,13 @@ const draftKeys = { spicyapi: "", runware: "", comfyui: "" };
 // ComfyUI's own settings, shown only when it makes the pictures.
 const comfyBox = node("div");
 settings.append(comfyBox);
-const comfySpeedSelect = label(comfyBox, "ComfyUI · sampler settings", node("select"));
+const comfyKleinSelect = label(comfyBox, "FLUX.2 Klein · quality", node("select"));
+options(comfyKleinSelect, [["fast", "Fast · 4 steps (CFG 1 for new pictures, 2 for pictures from hearts)"], ["detailed", "Detailed · 8 steps, CFG 1.5, more realistic skin, about twice the time"]]);
+const comfySpeedSelect = label(comfyBox, "Lustify / SDXL checkpoints · sampler settings", node("select"));
 options(comfySpeedSelect, [["auto", "Auto · from the checkpoint’s name (DMD2, Lightning or standard)"], ...Object.entries(comfySpeeds).map(([id, v]) => [id, v.label])]);
-const comfyLikenessSelect = label(comfyBox, "ComfyUI · how strongly hearted faces are held", node("select"));
+const comfyLikenessSelect = label(comfyBox, "Lustify / SDXL · how strongly hearted faces are held (IPAdapter)", node("select"));
 options(comfyLikenessSelect, [["0.6", "Light · 0.6, more freedom for pose and expression"], ["0.75", "Balanced · 0.75"], ["0.9", "Strong · 0.9, closest face, stiffer pictures"]]);
-const comfyDetailSelect = label(comfyBox, "ComfyUI · detail pass (sharper faces in distant shots, about 1.5× the time)", node("select"));
+const comfyDetailSelect = label(comfyBox, "Lustify / SDXL · detail pass (sharper faces in distant shots, about 1.5× the time)", node("select"));
 options(comfyDetailSelect, [["off", "Off"], ["on", "On · upscale 1.4× and refine"]]);
 function paintKeyHint() {
   const prov = imageProviderSelect.value, comfy = prov === "comfyui";
@@ -2132,7 +2247,7 @@ function paintKeyHint() {
   if (keyInput.parentElement?.firstChild?.nodeType === 3) keyInput.parentElement.firstChild.textContent = comfy ? "ComfyUI address (as the phone reaches your PC)" : "API key for the picture provider above";
   comfyBox.hidden = !comfy;
   keyHint.textContent = comfy
-    ? "ComfyUI runs on your PC, so pictures are free and nothing leaves your network. Start it with --listen --enable-cors-header, then use your PC’s Tailscale address and port 8188. Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.")
+    ? "ComfyUI runs on your PC, so pictures are free and nothing leaves your network. Start it with the “Start ComfyUI for Likeness” shortcut the setup made, and use the address it shows (your PC’s Tailscale address, port 8188). Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.")
     : (prov === "runware" ? "Runware key: my.runware.ai → API Keys." : "SpicyAPI key: spicyapi.ai → API keys.") +
       " Every provider’s key is kept; switching back shows the other one." + (prov === "runware" ? " Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.") : "");
 }
@@ -2149,7 +2264,7 @@ imageProviderSelect.addEventListener("change", () => {
 });
 // The form's picture settings, ready to save or test with.
 function comfyFormOptions() {
-  return { speed: comfySpeedSelect.value, likeness: Number(comfyLikenessSelect.value), detail: comfyDetailSelect.value };
+  return { speed: comfySpeedSelect.value, likeness: Number(comfyLikenessSelect.value), detail: comfyDetailSelect.value, klein: comfyKleinSelect.value };
 }
 function imageFormSettings() {
   const prov = imageProviderSelect.value, pick = (r) => (config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
@@ -2225,7 +2340,7 @@ function modelPicker(role, title, allowNone = false) {
         if (role === "gen" && meta.gen === false) facts.push("⚠ this model needs a reference picture");
         if (role === "vision" && meta.vision === false) facts.push("⚠ this model cannot see images");
         if (role === "vision" && !cat.visionKnown) facts.push(providerName(role) + " does not mark which models can see images here; use Test writer + vision");
-        if (meta.local) facts.push("runs on your PC, free · " + comfySpeed(id).label);
+        if (meta.local) { const k = meta.klein && kleinSpeed(id, role === "edit"); facts.push("runs on your PC, free · " + (k ? k.kind + ", " + k.steps + " steps, CFG " + k.cfg : comfySpeed(id).label)); }
         else if (role === "gen" && meta.maxInputs) facts.push("up to " + meta.maxInputs + " reference pictures");
         if (meta.maxPrompt) facts.push(meta.maxPrompt.toLocaleString() + "-character prompts");
         if (meta.nsfw) facts.push("uncensored");
@@ -2323,6 +2438,7 @@ async function refreshPickers(force = false) {
   catalogStatus.textContent = "Loading model lists…";
   await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null]);
   if (!alive) return;
+  await adoptKlein();
   for (const p of Object.values(pickers)) p.fill(p.touched ? undefined : modelFor(p.role));
   const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error].filter(Boolean);
   catalogStatus.textContent = problems.length
@@ -2398,7 +2514,8 @@ async function withFormSettings(fn) {
     runwareModels: prov === "runware" ? { ...config.runwareModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.runwareModels,
     comfyModels: prov === "comfyui" ? { ...config.comfyModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.comfyModels,
     textModels: { ...config.textModels, [tp]: { writer: pickers.writer.value, vision: pickers.vision.value } } };
-  try { return await fn(); } finally { config = saved; }
+  // A FLUX.2 Klein adopted while testing or refreshing stays adopted (adoptKlein saved it).
+  try { return await fn(); } finally { config = config.kleinAdopted && !saved.kleinAdopted ? { ...saved, kleinAdopted: true, comfyModels: { ...saved.comfyModels, ...config.comfyModels } } : saved; }
 }
 button(controls, "Auto-configure from Marinara", async () => {
   config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
@@ -2415,6 +2532,7 @@ function fillForm() {
   draftKeys.runware = config.runwareKey || "";
   draftKeys.comfyui = config.comfyUrl || "";
   comfySpeedSelect.value = config.comfy?.speed || "auto";
+  comfyKleinSelect.value = config.comfy?.klein || "fast";
   comfyLikenessSelect.value = String(config.comfy?.likeness || 0.75);
   comfyDetailSelect.value = config.comfy?.detail || "off";
   keyInput.value = draftKeys[imageProviderSelect.value] || "";
@@ -2517,9 +2635,16 @@ button(controls, "Check connection (free)", async () => {
       else {
         lines.push("✓ ComfyUI reachable at " + comfyAddress() + (sys?.system?.comfyui_version ? " · version " + sys.system.comfyui_version : "") +
           (gpu ? " · " + String(gpu.name || "GPU").replace(/^cuda:\d+\s*/, "").replace(/\s*:\s*\w+$/, "") + (gpu.vram_total ? ", " + Math.round(gpu.vram_total / 2 ** 30) + " GB" : "") : "") + " · " + comfyCatalog.meta.size + " checkpoint" + (comfyCatalog.meta.size === 1 ? "" : "s") + ".");
-        lines.push(comfyFaceProblem() ? "⚠ Hearted faces: " + comfyFaceProblem() + ". Pictures still work, from the written appearance." : "✓ IPAdapter Plus Face ready: hearted faces are held.");
-        const m = pickers.gen.value;
-        if (m) lines.push("· " + m + ": " + comfySpeed(m).label + " · face strength " + comfyLikeness() + (config.comfy?.detail === "on" ? " · detail pass on" : ""));
+        const k = comfyCatalog.klein;
+        if (k.files.length) lines.push(kleinProblem() ? "✗ FLUX.2 Klein: " + kleinProblem() + "." : "✓ FLUX.2 Klein ready (" + k.files.length + " model" + (k.files.length === 1 ? "" : "s") + " · " + k.encoder + " · " + k.vae + "): hearts, extra hearts and outfits are used as reference pictures.");
+        else lines.push("· No FLUX.2 Klein model in ComfyUI/models/diffusion_models. Run the setup to add it; it keeps likeness and outfits best.");
+        const sdxl = [...comfyCatalog.meta.values()].some((m) => !m.klein);
+        if (sdxl) lines.push(comfyFaceProblem() ? "· Lustify / SDXL: no IPAdapter, so hearted faces are only held by FLUX.2 Klein (fine; IPAdapter is optional)." : "✓ IPAdapter Plus Face ready for Lustify / SDXL.");
+        for (const [role, m] of [["new pictures", pickers.gen.value], ["hearted pictures", pickers.edit.value]]) {
+          if (!m) continue;
+          const km = comfyCatalog.meta.get(m)?.klein && kleinSpeed(m, role !== "new pictures");
+          lines.push("· " + role + ": " + m + " · " + (km ? km.kind + ", " + km.steps + " steps, CFG " + km.cfg : comfySpeed(m).label + " · face strength " + comfyLikeness() + (config.comfy?.detail === "on" ? " · detail pass on" : "")));
+        }
       }
     }
     if (!spicyKey()) lines.push(imageProvider() !== "spicyapi" ? "· No SpicyAPI key: moving photos (🎬) are hidden." : "✗ No SpicyAPI key entered.");
@@ -2578,11 +2703,12 @@ button(controls, "Test generation + edit (2 paid image calls)", async () => {
       try { first = await render("All people shown are adults. Close-up portrait photo of a 30-year-old woman with short copper-red hair and green eyes, plain grey studio background, soft light.", null, "1:1", undefined, gen, "", null, true); }
       catch (e) { throw Error("Step 1 of 2 failed (ComfyUI, " + gen + "): " + e.message); }
       showTest(first.blob, "1 · " + gen);
-      if (comfyFaceProblem()) { note("Step 1 passed: ComfyUI makes pictures. Step 2 skipped: " + comfyFaceProblem() + ", so hearted faces can’t be held yet (see the setup guide)."); return; }
-      note("Step 1 passed. Step 2 of 2 · the same face at a beach, through IPAdapter…");
-      try { second = await render("All people shown are adults. Photo of a 30-year-old woman laughing on a beach at sunset, wind in her hair, wearing a white linen shirt.", first.blob, "1:1", undefined, edit, "", null, true); }
-      catch (e) { throw Error("Step 1 passed. Step 2 of 2 failed (IPAdapter face with " + edit + "): " + e.message); }
-      showTest(second.blob, "2 · same face via IPAdapter");
+      const editKlein = comfyCatalog.meta.get(edit)?.klein;
+      if (!editKlein && comfyFaceProblem()) { note("Step 1 passed: ComfyUI makes pictures. Step 2 skipped: " + edit + " can’t hold a face (" + comfyFaceProblem() + "). Choose FLUX.2 Klein for hearted pictures."); return; }
+      note("Step 1 passed. Step 2 of 2 · the same face at a beach, " + (editKlein ? "with FLUX.2 Klein using the portrait as reference image 1" : "through IPAdapter") + "…");
+      try { second = await render("All people shown are adults. Keep the woman from image 1: same face, hair and eyes. New photo: she is laughing on a beach at sunset, wind in her hair, wearing a white linen shirt.", first.blob, "1:1", undefined, edit, "", null, true); }
+      catch (e) { throw Error("Step 1 passed. Step 2 of 2 failed (keeping the face with " + edit + "): " + e.message); }
+      showTest(second.blob, "2 · same face · " + edit);
       note("Both ComfyUI tests passed. The second picture should show the same woman at a beach. Nothing was posted to chat.");
       return;
     }

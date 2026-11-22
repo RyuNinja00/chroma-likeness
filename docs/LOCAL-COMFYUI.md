@@ -1,122 +1,106 @@
-# Lustify in ComfyUI with Chroma Likeness
+# Local pictures with ComfyUI and FLUX.2 Klein
 
-This guide sets up local, free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) and connects it to Chroma Likeness 3.2.0 in Marinara, including on your phone over Tailscale.
+This guide sets up free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) for both Marinara extensions: **Chroma Likeness 3.3.0** and **Handy Adaptive 0.16.0**. Both use the same ComfyUI, the same address and the same model files.
 
-**Do you need to build a workflow?** No. Likeness builds the ComfyUI workflow itself for every picture: plain text-to-image for a new character, and the same picture with the hearted face held by IPAdapter once you've hearted one. The JSON files in `docs/comfyui/` are copies of exactly what it sends. They're only for testing or tweaking inside ComfyUI.
+**You don't need to build a workflow.** Both extensions build the ComfyUI job themselves for every picture. The JSON files in `docs/comfyui/` are copies of exactly what they send, in case you want to look at one or test it inside ComfyUI.
 
-## What you'll have at the end
+## What you get
 
-| Step in Likeness | What ComfyUI runs |
+**FLUX.2 Klein 9B** (the PornMaster adult finetune) makes every picture:
+- **New characters** are drawn from text.
+- **Hearted characters:** Likeness sends the main heart, up to 2 extra hearts and the outfit's picture as reference images 1, 2, 3… That keeps both her face and her clothes. Two people get each person's heart as references.
+- **Handy Adaptive** sends the picture you ❤ as reference image 1.
+- **Moving photos (🎬)** still use SpicyAPI, if you keep a SpicyAPI key in Likeness's Settings.
+
+No custom nodes are needed: Klein's parts are built into ComfyUI.
+
+Rough times on your 4070 Ti, counted from the start of a picture until it's posted:
+
+| Setting | Time |
 |---|---|
-| New picture (no heart yet) | Lustify text-to-image |
-| Hearted character | Lustify + IPAdapter Plus Face, fed the main heart and up to 2 extra hearts |
-| Two people in one picture | One IPAdapter per person, masked to the left and right halves |
-| Outfits | Taken from the saved outfit's written description (outfit pictures aren't sent to ComfyUI) |
-| Moving photos (🎬) | Still SpicyAPI, if you keep a SpicyAPI key in Settings |
+| Fast (the default): 4 steps | about 4–8 s |
+| Detailed: 8 steps, more realistic skin | about 8–15 s |
+| First picture after starting ComfyUI (it loads the model) | add 20–60 s |
 
-Rough times on a 4070 Ti at 896×1152, measured from when the picture starts to when it's posted:
+These are estimates. The writer model's planning time (NanoGPT) comes on top.
 
-| Checkpoint | Settings Likeness uses | Time |
-|---|---|---|
-| Lustify SDXL (standard) | DPM++ 2M SDE Karras, 30 steps, CFG 3.5 | about 6–10 s |
-| Lustify DMD2 | LCM Exponential, 8 steps, CFG 1 | about 2–4 s |
-| Either, with the detail pass on | plus a 1.4× upscale and refine | about 1.5–2× longer |
-| First picture after starting ComfyUI | loads the model into memory | add 15–40 s |
+## Setup: 3 steps
 
-These times are estimates, and the writer model's planning time (NanoGPT) comes on top.
+### 1. Run the setup on your PC
 
-## 1. Install ComfyUI (Windows portable)
+1. Download `setup/Setup-ComfyUI-for-Likeness.bat` from this repository and double-click it. If Windows SmartScreen warns you, click **More info → Run anyway**.
+2. It asks two things:
+   - **Your Civitai API key**, for the adult Klein model. Get it at civitai.com (or civitai.red): profile picture → **Account settings → API Keys → Add API key**. The key is only used for the download and isn't saved.
+   - **Whether to also download Lustify.** You don't need it, because Klein draws new pictures too.
+3. Then it works on its own. It:
+   - finds your ComfyUI (or installs the Windows portable version if there isn't one) and updates it, because Klein needs a 2026 ComfyUI;
+   - downloads into the right folders, resuming if interrupted:
+     - FLUX.2 Klein 9B (PornMaster V4 turbo, fp8, about 9 GB) into `models/diffusion_models`
+     - the Qwen3 8B text encoder (about 8 GB) into `models/text_encoders`
+     - the FLUX.2 VAE into `models/vae`
+   - makes a desktop shortcut, **Start ComfyUI for Likeness**, which starts ComfyUI so your phone can reach it;
+   - opens port 8188 for your Tailscale and home network only. Windows asks for permission once.
+   - At the end, it shows **the ComfyUI address to use**, for example `http://100.101.102.103:8188`.
 
-1. From ComfyUI's GitHub Releases page (github.com/comfyanonymous/ComfyUI/releases), download the **Windows portable package for NVIDIA GPUs** (a `.7z` file).
-2. Extract it with 7-Zip somewhere with plenty of space, for example `C:\AI\ComfyUI_windows_portable`. Expect 10 GB or more once models are added.
-3. Double-click `run_nvidia_gpu.bat` once. When the console shows `To see the GUI go to: http://127.0.0.1:8188`, open that address to confirm it works. Then close the console window.
+You can run it again any time. It skips what's already done.
 
-The portable version is the easiest to give launch options to. If you already use ComfyUI Desktop, the same steps apply, but you set the listen address and CORS option in its server settings instead of the `.bat` file.
+### 2. Start ComfyUI
 
-## 2. Get Lustify (an SDXL version)
+Double-click **Start ComfyUI for Likeness** and leave its window open while you chat. To check it, open the address from step 1 in your phone's browser. ComfyUI's page should appear.
 
-1. Open the LUSTIFY model page on Civitai. Adult models now open on **civitai.red**.
-2. In the Versions list, choose a version whose **base model is SDXL 1.0**: OLT (V6) or ENDGAME (V5), and/or their **DMD2** build for speed. **Skip v10**: it's built on Krea 2, and IPAdapter Plus Face only works with SDXL.
-3. Put each `.safetensors` file in `ComfyUI_windows_portable\ComfyUI\models\checkpoints\`.
+### 3. Switch the extensions to ComfyUI
 
-Having both the standard and the DMD2 file is a good setup. Likeness picks the right sampler from the file name: names containing "DMD2" get the fast settings automatically.
+**Chroma Likeness 3.3.0**
+1. In Marinara, go to **Settings → Addons → Personal Extensions**. Import `releases/Chroma-Likeness-Marinara-3.3.0.zip`, approve it, and reload the tab.
+2. Open the **Likeness** panel → **Settings and diagnostics**. Set **Picture provider** to **ComfyUI on your PC (local, free)**.
+3. The address fills in by itself if ComfyUI runs on the same PC as Marinara. Otherwise, type the address the setup showed.
+4. Tap **Refresh model lists**. Likeness finds Klein and uses it for **new pictures** and for **hearted pictures**, and tells you so.
+5. Tap **Save settings**, then **Check connection (free)**. You should see `✓ FLUX.2 Klein ready`.
+6. Tap **Test generation + edit**. It draws a portrait, then the same woman at a beach.
 
-## 3. Install IPAdapter Plus (keeps the hearted face)
+**Handy Adaptive 0.16.0**
+1. Import `dist/handy-adaptive-marinara.zip` from the handy-adaptive repository the same way, approve it, and reload the tab.
+2. Open **⚙ → Pictures she sends**. Set **Image connection** to **ComfyUI on your PC (local, free)** and leave **For keeping a woman the same** on *Same as above*.
+3. Leave **ComfyUI address** empty if ComfyUI runs on the same PC as Marinara. Otherwise, enter the setup's address.
+4. Tap **Check ComfyUI**. It should say *FLUX.2 Klein ready*.
 
-**The nodes.** Use one of these:
-- With Git installed: open a terminal in `ComfyUI\custom_nodes\` and run
-  `git clone https://github.com/cubiq/ComfyUI_IPAdapter_plus`
-- Without Git: download the repository as a ZIP from GitHub, extract it into `custom_nodes`, and rename the folder to `ComfyUI_IPAdapter_plus`.
-- Or, if your ComfyUI has the Manager: search for "ComfyUI_IPAdapter_plus" and install it.
+That's it. Chat as usual: heart (♡) a picture that looks right, add an extra heart or two from other angles, and later pictures keep her.
 
-**The two model files.** Their names must match exactly, because the loader finds them by name:
+## Settings worth knowing (Likeness)
 
-| Save as | In folder | Download from (Hugging Face, h94/IP-Adapter) |
-|---|---|---|
-| `CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` | `ComfyUI\models\clip_vision\` | `models/image_encoder/model.safetensors` (rename it after downloading) |
-| `ip-adapter-plus-face_sdxl_vit-h.safetensors` | `ComfyUI\models\ipadapter\` (create it) | `sdxl_models/ip-adapter-plus-face_sdxl_vit-h.safetensors` |
-
-You don't need insightface or the FaceID models. Likeness uses the Plus Face model, which avoids that install entirely.
-
-## 4. Let your phone reach ComfyUI
-
-1. Right-click `run_nvidia_gpu.bat` → Edit. On the line that starts ComfyUI (it contains `main.py`), add these to the end:
-   `--listen --enable-cors-header`
-   - `--listen` lets other devices on your network (including Tailscale) connect.
-   - `--enable-cors-header` lets the Marinara page in your phone's browser talk to ComfyUI.
-2. Start ComfyUI with the `.bat` file. If Windows Firewall asks, allow it on **private networks**.
-3. Make sure Tailscale is running on the PC. On your phone, open `http://<PC's Tailscale IP>:8188`. You should see ComfyUI. If you don't, Likeness won't be able to reach it either.
-
-**Keep it private.** `--listen` opens ComfyUI to every network the PC is on, with no password. Tailscale keeps it within your own devices, so never port-forward 8188 on your router. To allow only this PC and Tailscale, use `--listen 127.0.0.1,<PC's Tailscale IP>` instead of a plain `--listen`.
-
-**If you open Marinara through an `https://` address,** the browser will block an `http://` ComfyUI. Either open Marinara over `http://` with the Tailscale IP, as you do now, or serve ComfyUI over https too.
-
-## 5. Optional: test the workflow inside ComfyUI
-
-1. Drag `docs/comfyui/likeness-text-only.json` onto the ComfyUI page and click **Queue**. That makes a plain Lustify picture with Likeness's exact settings.
-2. Drag in `likeness-face-standard.json` (or `likeness-face-dmd2.json`). In the **Hearted picture 1** node, choose any picture Lustify made, then click **Queue**. The result should keep that face.
-
-If the checkpoint node shows red, select your Lustify file in it. These files are in ComfyUI's API format. Current ComfyUI opens them directly; if yours doesn't, skip this step, because Likeness doesn't need it.
-
-## 6. Install Likeness 3.2.0 and switch it to ComfyUI
-
-1. In Marinara: **Settings → Addons → Personal Extensions**. Import `releases/Chroma-Likeness-Marinara-3.2.0.zip`, approve it, and reload the tab.
-2. Open the **Likeness** panel → **Settings and diagnostics**.
-3. **Picture provider:** choose **ComfyUI on your PC (local, free)**. The address box fills in Marinara's own host with `:8188`. If ComfyUI runs on the same PC as Marinara, that's already correct. Otherwise, type the PC's Tailscale address, for example `http://100.101.102.103:8188`.
-4. Tap **Refresh model lists**. Both model dropdowns now list your checkpoints, with Lustify first.
-   - **New pictures:** your Lustify file.
-   - **Hearted pictures:** the same file. IPAdapter holds the face, so no separate editing model is needed.
-5. ComfyUI's own settings:
-   - **Sampler settings:** leave on Auto. It picks DMD2 or standard from the file name.
-   - **How strongly hearted faces are held:** Balanced (0.75) is a good start. Use Strong (0.9) if faces drift, or Light (0.6) if poses look stiff.
-   - **Detail pass:** Off for speed. Turn it on if faces in full-body or distant shots look soft.
-6. Keep your **NanoGPT key** (writer and vision) and, if you want 🎬 Animate, your **SpicyAPI key**. To enter or check the SpicyAPI key, switch the provider to SpicyAPI, enter it, then switch back. Every provider keeps its own key or address.
-7. Tap **Save settings**, then **Check connection (free)**. You should see:
-   - `✓ ComfyUI reachable at … · RTX 4070 Ti, 12 GB · N checkpoints`
-   - `✓ IPAdapter Plus Face ready: hearted faces are held.`
-8. Tap **Test generation + edit**. Step 1 draws a red-haired woman's portrait, and step 2 puts the same face at a beach. If both pass and the faces match, you're done. Nothing is posted to chat during the test.
-
-## 7. Using it
-
-Everything works as before: contextual photos, Generate, sets, Another, dares, wardrobe, and morning and night photos.
-
-- **Start a character:** generate a picture from her description. Heart (♡) the one that looks right. Add one or two **extra hearts** (♡+) from other angles; each one helps IPAdapter keep her face.
-- **Only generated pictures can be hearted.** Likeness's own pictures and Marinara's image tools count; photos uploaded into the gallery don't. Likenesses are for invented characters, not real people.
-- **Two people:** each person's main heart is placed on one half of the picture, so the writer's "on the left / on the right" placement matters. Two people standing side by side work best.
-- **Outfits:** the saved outfit's description goes into the prompt. 👍/👎 on outfit photos still teaches it, as before.
-- **Hair and build** come from the written appearance notes that Likeness keeps for each heart. IPAdapter mainly holds the face, so the notes do the rest.
+| Setting | What it does |
+|---|---|
+| **FLUX.2 Klein · quality** | **Fast** (4 steps; CFG 1 for new pictures, 2 for pictures from hearts) or **Detailed** (8 steps, CFG 1.5: more realistic skin, about twice the time). Both come from the PornMaster model page. |
+| **New pictures** model | Klein by default. If you also have Lustify, you can pick it here. It's fast and very good at explicit content, but holds no likeness on its own. |
+| **Hearted pictures** model | Keep this on Klein: it's what holds the face and outfit. |
+| The Lustify / SDXL settings | Only used when a Lustify or SDXL model is chosen. Their optional IPAdapter face matching (from the earlier 3.2.0 guide) still works, but isn't needed with Klein. |
 
 ## Troubleshooting
 
 | What you see | Fix |
 |---|---|
-| "Could not reach ComfyUI at …" | ComfyUI isn't running, the address is wrong, or it was started without `--listen --enable-cors-header`. Test the address in the phone's browser first. |
-| No checkpoints in the dropdown | The Lustify file isn't in `models\checkpoints`, or ComfyUI was running when you added it. Restart ComfyUI, then tap Refresh model lists. |
-| "Hearted faces: IPAdapter Plus nodes are not installed" | Do step 3, restart ComfyUI, then tap Refresh model lists. Pictures keep working from the written appearance meanwhile. |
-| "ComfyUI is missing models/ipadapter/…" | A model file is missing or misnamed. Compare it letter by letter with the table in step 3. |
-| "ran out of graphics memory" | Turn the detail pass off and close games or other programs using the GPU. 12 GB is plenty for SDXL at these sizes without the detail pass. |
-| Face drifts between pictures | Add extra hearts from other angles, or raise the strength to Strong. Pick hearts where the face is clear and near the top of the picture, because Likeness crops from the top for IPAdapter. |
-| Pictures look stiff or copy the heart's pose | Lower the strength to Light. |
-| The first picture takes a long time | Normal: ComfyUI loads Lustify on the first job after starting. Later pictures are fast. |
-| 🎬 Animate missing | Animate uses SpicyAPI. Enter a SpicyAPI key (step 6.6). |
-| Something else | Open the panel's **Activity log**, tap **Copy log**, and send it to me. ComfyUI's console window also shows the error. |
+| "Could not reach ComfyUI at …" | ComfyUI isn't running, or the address is wrong. Start it with the shortcut, then open the address in the phone's browser. If the page doesn't load, run the setup again (it adds the firewall rule) and check that Tailscale is on, on both devices. |
+| "FLUX.2 Klein can't run yet: the text encoder … is missing" (or the VAE) | A download didn't finish. Run the setup again; it resumes. Then restart ComfyUI and tap **Refresh model lists**. |
+| "this ComfyUI is too old for FLUX.2" | Run the setup again: it updates ComfyUI. Then restart ComfyUI. |
+| The Klein download failed | Usually the Civitai key. Run the setup again and paste the key carefully. Or download **PornMaster Flux.2 Klein 9B → V4 turbo fp8** from civitai.red/models/2382648 in a browser, save it as `ComfyUI\models\diffusion_models\pornmaster_flux2_klein_9b_turbo_v4_fp8.safetensors`, and run the setup again for the rest. |
+| "ran out of graphics memory" | Close games or other programs using the GPU. Klein (9 GB) and its text encoder take turns in your 12 GB; ComfyUI swaps them through your 32 GB of RAM. |
+| The face drifts | Heart a clear, well-lit picture of her, and add 1–2 extra hearts from other angles. Try **Detailed** quality. |
+| The outfit isn't kept | Save the outfit to her wardrobe and give it a reference picture (♡ on an outfit photo). That picture is sent as a reference. |
+| The first picture is slow | Normal: ComfyUI loads the model on its first job after starting. |
+| Something else | In Likeness, open the **Activity log** → **Copy log** and send it to me. ComfyUI's window also shows errors. |
+
+## Doing it by hand (instead of the setup)
+
+1. Install ComfyUI (Windows portable for NVIDIA, from its GitHub Releases page) and update it.
+2. Put these files in ComfyUI's `models` folder:
+
+| File | Folder | From |
+|---|---|---|
+| `pornmaster_flux2_klein_9b_turbo_v4_fp8.safetensors` | `diffusion_models` | civitai.red/models/2382648, version **V4 turbo fp8** (any name with "klein" works) |
+| `qwen_3_8b_fp8mixed.safetensors` | `text_encoders` | huggingface.co/Comfy-Org/flux2-klein-9B → `split_files/text_encoders` |
+| `flux2-vae.safetensors` | `vae` | huggingface.co/Comfy-Org/flux2-dev → `split_files/vae` |
+
+3. Start ComfyUI with `--listen --enable-cors-header` added to the end of the line in `run_nvidia_gpu.bat` that contains `main.py`.
+4. Allow Python through Windows Firewall, then follow step 3 above.
+
+The models are under the FLUX Non-Commercial License, which covers personal use. Likenesses are only of invented characters: only pictures an image model made can be hearted, never uploaded photos.

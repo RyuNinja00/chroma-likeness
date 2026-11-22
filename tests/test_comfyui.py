@@ -8,7 +8,10 @@ exec(harness[:harness.index("async def main():")])
 
 COMFY = "http://localhost:8188"
 CKPTS = ["juggernautXL_v9.safetensors", "lustifySDXLNSFW_oltFIXEDTEXTURES.safetensors", "SDXL/lustifySDXLNSFW_endgameDMD2.safetensors"]
-comfy = {"ipadapter": True, "graphs": [], "uploads": 0, "history": {}, "fail_next": None}
+comfy = {"ipadapter": True, "graphs": [], "uploads": 0, "history": {}, "fail_next": None, "klein": False, "encoder": True}
+UNETS = ["pornmaster_flux2_klein_9b_turbo_v4_fp8.safetensors"]
+ENCODERS = ["qwen_3_8b_fp8mixed.safetensors", "clip_l.safetensors"]
+VAES = ["flux2-vae.safetensors", "sdxl_vae.safetensors"]
 # Required inputs of every node Likeness may send (from ComfyUI and ComfyUI_IPAdapter_plus source).
 REQUIRED = {
     "CheckpointLoaderSimple": ["ckpt_name"], "CLIPTextEncode": ["text", "clip"], "EmptyLatentImage": ["width", "height", "batch_size"],
@@ -19,8 +22,14 @@ REQUIRED = {
     "IPAdapterAdvanced": ["model", "ipadapter", "image", "weight", "weight_type", "combine_embeds", "start_at", "end_at", "embeds_scaling"],
     "LatentUpscaleBy": ["samples", "upscale_method", "scale_by"], "SolidMask": ["value", "width", "height"],
     "MaskComposite": ["destination", "source", "x", "y", "operation"],
+    # FLUX.2 Klein (core ComfyUI nodes, from ComfyUI's source and the official Klein 9B template)
+    "UNETLoader": ["unet_name", "weight_dtype"], "CLIPLoader": ["clip_name", "type", "device"], "VAELoader": ["vae_name"],
+    "ConditioningZeroOut": ["conditioning"], "ImageScaleToTotalPixels": ["image", "upscale_method", "megapixels", "resolution_steps"],
+    "VAEEncode": ["pixels", "vae"], "ReferenceLatent": ["conditioning"], "EmptyFlux2LatentImage": ["width", "height", "batch_size"],
+    "Flux2Scheduler": ["steps", "width", "height"], "KSamplerSelect": ["sampler_name"], "RandomNoise": ["noise_seed"],
+    "CFGGuider": ["model", "positive", "negative", "cfg"], "SamplerCustomAdvanced": ["noise", "guider", "sampler", "sigmas", "latent_image"],
 }
-OPTIONAL = {"IPAdapterAdvanced": ["attn_mask", "image_negative", "clip_vision"], "IPAdapterUnifiedLoader": ["ipadapter"]}
+OPTIONAL = {"IPAdapterAdvanced": ["attn_mask", "image_negative", "clip_vision"], "IPAdapterUnifiedLoader": ["ipadapter"], "ReferenceLatent": ["latent"]}
 def validate(graph):
     errs = []
     for nid, n in graph.items():
@@ -33,6 +42,9 @@ def validate(graph):
             if k not in REQUIRED[ct] + OPTIONAL.get(ct, []): errs.append("%s %s: unexpected input %s" % (nid, ct, k))
             if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and v[0] not in graph: errs.append("%s: link to missing node %s" % (nid, v[0]))
         if ct == "CheckpointLoaderSimple" and n["inputs"]["ckpt_name"] not in CKPTS: errs.append("ckpt_name: value_not_in_list")
+        if ct == "UNETLoader" and n["inputs"]["unet_name"] not in UNETS: errs.append("unet_name: value_not_in_list")
+        if ct == "CLIPLoader" and (n["inputs"]["clip_name"] not in ENCODERS or n["inputs"]["type"] != "flux2"): errs.append("clip_name: value_not_in_list")
+        if ct == "VAELoader" and n["inputs"]["vae_name"] not in VAES: errs.append("vae_name: value_not_in_list")
     return errs
 def cors(route, body, status=200, ctype="application/json"):
     return route.fulfill(status=status, content_type=ctype, body=body, headers={"access-control-allow-origin": "*", "access-control-allow-methods": "POST, GET, OPTIONS", "access-control-allow-headers": "Content-Type, Authorization"})
@@ -43,6 +55,14 @@ async def comfy_handle(route):
     if req.method == "OPTIONS": return await cors(route, "")
     if path == "/object_info/CheckpointLoaderSimple":
         return await cors(route, json.dumps({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [CKPTS, {"tooltip": "x"}]}}}}))
+    if path == "/object_info/UNETLoader":
+        return await cors(route, json.dumps({"UNETLoader": {"input": {"required": {"unet_name": [UNETS if comfy["klein"] else [], {}], "weight_dtype": [["default"], {}]}}}}))
+    if path == "/object_info/CLIPLoader":
+        return await cors(route, json.dumps({"CLIPLoader": {"input": {"required": {"clip_name": [ENCODERS if comfy["encoder"] else ["clip_l.safetensors"], {}]}}}}))
+    if path == "/object_info/VAELoader":
+        return await cors(route, json.dumps({"VAELoader": {"input": {"required": {"vae_name": [VAES, {}]}}}}))
+    if path in ("/object_info/ReferenceLatent", "/object_info/EmptyFlux2LatentImage", "/object_info/Flux2Scheduler"):
+        c = path.rsplit("/", 1)[1]; return await cors(route, json.dumps({c: {"input": {}}}))
     if path == "/object_info/IPAdapterUnifiedLoader":
         return await cors(route, json.dumps({"IPAdapterUnifiedLoader": {"input": {}}} if comfy["ipadapter"] else {}))
     if path == "/models/ipadapter": return await cors(route, json.dumps(["ip-adapter-plus-face_sdxl_vit-h.safetensors", "ip-adapter-plus_sdxl_vit-h.safetensors"] if comfy["ipadapter"] else []))
@@ -62,6 +82,8 @@ async def comfy_handle(route):
                                                   "node_errors": {"x": {"errors": [{"message": e, "details": e} for e in errs], "class_type": "?"}}}), 400)
         pid = str(uuid.uuid4()); comfy["history"][pid] = 0
         return await cors(route, json.dumps({"prompt_id": pid, "number": len(comfy["graphs"]), "node_errors": {}}))
+    if path.startswith("/history/"):
+        pass
     if path.startswith("/history/"):
         pid = path.split("/")[-1]; comfy["history"][pid] += 1
         if comfy["history"][pid] < 2: return await cors(route, "{}")
@@ -108,11 +130,11 @@ async def main():
         opts = lambda t: sel(t).evaluate("s => [...s.querySelectorAll('optgroup')].map(g => g.label + ': ' + [...g.children].map(o => o.value + (o.selected?'*':'')).join(', '))")
         await page.click("#chroma-likeness-launch"); await page.wait_for_timeout(800)
 
-        check("ComfyUI box hidden for SpicyAPI", not await page.locator("#chroma-likeness-panel label", has_text="ComfyUI · sampler settings").is_visible())
+        check("ComfyUI box hidden for SpicyAPI", not await page.locator("#chroma-likeness-panel label", has_text="FLUX.2 Klein · quality").is_visible())
         await sel("Picture provider").select_option("comfyui"); await page.wait_for_timeout(1500)
         addr = page.locator("#chroma-likeness-panel label", has_text="ComfyUI address").locator("input")
         check("address guessed from Marinara's host", await addr.input_value() == COMFY, await addr.input_value())
-        check("ComfyUI box shown", await page.locator("#chroma-likeness-panel label", has_text="ComfyUI · sampler settings").is_visible())
+        check("ComfyUI box shown", await page.locator("#chroma-likeness-panel label", has_text="FLUX.2 Klein · quality").is_visible())
         gen_opts = await opts("generation model")
         check("checkpoints listed, Lustify first and chosen", "lustifySDXLNSFW_oltFIXEDTEXTURES.safetensors*" in gen_opts[0] and "Checkpoints in your ComfyUI" in gen_opts[0] and "seedream" not in json.dumps(gen_opts), gen_opts)
         edit_opts = await opts("reference editing model")
@@ -178,6 +200,38 @@ async def main():
         check("without IPAdapter: picture from the written appearance", s["ipadapters"] == 0 and "Appearance:" in comfy["graphs"][-1]["2"]["inputs"]["text"] and not validate(comfy["graphs"][-1]), s)
         log = await page.evaluate("document.querySelector('#chroma-likeness-panel').innerText")
         check("missing IPAdapter reported", "IPAdapter Plus nodes" in log or "can’t hold the face" in log)
+
+        # ---- FLUX.2 Klein appears (setup run): adopted once for new and hearted pictures, no IPAdapter needed
+        comfy["klein"] = True
+        await click("Refresh model lists", 2500); print("KLEIN FOUND:", await page.evaluate("document.querySelector('#chroma-likeness-panel').innerText.match(/FLUX.2 Klein found[^\\n]*/)?.[0]"))
+        gen_opts = await opts("generation model"); edit_opts = await opts("reference editing model")
+        check("Klein adopted for both roles", UNETS[0] + "*" in json.dumps(gen_opts) and UNETS[0] + "*" in json.dumps(edit_opts), [gen_opts, edit_opts])
+        hint = await page.locator("#chroma-likeness-panel small", has_text="FLUX.2 Klein takes up to 4").first.inner_text()
+        check("editing hint: 4 references incl. outfit", "main heart + 2 extra hearts + outfit picture" in hint, hint)
+        await click("Check connection", 2500); chk = await out(); print("CHECK:\n" + chk)
+        check("check reports Klein ready", "✓ FLUX.2 Klein ready" in chk and "qwen_3_8b_fp8mixed" in chk and "Klein fast, 4 steps, CFG 2" in chk)
+        await click("Generate and post", 4000); print("KLEIN GENERATE (hearted):", await out())
+        g = comfy["graphs"][-1]; kinds = [n["class_type"] for n in g.values()]
+        sampler = next(n["inputs"] for n in g.values() if n["class_type"] == "Flux2Scheduler"); guider = next(n["inputs"] for n in g.values() if n["class_type"] == "CFGGuider")
+        prompt = g["4"]["inputs"]["text"]
+        print("  graph:", kinds.count("LoadImage"), "refs ·", sampler, "· cfg", guider["cfg"], "·", prompt[:160])
+        check("hearted picture: main + extra heart as references 1-2, Klein edit settings", kinds.count("LoadImage") == 2 and kinds.count("ReferenceLatent") == 4 and sampler["steps"] == 4 and guider["cfg"] == 2 and "IPAdapterAdvanced" not in kinds and not validate(g))
+        check("Klein prompt: adult anchor and reference instructions", prompt.startswith("All people shown are adults.") and "Images 1 to 2 all show the same person" in prompt, prompt[:200])
+        await sel("FLUX.2 Klein · quality").select_option("detailed"); await click("Save settings", 1200)
+        await click("Generate and post", 4000)
+        g = comfy["graphs"][-1]; sampler = next(n["inputs"] for n in g.values() if n["class_type"] == "Flux2Scheduler"); guider = next(n["inputs"] for n in g.values() if n["class_type"] == "CFGGuider")
+        check("detailed: 8 steps, CFG 1.5", sampler["steps"] == 8 and guider["cfg"] == 1.5, (sampler, guider["cfg"]))
+        await sel("FLUX.2 Klein · quality").select_option("fast"); await click("Save settings", 1200)
+        await click("Test generation + edit", 7000); t = await out(); print("KLEIN TEST:", t)
+        g1, g2 = comfy["graphs"][-2], comfy["graphs"][-1]
+        k1 = [n["class_type"] for n in g1.values()]; k2 = [n["class_type"] for n in g2.values()]
+        cfg1 = next(n["inputs"]["cfg"] for n in g1.values() if n["class_type"] == "CFGGuider")
+        check("Klein test: text-to-image (CFG 1, no refs) then one reference", "Both ComfyUI tests passed" in t and k1.count("LoadImage") == 0 and cfg1 == 1 and k2.count("ReferenceLatent") == 2, t)
+        comfy["encoder"] = False
+        await click("Refresh model lists", 2000)
+        await click("Generate and post", 3000); e = await out(); print("NO ENCODER:", e)
+        check("missing text encoder explained", "qwen_3_8b_fp8mixed" in e and "text_encoders" in e, e)
+        comfy["encoder"] = True
 
         check("every graph valid", all(not validate(g) for g in comfy["graphs"] if any(n["class_type"].startswith("IPAdapter") for n in g.values()) is False) and len(comfy["graphs"]) >= 8)
         errors = await page.evaluate("__errors")
