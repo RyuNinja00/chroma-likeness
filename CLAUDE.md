@@ -5,8 +5,8 @@ You are picking up **Chroma Likeness**, a Marinara Engine personal extension. Re
 ## The user
 
 - Uses Marinara Engine, mostly on a phone. Chats in both Conversation and Roleplay modes, including scene chats that Marinara creates from an invite in a Conversation.
-- Uses NanoGPT as their main text model provider. Pictures come from SpicyAPI or Runware (the "Picture provider" setting); video stays on SpicyAPI. Sogni was tried and dropped because the browser blocked it (CORS). Remove other providers rather than adding them back.
-- Adult, uncensored use. Keep the adults-only anchor in every picture prompt.
+- Uses NanoGPT as their main text model provider. Pictures come from SpicyAPI, Runware or ComfyUI on their own PC (the "Picture provider" setting; RTX 4070 Ti 12 GB, 32 GB RAM, Lustify SDXL); video stays on SpicyAPI. Sogni was tried and dropped because the browser blocked it (CORS). Remove other providers rather than adding them back.
+- Adult, uncensored use. Keep the adults-only anchor in every picture prompt. Hearts are only pictures an image model made (`madeByImageModel()`), never uploaded photos: likenesses are of invented characters, not real people.
 - Has turned Marinara's Illustrator off in Chat and Roleplay: Likeness must make every picture itself. Don't rely on Illustrator, selfies or Marinara image connections.
 - Wants things to work automatically: settings worked out from context, prompting that adapts to the model and chat type. Tests the extension live and reports what they see, often briefly ("no picture was produced"). Diagnose the cause from the code before changing it.
 
@@ -17,7 +17,7 @@ You are picking up **Chroma Likeness**, a Marinara Engine personal extension. Re
   - `marinara.storage` (Marinara's per-extension storage) holds `config` (keys too), `lockedIndex`, `links`, and `state/`, `album/`, `lastScene/`, `link/` and `photos/` (each person's filed photos) entries. `store()` writes these through to it (debounced `patch`) and reads them from it first.
   - IndexedDB `marinara-chroma-likeness-v1` is a local cache, plus per-browser things: `jobs`, `watch`, references.
   - Card extensions on the character (`chromaLikeness…` keys) hold what should travel with the card: the heart, its traits, the closet.
-- Picture providers: `imageProvider()` (`config.imageProvider`), `imageKey()`, `runwareKey()`. Gen and edit roles route through `providerOf()`/`catFor()` to `catalog` (SpicyAPI, schema-driven) or `runwareCatalog` (built-in `runwareKnown` list with reference limits). `render()` calls `runwareImage()` or `spicyImage()`. Runware models are saved in `config.runwareModels`; SpicyAPI's in `config.models`.
+- Picture providers: `imageProvider()` (`config.imageProvider`), `imageKey()`, `runwareKey()`, `comfyAddress()` (ComfyUI's "key" is its address). ComfyUI: `comfyCatalog`/`loadComfyCatalog()`, `config.comfyModels`, `config.comfy` (speed, likeness, detail); `renderPicture()` hands off to `comfyRender()` → `comfyImage()`, which builds the graph with `comfyGraph()` (also used by `scripts/export-comfy-workflow.js`; re-run it after changing the graph). Hearts become IPAdapter Plus Face references; outfit pictures are not sent there. Gen and edit roles route through `providerOf()`/`catFor()` to `catalog` (SpicyAPI, schema-driven) or `runwareCatalog` (built-in `runwareKnown` list with reference limits). `render()` calls `runwareImage()` or `spicyImage()`. Runware models are saved in `config.runwareModels`; SpicyAPI's in `config.models`.
 - Model catalogues: SpicyAPI `/api/v1/models?includeSchema=1` (inputs are built from each model's schema, because unknown fields return a 400) and NanoGPT `/api/v1/models?detailed=true` (vision, structured output and reasoning flags).
 - Main flows:
   - `render()`: wraps `renderPicture()` (which calls `runwareImage()` or `spicyImage()`) with the in-chat marker (`markerStart/markerUpdate/markerEnd`); `deliver()` ends the marker after posting.

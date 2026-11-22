@@ -51,3 +51,13 @@ Send the headers `x-marinara-csrf: 1` and `X-Admin-Secret` (taken from localStor
 - Models: `GET /api/v1/models?detailed=true` gives `capabilities.vision`, `structured_output` and `reasoning`, and `pricing.prompt`.
 - Key check: `POST /api/check-balance` with an `x-api-key` header.
 - Models with structured output get `response_format: json_object`; if that's rejected, the request is retried without it. Reasoning models get `max_tokens` of at least 3000 and no temperature.
+
+## ComfyUI (local)
+
+- Address: `config.comfyUrl`, default `http(s)://<Marinara's host>:8188`. ComfyUI must run with `--listen` (reachable from the phone) and `--enable-cors-header` (answers the browser's CORS check with `*`).
+- Checkpoints: `GET /object_info/CheckpointLoaderSimple` → `.CheckpointLoaderSimple.input.required.ckpt_name`, either `[list, {...}]` or `["COMBO", {options}]`.
+- IPAdapter: `GET /object_info/IPAdapterUnifiedLoader` returns `{}` when ComfyUI_IPAdapter_plus is missing. Face files: `GET /models/ipadapter` must list `ip-adapter-plus-face_sdxl_vit-h.safetensors`, `GET /models/clip_vision` must list `CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` (the unified loader finds them by these exact names).
+- GPU and version: `GET /system_stats` → `system.comfyui_version`, `devices[0].name`, `vram_total`.
+- References: `POST /upload/image` (FormData `image`, `subfolder=likeness`, `overwrite=true`) → `{name, subfolder}`; LoadImage takes `subfolder/name`.
+- Jobs: `POST /prompt {prompt: <API graph>, client_id}` → `{prompt_id}`, or 400 with `error` and `node_errors`. Poll `GET /history/<id>` (empty `{}` until done); `status.status_str` is `success` or `error` (`messages` has `execution_error` with `exception_message`). The picture is `outputs[node].images[0]`, fetched with `GET /view?filename&subfolder&type`.
+- Nodes used: CheckpointLoaderSimple, CLIPTextEncode, EmptyLatentImage, KSampler, VAEDecode, PreviewImage; for hearts LoadImage, PrepImageForClipVision (crop `top`), ImageBatch, IPAdapterUnifiedLoader (`PLUS FACE (portraits)`), IPAdapterAdvanced (`linear`, `average`, `V only`); for two people SolidMask and MaskComposite into `attn_mask`; for the detail pass LatentUpscaleBy (`bislerp`, 1.4) and a second KSampler at 0.4.

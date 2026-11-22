@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.1.3";
+const manifestVersion = "3.2.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -246,7 +246,7 @@ function spicyKey() {
 // ---------- Picture providers ----------
 // Pictures come from the provider picked in Settings: SpicyAPI or Runware. Each keeps its own key and models.
 // Moving photos (🎬) always use SpicyAPI, so its key is kept even when Runware makes the pictures.
-const imageProviderNames = { spicyapi: "SpicyAPI", runware: "Runware" };
+const imageProviderNames = { spicyapi: "SpicyAPI", runware: "Runware", comfyui: "ComfyUI (local)" };
 let imageProviderOverride = null; // the provider shown in Settings before it is saved
 function imageProvider() {
   return imageProviderOverride || config.imageProvider || "spicyapi";
@@ -254,8 +254,9 @@ function imageProvider() {
 function runwareKey() {
   return config.runwareKey || "";
 }
+// For ComfyUI the "key" is its address: everything that asks "is a key set?" then works unchanged.
 function imageKey(provider = imageProvider()) {
-  return provider === "runware" ? runwareKey() : spicyKey();
+  return provider === "runware" ? runwareKey() : provider === "comfyui" ? comfyAddress() : spicyKey();
 }
 // Runware models Likeness knows, with how many reference pictures each takes (from Runware's model pages).
 const runwareKnown = [
@@ -279,7 +280,7 @@ function isRunwareConnection(c) {
 }
 // Writing and vision can run on NanoGPT (default) or SpicyAPI; pictures always use SpicyAPI.
 const nanoApi = "https://api.nano-gpt.com";
-const textProviderNames = { nanogpt: "NanoGPT", spicyapi: "SpicyAPI", runware: "Runware" };
+const textProviderNames = { nanogpt: "NanoGPT", spicyapi: "SpicyAPI", runware: "Runware", comfyui: "ComfyUI" };
 let textProviderOverride = null; // the provider shown in Settings before it is saved
 function textProvider() {
   return textProviderOverride || config.textProvider || "nanogpt";
@@ -296,7 +297,7 @@ function providerName(role) {
 const nanoCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
 function catFor(role) {
   const provider = providerOf(role);
-  return provider === "nanogpt" ? nanoCatalog : provider === "runware" ? runwareCatalog : catalog;
+  return provider === "nanogpt" ? nanoCatalog : provider === "runware" ? runwareCatalog : provider === "comfyui" ? comfyCatalog : catalog;
 }
 function isNanoConnection(c) {
   return /nano-?gpt/.test([c.provider, c.source, c.service, c.baseUrl, c.endpoint, c.url]
@@ -351,6 +352,7 @@ function connModels(c) {
 // Models picked in your Marinara connections for this role's provider (SpicyAPI or NanoGPT).
 function marinaraModels(role) {
   const kind = role === "video" ? "video" : imageRoles.has(role) ? "image" : "text", out = new Map();
+  if (providerOf(role) === "comfyui") return [];
   const matches = providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "runware" ? isRunwareConnection : isSpicyConnection;
   for (const c of connections) {
     if (!c || !matches(c) || connKind(c) !== kind) continue;
@@ -366,9 +368,12 @@ function marinaraModels(role) {
 }
 function modelFor(role, ignoreSaved = false) {
   const onRunware = imageRoles.has(role) && imageProvider() === "runware";
-  const saved = ignoreSaved ? undefined : onRunware ? config.runwareModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
+  const onComfy = imageRoles.has(role) && imageProvider() === "comfyui";
+  const saved = ignoreSaved ? undefined : onRunware ? config.runwareModels?.[role] : onComfy ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
   if (saved !== undefined && saved !== null && (saved || role === "vision" || role === "video")) return saved;
   const cat = catFor(role);
+  // ComfyUI: the same checkpoint makes new pictures and hearted ones (IPAdapter holds the face). Lustify first.
+  if (onComfy) return (role === "edit" && config.comfyModels?.gen) || cat.lists[role]?.[0]?.[0] || cat.lists.gen?.[0]?.[0] || "";
   if (onRunware) return marinaraModels(role).find(([id]) => cat.meta.has(id))?.[0] || runwareDefaults[role];
   if (role === "video") return cat.lists.video?.find(([id]) => /spicy/i.test(id))?.[0] || cat.lists.video?.[0]?.[0] || (offered(defaultModels.video) ? defaultModels.video : "");
   return (
@@ -580,6 +585,10 @@ function negativePrompt() {
 // When the model does not say, play safe: 2 for a list of pictures, 1 for a single picture field.
 // Before its rules are loaded, only what is known for sure (else 1).
 function refCapacity(model) {
+  if (imageProvider() === "comfyui") {
+    const known = comfyCatalog.meta.get(model);
+    return known ? { max: known.maxInputs || 0, stated: true } : { max: comfyCatalog.ready ? 0 : 3, stated: comfyCatalog.ready };
+  }
   if (imageProvider() === "runware") {
     const known = runwareCatalog.meta.get(model);
     return known ? { max: known.maxInputs || 0, stated: true } : { max: 1, stated: false };
@@ -604,6 +613,9 @@ function soloPlan(max) {
 }
 function capacityText(model) {
   const { max, stated } = refCapacity(model);
+  if (imageProvider() === "comfyui") return max < 1
+    ? "⚠ hearted pictures need IPAdapter in ComfyUI: " + (comfyCatalog.ready ? comfyFaceProblem() || "not available" : "model list not loaded yet")
+    : "keeps the face with IPAdapter Plus Face from the main heart + up to 2 extra hearts · outfits come from their written description · two people: each main heart, one on the left and one on the right";
   if (max < 1) return "⚠ takes no reference pictures, so hearted pictures cannot be used";
   const plan = soloPlan(max);
   const alone = ["main heart", plan.hearts ? plan.hearts + " extra heart" + (plan.hearts > 1 ? "s" : "") : "", plan.outfit ? "outfit picture" : ""].filter(Boolean).join(" + ");
@@ -740,6 +752,257 @@ async function runwareImage(prompt, model, ratio, width, height, references, key
     logStep("Runware job " + task.taskUUID.slice(0, 8) + ": picture received after " + Math.round((Date.now() - started) / 1000) + "s" + (typeof out.cost === "number" ? " · $" + out.cost.toFixed(4) : ""));
     return { blob, cost: num(out.cost), taskId: task.taskUUID, mime: blob.type };
   }
+}
+// ---------- ComfyUI (local) ----------
+// Pictures from ComfyUI running on your own PC. The "key" for this provider is ComfyUI's address. Checkpoints come
+// from ComfyUI's checkpoints folder. Hearted pictures keep the face through IPAdapter Plus Face (SDXL), so the same
+// checkpoint serves both roles: no reference = plain text-to-image, references = the same picture with the face held.
+// ComfyUI has to be started with --listen and --enable-cors-header so the phone's browser may call it.
+const comfyFacePreset = "PLUS FACE (portraits)";
+let comfyNoFaceWarned = false;
+const comfyFaceFiles = { ipadapter: "ip-adapter-plus-face_sdxl_vit-h.safetensors", clip_vision: "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors" };
+const comfyCatalog = {
+  ready: false, error: "", schemas: new Map(), live: new Set(), meta: new Map(), lists: { gen: [], edit: [] },
+  ipadapter: false, faceFiles: { ipadapter: false, clip_vision: false }, system: null, address: "",
+};
+function comfyAddress(value = config.comfyUrl) {
+  let a = String(value || "").trim().replace(/\/+$/, "");
+  if (a && !/^https?:\/\//i.test(a)) a = "http://" + a;
+  return a;
+}
+// A good first guess: ComfyUI on the same machine that serves Marinara, on its usual port.
+function comfyGuess() {
+  return /^https?:$/.test(location.protocol) && location.hostname ? location.protocol + "//" + location.hostname + ":8188" : "http://127.0.0.1:8188";
+}
+const comfyFast = /dmd|lcm|lightning|hyper|turbo/i;
+// Sampler settings per kind of checkpoint, from the Lustify model page: standard SDXL, DMD2 and Lightning versions.
+const comfySpeeds = {
+  standard: { label: "Standard · DPM++ 2M SDE Karras, 30 steps, CFG 3.5", sampler: "dpmpp_2m_sde", scheduler: "karras", steps: 30, cfg: 3.5, detailSteps: 12 },
+  dmd: { label: "DMD2 · LCM Exponential, 8 steps, CFG 1", sampler: "lcm", scheduler: "exponential", steps: 8, cfg: 1, detailSteps: 4 },
+  lightning: { label: "Lightning / Hyper · DPM++ SDE Karras, 6 steps, CFG 1.5", sampler: "dpmpp_sde", scheduler: "karras", steps: 6, cfg: 1.5, detailSteps: 3 },
+};
+function comfySpeed(model) {
+  const pick = config.comfy?.speed || "auto";
+  const kind = comfySpeeds[pick] ? pick : /dmd|lcm/i.test(model) ? "dmd" : /lightning|hyper|turbo/i.test(model) ? "lightning" : "standard";
+  return { kind, ...comfySpeeds[kind] };
+}
+function comfyLikeness() {
+  const w = Number(config.comfy?.likeness);
+  return w > 0 && w <= 1.5 ? w : 0.75;
+}
+function comfyJson(path, opts = {}, address = comfyAddress()) {
+  if (!address) throw Error("Enter ComfyUI’s address in Settings (for example " + comfyGuess() + ").");
+  return request(address + path, { credentials: "omit", ...opts }).then((r) => r.json()).catch((e) => {
+    if (/Could not reach/.test(e.message))
+      throw Error("Could not reach ComfyUI at " + address + ". Check that it is running, that it was started with --listen --enable-cors-header, and that this address opens ComfyUI in the phone’s browser.");
+    throw e;
+  });
+}
+// Combo inputs come as [list, {...}] (older nodes) or ["COMBO", {options}] (newer nodes).
+function comboValues(spec) {
+  if (Array.isArray(spec?.[0])) return spec[0];
+  if (Array.isArray(spec?.[1]?.options)) return spec[1].options;
+  return [];
+}
+async function loadComfyCatalog(force = false, address = comfyAddress()) {
+  if (comfyCatalog.ready && !force && comfyCatalog.address === address) return comfyCatalog;
+  const meta = new Map(), lists = { gen: [], edit: [] };
+  let error = "", ipadapter = false;
+  const faceFiles = { ipadapter: false, clip_vision: false };
+  try {
+    const info = await comfyJson("/object_info/CheckpointLoaderSimple", {}, address);
+    const names = comboValues(info?.CheckpointLoaderSimple?.input?.required?.ckpt_name);
+    const ip = await comfyJson("/object_info/IPAdapterUnifiedLoader", {}, address).catch(() => null);
+    ipadapter = Boolean(ip?.IPAdapterUnifiedLoader);
+    for (const folder of Object.keys(faceFiles)) {
+      const files = await comfyJson("/models/" + folder, {}, address).catch(() => []);
+      faceFiles[folder] = Array.isArray(files) && files.some((f) => String(f).split(/[\\/]/).pop() === comfyFaceFiles[folder]);
+    }
+    const faceReady = ipadapter && faceFiles.ipadapter && faceFiles.clip_vision;
+    // Lustify first, then the rest in ComfyUI's order.
+    for (const n of [...names].sort((a, b) => (/lustify/i.test(b) ? 1 : 0) - (/lustify/i.test(a) ? 1 : 0))) {
+      const fast = comfyFast.test(n);
+      meta.set(n, { name: n, gen: true, edit: faceReady, maxInputs: faceReady ? 3 : 0, maxPrompt: 1500, neg: true, local: true, fast });
+      const text = n.replace(/\.(safetensors|ckpt|sft)$/i, "") + (fast ? " · fast" : "");
+      lists.gen.push([n, text]);
+      if (faceReady) lists.edit.push([n, text + " · face from hearts"]);
+    }
+    if (!names.length) error = "ComfyUI lists no checkpoints: put the Lustify .safetensors file in ComfyUI/models/checkpoints and press Refresh model lists";
+    comfyCatalog.system = await comfyJson("/system_stats", {}, address).catch(() => null);
+  } catch (e) {
+    error = e.message;
+  }
+  Object.assign(comfyCatalog, { ready: true, meta, lists, error, ipadapter, faceFiles, address, live: new Set(meta.keys()) });
+  return comfyCatalog;
+}
+function comfyFaceProblem() {
+  if (!comfyCatalog.ipadapter) return "the IPAdapter Plus nodes (ComfyUI_IPAdapter_plus) are not installed in ComfyUI";
+  const missing = Object.entries(comfyCatalog.faceFiles).filter(([, ok]) => !ok).map(([folder]) => "models/" + folder + "/" + comfyFaceFiles[folder]);
+  return missing.length ? "ComfyUI is missing " + missing.join(" and ") : "";
+}
+// The ComfyUI graph (API format). Exported unchanged as the test workflow in docs/, so both always match.
+// faces: uploaded picture names for one person; pair: {left, right} names for two people (left and right halves).
+function comfyGraph({ ckpt, positive, negative, width, height, seed, speed, likeness = 0.75, faces = [], pair = null, detail = false, output = "PreviewImage" }) {
+  const g = {}, at = (id, class_type, inputs, title) => { g[id] = { class_type, inputs, ...(title ? { _meta: { title } } : {}) }; return id; };
+  at("1", "CheckpointLoaderSimple", { ckpt_name: ckpt }, "Checkpoint (Lustify)");
+  let model = ["1", 0];
+  const faceImage = (names, n) => {
+    let img = null;
+    names.forEach((name, i) => {
+      const load = at(n + "0" + i, "LoadImage", { image: name }, "Hearted picture " + (i + 1));
+      const prep = at(n + "1" + i, "PrepImageForClipVision", { image: [load, 0], interpolation: "LANCZOS", crop_position: "top", sharpening: 0 });
+      img = img ? [at(n + "2" + i, "ImageBatch", { image1: img, image2: [prep, 0] }), 0] : [prep, 0];
+    });
+    return img;
+  };
+  if (faces.length || pair) {
+    at("10", "IPAdapterUnifiedLoader", { model, preset: comfyFacePreset }, "IPAdapter Plus Face");
+    const apply = (id, from, image, mask, title) => at(id, "IPAdapterAdvanced", {
+      model: from, ipadapter: ["10", 1], image, weight: likeness, weight_type: "linear", combine_embeds: "average",
+      start_at: 0, end_at: 1, embeds_scaling: "V only", ...(mask ? { attn_mask: mask } : {}),
+    }, title);
+    if (pair) {
+      const half = Math.round(width / 2);
+      at("40", "SolidMask", { value: 0, width, height });
+      at("41", "SolidMask", { value: 1, width: half, height });
+      at("42", "MaskComposite", { destination: ["40", 0], source: ["41", 0], x: 0, y: 0, operation: "add" }, "Left half");
+      at("43", "MaskComposite", { destination: ["40", 0], source: ["41", 0], x: half, y: 0, operation: "add" }, "Right half");
+      apply("30", ["10", 0], faceImage(pair.left, "5"), ["42", 0], "Face · person on the left");
+      apply("31", ["30", 0], faceImage(pair.right, "6"), ["43", 0], "Face · person on the right");
+      model = ["31", 0];
+    } else {
+      apply("30", ["10", 0], faceImage(faces, "5"), null, "Face from hearted pictures");
+      model = ["30", 0];
+    }
+  }
+  at("2", "CLIPTextEncode", { text: positive, clip: ["1", 1] }, "Prompt");
+  at("3", "CLIPTextEncode", { text: negative, clip: ["1", 1] }, "Negative prompt");
+  at("4", "EmptyLatentImage", { width, height, batch_size: 1 });
+  const sample = (id, latent, steps, denoise, s) => at(id, "KSampler", {
+    model, seed: s, steps, cfg: speed.cfg, sampler_name: speed.sampler, scheduler: speed.scheduler,
+    positive: ["2", 0], negative: ["3", 0], latent_image: latent, denoise,
+  });
+  let latent = [sample("5", ["4", 0], speed.steps, 1, seed), 0];
+  if (detail) {
+    at("6", "LatentUpscaleBy", { samples: latent, upscale_method: "bislerp", scale_by: 1.4 }, "Detail pass · upscale");
+    latent = [sample("7", ["6", 0], speed.detailSteps, 0.4, seed + 1), 0];
+  }
+  at("8", "VAEDecode", { samples: latent, vae: ["1", 2] });
+  at("9", output, output === "SaveImage" ? { images: ["8", 0], filename_prefix: "likeness" } : { images: ["8", 0] });
+  return g;
+}
+async function comfyUpload(blob, address) {
+  const x = await portableImage(blob);
+  const f = new FormData();
+  f.append("image", new File([dataUriBlob("data:" + x.mime + ";base64," + x.bytes)], "likeness-" + uid() + (x.mime === "image/png" ? ".png" : ".jpg"), { type: x.mime }));
+  f.append("subfolder", "likeness");
+  f.append("overwrite", "true");
+  const r = await comfyJson("/upload/image", { method: "POST", body: f }, address);
+  if (!r?.name) throw Error("ComfyUI did not accept the reference picture.");
+  return (r.subfolder ? r.subfolder + "/" : "") + r.name;
+}
+// Plain words for ComfyUI's validation errors.
+function comfyProblem(body) {
+  const text = JSON.stringify(body || {});
+  if (/IPAdapter|PrepImageForClipVision/.test(text) && /not found|does not exist|missing|invalid prompt/i.test(text) && !comfyCatalog.ipadapter)
+    return "IPAdapter Plus isn’t installed in ComfyUI, so hearted pictures can’t be used. Install ComfyUI_IPAdapter_plus (see the setup guide), restart ComfyUI and press Refresh model lists.";
+  if (/ipadapter model not found|clipvision model not found/i.test(text))
+    return "IPAdapter can’t find its face model files. Put " + comfyFaceFiles.ipadapter + " in ComfyUI/models/ipadapter and " + comfyFaceFiles.clip_vision + " in ComfyUI/models/clip_vision, then restart ComfyUI.";
+  if (/ckpt_name/.test(text) && /not in list|value_not_in_list/i.test(text))
+    return "ComfyUI doesn’t have that checkpoint any more. Press Refresh model lists and choose one that is in ComfyUI/models/checkpoints.";
+  if (/out of memory|OutOfMemory|CUDA out of memory/i.test(text))
+    return "ComfyUI ran out of graphics memory. Turn off the detail pass, close other programs using the GPU, or use a smaller picture.";
+  const nodeErrs = Object.values(body?.node_errors || {}).flatMap((n) => (n.errors || []).map((e) => (n.class_type ? n.class_type + ": " : "") + (e.details || e.message)));
+  return [body?.error?.message || body?.exception_message || body?.error, ...nodeErrs].filter((v) => typeof v === "string" && v).join(" · ").slice(0, 600) || "ComfyUI refused the job.";
+}
+async function comfyImage({ positive, negative, model, width, height, faces = [], pair = null, address = comfyAddress(), timeoutMs = 600000 }) {
+  if (!address) throw Error("Enter ComfyUI’s address in Settings (for example " + comfyGuess() + ").");
+  if ((faces.length || pair) && comfyCatalog.ready && comfyCatalog.address === address) {
+    const problem = comfyFaceProblem();
+    if (problem) throw Error("Hearted pictures need IPAdapter in ComfyUI: " + problem + ". See the setup guide, then press Refresh model lists.");
+  }
+  const speed = comfySpeed(model), started = Date.now();
+  const names = await Promise.all(faces.map((b) => comfyUpload(b, address)));
+  const sides = pair ? { left: [await comfyUpload(pair.left, address)], right: [await comfyUpload(pair.right, address)] } : null;
+  const seed = Math.floor(Math.random() * 2 ** 32);
+  const graph = comfyGraph({ ckpt: model, positive, negative, width, height, seed, speed, likeness: comfyLikeness(), faces: names, pair: sides, detail: config.comfy?.detail === "on" });
+  let r;
+  try {
+    r = await marinara.fetch(address + "/prompt", { method: "POST", credentials: "omit", cache: "no-store", signal: lifetime.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: graph, client_id: "chroma-likeness" }) });
+  } catch (e) {
+    if (e?.name === "AbortError") throw e;
+    throw Error("Could not reach ComfyUI at " + address + ". Check that it is running, that it was started with --listen --enable-cors-header, and that this address opens ComfyUI in the phone’s browser.");
+  }
+  const queued = await r.json().catch(() => ({}));
+  if (!r.ok || !queued?.prompt_id) {
+    const why = comfyProblem(queued);
+    logStep("ComfyUI refused the job: " + why, "error");
+    throw Error("ComfyUI: " + why);
+  }
+  const id = queued.prompt_id;
+  logStep("ComfyUI job " + id.slice(0, 8) + " started · " + model + " · " + speed.kind + " · " + (names.length + (sides ? 2 : 0)) + " face reference" + (names.length + (sides ? 2 : 0) === 1 ? "" : "s") + (config.comfy?.detail === "on" ? " · detail pass" : ""));
+  let lostContact = false;
+  for (;;) {
+    await sleep(1200);
+    if (!alive) throw Error("Extension closed while ComfyUI was working.");
+    const waited = Date.now() - started;
+    if (waited > timeoutMs) throw Error("ComfyUI is still working after " + Math.round(timeoutMs / 60000) + " minutes. Nothing was posted; check the ComfyUI window for errors.");
+    let h;
+    try {
+      h = await comfyJson("/history/" + enc(id), {}, address);
+      if (lostContact) { lostContact = false; logStep("ComfyUI job " + id.slice(0, 8) + ": back in contact"); }
+    } catch (e) {
+      if (!/Could not reach|HTTP 5\d\d/.test(e.message)) throw e;
+      if (!lostContact) { lostContact = true; logStep("ComfyUI job " + id.slice(0, 8) + ": lost contact while it runs; still waiting", "warn"); }
+      await sleep(4000);
+      continue;
+    }
+    const job = h?.[id];
+    if (!job) {
+      if (waited > 30000 && Math.round(waited / 1200) % 25 === 0) note("ComfyUI is still working… " + Math.floor(waited / 60000) + ":" + String(Math.floor((waited % 60000) / 1000)).padStart(2, "0") + " (the first picture after starting ComfyUI loads the model and takes longer)");
+      continue;
+    }
+    if (job.status?.status_str === "error") {
+      const msg = (job.status.messages || []).find(([kind]) => kind === "execution_error")?.[1] || {};
+      const why = comfyProblem(msg);
+      logStep("ComfyUI job " + id.slice(0, 8) + " failed: " + why, "error");
+      throw Error("ComfyUI: " + why);
+    }
+    const img = Object.values(job.outputs || {}).flatMap((o) => o.images || [])[0];
+    if (!img) {
+      if (job.status?.completed) throw Error("ComfyUI finished but returned no picture.");
+      continue;
+    }
+    const q = new URLSearchParams({ filename: img.filename, subfolder: img.subfolder || "", type: img.type || "temp" });
+    const blob = await (await request(address + "/view?" + q, { credentials: "omit" })).blob();
+    logStep("ComfyUI job " + id.slice(0, 8) + ": picture received after " + Math.round((Date.now() - started) / 1000) + "s");
+    return { blob, cost: 0, taskId: id, mime: blob.type, graph };
+  }
+}
+// The prompt Lustify (SDXL) reads: short and plain. The scene comes from the writer; the hearted look is kept by
+// IPAdapter, and its written notes are added so hair and build stay right too.
+function comfyPrompt(scene, traits, pair, raw, limit = 1500) {
+  const head = raw ? "" : adultAnchor;
+  const who = pair
+    ? "Two different people side by side. On the left: " + pair.first + (traits ? ", " + traits : "") + ". On the right: " + pair.second + (pair.traits ? ", " + pair.traits : "") + "."
+    : !raw && traits ? "Appearance: " + traits + "." : "";
+  let sceneText = raw ? scene : withoutSelfieNote(scene);
+  const room = limit - head.length - who.length - 4;
+  if (sceneText.length > Math.max(300, room)) sceneText = sceneText.slice(0, Math.max(300, room)).replace(/\s+\S*$/, "") + "…";
+  let text = [head, sceneText, who].filter(Boolean).join(" ");
+  if (text.length > limit) text = text.slice(0, limit).replace(/\s+\S*$/, "");
+  return text;
+}
+async function comfyRender({ scene, reference, hearts, pair, traits, raw, model, width, height, address, caption }) {
+  const positive = comfyPrompt(scene, traits, pair, raw, comfyCatalog.meta.get(model)?.maxPrompt || 1500);
+  const faces = reference && !pair ? [reference, ...(hearts || []).filter(Boolean)].slice(0, 3) : [];
+  const sides = pair && reference && pair.blob ? { left: reference, right: pair.blob } : null;
+  const { blob, cost } = await comfyImage({ positive, negative: negativePrompt() || "", model, width, height, faces, pair: sides, address });
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const type = head[0] === 137 && head[1] === 80 ? "png" : head[0] === 255 && head[1] === 216 ? "jpeg" : String.fromCharCode(...head.slice(8)) === "WEBP" ? "webp" : "";
+  if (!type || blob.size > 30 * 1024 * 1024) throw Error("ComfyUI returned an unsupported image.");
+  const shortCaption = withoutSelfieNote(caption || scene).replace(/\s+/g, " ").slice(0, 400);
+  return { blob: blob.slice(0, blob.size, "image/" + type), type, model, submitted: positive, cost, caption: shortCaption, refsSent: faces.length + (sides ? 2 : 0) };
 }
 async function spicyImage(prompt, model, ratio, width, height, references, key, timeoutMs = 360000) {
   if (!key) throw Error("Enter your SpicyAPI key in Settings.");
@@ -973,6 +1236,15 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   const clean = prompt.trim();
   if (!clean) throw Error("Enter an image prompt.");
   const meta = modelMeta(model);
+  // ComfyUI without IPAdapter: still make the picture, from the written appearance notes alone.
+  if (imageProvider() === "comfyui" && (reference || pair) && refCapacity(model).max < 1) {
+    if (!comfyNoFaceWarned) {
+      comfyNoFaceWarned = true;
+      logStep("ComfyUI can’t use hearted pictures (" + (comfyFaceProblem() || "IPAdapter not found") + "); drawing from the written appearance only", "warn");
+      note("ComfyUI can’t hold the face yet: " + (comfyFaceProblem() || "IPAdapter not found") + ". Pictures are drawn from the written appearance until that is fixed (see the setup guide).");
+    }
+    return comfyRender({ scene: clean, reference: null, hearts: [], pair, traits, raw, model, width: ratio === "4:3" ? 1152 : ratio === "1:1" ? 1024 : 896, height: ratio === "4:3" ? 896 : ratio === "1:1" ? 1024 : 1152, address: token, caption });
+  }
   if (reference && meta?.edit === false)
     throw Error(model + " makes new pictures only. Choose a reference editing model in Settings.");
   // Never send more pictures than the model takes (see refCapacity and the note under the editing model).
@@ -983,6 +1255,9 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
     throw Error(model + " takes only one reference picture, so it cannot picture two saved people together.");
   const sizes = { "3:4": [896, 1152], "1:1": [1024, 1024], "4:3": [1152, 896] };
   const [width, height] = sizes[ratio] || sizes["3:4"];
+  // ComfyUI builds its own short SDXL prompt and holds the face with IPAdapter (outfit pictures are not sent).
+  if (imageProvider() === "comfyui")
+    return comfyRender({ scene: clean, reference: reference || null, hearts: raw ? [] : heartExtras, pair, traits, raw, model, width, height, address: token, caption });
   // Fill the room the model has: one person gets the main heart, then 1 extra heart, the outfit picture and a
   // 2nd extra heart; two people get both main hearts, then their outfit pictures.
   let left = cap - (pair ? 2 : 1);
@@ -1093,6 +1368,7 @@ function styleFor(arena) {
 // Booru-tag checkpoints read comma tags; modern models read sentences.
 function wantsTags(model) {
   const meta = modelMeta(model) || {};
+  if (imageProvider() === "comfyui") return /pony|illustrious|noob|animagine|anything|booru/i.test(model);
   return /sdxl|pony|illustrious|noob|animagine|anything|\bxl\b|booru/i.test(model + " " + (meta.name || ""));
 }
 // Everything the writer and renderer need to fit this chat and this model.
@@ -1832,35 +2108,56 @@ function options(select, items) {
 }
 const settings = section("Settings and diagnostics", true);
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
-options(imageProviderSelect, [["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"]]);
+options(imageProviderSelect, [["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
 const keyInput = label(settings, "API key for the picture provider above", node("input"));
 keyInput.type = "password";
 keyInput.autocomplete = "off";
 const keyHint = node("small");
 settings.append(keyHint);
 // Each provider keeps its own key; the box shows the one for the provider picked above.
-const draftKeys = { spicyapi: "", runware: "" };
+const draftKeys = { spicyapi: "", runware: "", comfyui: "" };
+// ComfyUI's own settings, shown only when it makes the pictures.
+const comfyBox = node("div");
+settings.append(comfyBox);
+const comfySpeedSelect = label(comfyBox, "ComfyUI · sampler settings", node("select"));
+options(comfySpeedSelect, [["auto", "Auto · from the checkpoint’s name (DMD2, Lightning or standard)"], ...Object.entries(comfySpeeds).map(([id, v]) => [id, v.label])]);
+const comfyLikenessSelect = label(comfyBox, "ComfyUI · how strongly hearted faces are held", node("select"));
+options(comfyLikenessSelect, [["0.6", "Light · 0.6, more freedom for pose and expression"], ["0.75", "Balanced · 0.75"], ["0.9", "Strong · 0.9, closest face, stiffer pictures"]]);
+const comfyDetailSelect = label(comfyBox, "ComfyUI · detail pass (sharper faces in distant shots, about 1.5× the time)", node("select"));
+options(comfyDetailSelect, [["off", "Off"], ["on", "On · upscale 1.4× and refine"]]);
 function paintKeyHint() {
-  const prov = imageProviderSelect.value;
-  keyInput.placeholder = prov === "runware" ? "Runware API key" : "SpicyAPI key";
-  keyHint.textContent = (prov === "runware" ? "Runware key: my.runware.ai → API Keys." : "SpicyAPI key: spicyapi.ai → API keys.") +
-    " Both keys are kept; switching back shows the other one." + (prov === "runware" ? " Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.") : "");
+  const prov = imageProviderSelect.value, comfy = prov === "comfyui";
+  keyInput.type = comfy ? "url" : "password";
+  keyInput.placeholder = prov === "runware" ? "Runware API key" : comfy ? comfyGuess() : "SpicyAPI key";
+  if (keyInput.parentElement?.firstChild?.nodeType === 3) keyInput.parentElement.firstChild.textContent = comfy ? "ComfyUI address (as the phone reaches your PC)" : "API key for the picture provider above";
+  comfyBox.hidden = !comfy;
+  keyHint.textContent = comfy
+    ? "ComfyUI runs on your PC, so pictures are free and nothing leaves your network. Start it with --listen --enable-cors-header, then use your PC’s Tailscale address and port 8188. Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.")
+    : (prov === "runware" ? "Runware key: my.runware.ai → API Keys." : "SpicyAPI key: spicyapi.ai → API keys.") +
+      " Every provider’s key is kept; switching back shows the other one." + (prov === "runware" ? " Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.") : "");
 }
 keyInput.addEventListener("input", () => { draftKeys[imageProviderSelect.value] = keyInput.value; });
 imageProviderSelect.addEventListener("change", () => {
+  if (imageProviderSelect.value === "comfyui" && !draftKeys.comfyui) draftKeys.comfyui = comfyGuess();
   keyInput.value = draftKeys[imageProviderSelect.value] || "";
   imageProviderOverride = imageProviderSelect.value;
   paintKeyHint();
   for (const role of ["gen", "edit"]) if (pickers[role]) { pickers[role].touched = false; pickers[role].fill(modelFor(role)); }
+  if (imageProviderSelect.value === "comfyui") loadComfyCatalog(true, comfyAddress(draftKeys.comfyui)).then(() => {
+    for (const role of ["gen", "edit"]) if (pickers[role] && !pickers[role].touched) pickers[role].fill(modelFor(role));
+  }).catch(() => {});
 });
 // The form's picture settings, ready to save or test with.
+function comfyFormOptions() {
+  return { speed: comfySpeedSelect.value, likeness: Number(comfyLikenessSelect.value), detail: comfyDetailSelect.value };
+}
 function imageFormSettings() {
-  const prov = imageProviderSelect.value, pick = (r) => (config.autoConfigured || pickers[r].touched ? pickers[r].value : undefined);
-  const models = prov === "runware" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels };
-  for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined) (prov === "runware" ? runwareModels : models)[r] = v; }
+  const prov = imageProviderSelect.value, pick = (r) => (config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
+  const models = prov !== "spicyapi" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels };
+  for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined && v !== "__custom") (prov === "runware" ? runwareModels : prov === "comfyui" ? comfyModels : models)[r] = v; }
   const video = pick("video");
   if (video !== undefined) models.video = video; else if (config.models?.video !== undefined) models.video = config.models.video;
-  return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), models, runwareModels };
+  return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), models, runwareModels, comfyModels };
 }
 const textProviderSelect = label(settings, "Writing and vision run on", node("select"));
 options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["spicyapi", "SpicyAPI"]]);
@@ -1894,7 +2191,7 @@ function modelPicker(role, title, allowNone = false) {
         for (const [id, conn] of mine) { g.append(new Option(label4(modelMeta(id, role), id) + " · " + conn, id)); shown.add(id); }
         groups.push(g);
       }
-      const known = providerOf(role) === "runware" ? runwareKnown : spicyRoles.has(role) ? spicyKnown : [];
+      const known = providerOf(role) === "runware" ? runwareKnown : providerOf(role) === "comfyui" ? [] : spicyRoles.has(role) ? spicyKnown : [];
       const recommended = known.filter(([id, , i]) => (role === "gen" ? i.gen : role === "edit" ? i.edit : i.video) && (providerOf(role) === "runware" || offered(id)) && !shown.has(id));
       if (recommended.length) {
         const g = document.createElement("optgroup");
@@ -1905,7 +2202,7 @@ function modelPicker(role, title, allowNone = false) {
       const listed = providerOf(role) === "runware" ? [] : (cat.lists[role] || []).filter(([id]) => !shown.has(id));
       if (listed.length) {
         const g = document.createElement("optgroup");
-        g.label = providerName(role) + (role === "vision" && cat === nanoCatalog && cat.visionKnown ? " models that can see images · " : " catalogue · ") + listed.length + (listed.length === 1 ? " model" : " models");
+        g.label = cat === comfyCatalog ? "Checkpoints in your ComfyUI · " + listed.length : providerName(role) + (role === "vision" && cat === nanoCatalog && cat.visionKnown ? " models that can see images · " : " catalogue · ") + listed.length + (listed.length === 1 ? " model" : " models");
         for (const [id, text] of listed) { g.append(new Option(text, id)); shown.add(id); }
         groups.push(g);
       }
@@ -1928,7 +2225,8 @@ function modelPicker(role, title, allowNone = false) {
         if (role === "gen" && meta.gen === false) facts.push("⚠ this model needs a reference picture");
         if (role === "vision" && meta.vision === false) facts.push("⚠ this model cannot see images");
         if (role === "vision" && !cat.visionKnown) facts.push(providerName(role) + " does not mark which models can see images here; use Test writer + vision");
-        if (role === "gen" && meta.maxInputs) facts.push("up to " + meta.maxInputs + " reference pictures");
+        if (meta.local) facts.push("runs on your PC, free · " + comfySpeed(id).label);
+        else if (role === "gen" && meta.maxInputs) facts.push("up to " + meta.maxInputs + " reference pictures");
         if (meta.maxPrompt) facts.push(meta.maxPrompt.toLocaleString() + "-character prompts");
         if (meta.nsfw) facts.push("uncensored");
         const schemaProps = catalog.schemas.get(id)?.properties;
@@ -1942,7 +2240,7 @@ function modelPicker(role, title, allowNone = false) {
           (p.lookedUp ||= new Set()).add(id);
           lookUpModel(id).then((found) => { if (found && p.value === id) p.describe(); });
         }
-        facts.push(providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
+        facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
       }
       if (role === "edit") facts.push(capacityText(id));
       if (role === "gen" && wantsTags(id)) facts.push("tag-style model: scenes are written as tags automatically");
@@ -1989,25 +2287,26 @@ async function autoConfigure(force = false) {
     if (conn?.model && connKind(conn) === "text" && (tp === "nanogpt" ? isNanoConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
   } catch {}
   const isSet = (role) => {
-    const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
+    const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : imageRoles.has(role) && imageProvider() === "comfyui" ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
     return v !== undefined && v !== null && (v !== "" || role === "vision" || role === "video");
   };
   const writer = isSet("writer") && !force ? modelFor("writer") : chatModel || modelFor("writer", true);
   const picks = {
     writer: [writer, chatModel && writer === chatModel ? "the model this chat uses" : "your " + textProviderNames[tp] + " connection"],
     vision: [bestVisionModel(writer), "a " + textProviderNames[tp] + " model that can see images"],
-    gen: [modelFor("gen", true), "uncensored text-to-image"],
-    edit: [modelFor("edit", true), "keeps the hearted face"],
+    gen: [modelFor("gen", true), imageProvider() === "comfyui" ? "a checkpoint in your ComfyUI" : "uncensored text-to-image"],
+    edit: [modelFor("edit", true), imageProvider() === "comfyui" ? "same checkpoint, face held by IPAdapter" : "keeps the hearted face"],
     video: [modelFor("video", true), "image-to-video"],
   };
-  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, textModels = { ...config.textModels, [tp]: { ...config.textModels?.[tp] } };
+  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, textModels = { ...config.textModels, [tp]: { ...config.textModels?.[tp] } };
   for (const [role, [id, why]] of Object.entries(picks)) {
     if (!id || (isSet(role) && !force)) continue;
     if (imageRoles.has(role) && imageProvider() === "runware") runwareModels[role] = id;
+    else if (imageRoles.has(role) && imageProvider() === "comfyui") comfyModels[role] = id;
     else if (spicyRoles.has(role)) models[role] = id; else textModels[tp][role] = id;
     done.push(roleNames[role] + ": " + id + " (" + why + ")");
   }
-  config = { ...config, version: 2, models, runwareModels, textModels, textProvider: tp, autoConfigured: true };
+  config = { ...config, version: 2, models, runwareModels, comfyModels, textModels, textProvider: tp, autoConfigured: true };
   await store("settings", "put", "config", config);
   for (const p of Object.values(pickers)) { p.touched = false; p.fill(modelFor(p.role)); }
   updateConnections();
@@ -2022,13 +2321,13 @@ async function refreshPickers(force = false) {
   nanoKeyInput.parentElement.hidden = textProvider() !== "nanogpt";
   for (const p of Object.values(pickers)) p.fill();
   catalogStatus.textContent = "Loading model lists…";
-  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null]);
+  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null]);
   if (!alive) return;
   for (const p of Object.values(pickers)) p.fill(p.touched ? undefined : modelFor(p.role));
-  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error].filter(Boolean);
+  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error].filter(Boolean);
   catalogStatus.textContent = problems.length
     ? "Some model lists could not load (" + problems.join("; ") + "). Recommended picture models are still listed."
-    : "Model lists loaded" + (spicyKey() ? "" : "; save your SpicyAPI key to see every picture model your account can use") + ".";
+    : "Model lists loaded" + (spicyKey() || imageProvider() !== "spicyapi" ? "" : "; save your SpicyAPI key to see every picture model your account can use") + ".";
 }
 textProviderSelect.onchange = () => {
   textProviderOverride = textProviderSelect.value;
@@ -2094,14 +2393,15 @@ async function withFormSettings(fn) {
   const saved = config;
   const tp = textProviderSelect.value;
   const prov = imageProviderSelect.value;
-  config = { ...config, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
-    models: prov === "runware" ? { ...config.models, video: pickers.video.value } : { ...config.models, gen: pickers.gen.value, edit: pickers.edit.value, video: pickers.video.value },
+  config = { ...config, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
+    models: prov !== "spicyapi" ? { ...config.models, video: pickers.video.value } : { ...config.models, gen: pickers.gen.value, edit: pickers.edit.value, video: pickers.video.value },
     runwareModels: prov === "runware" ? { ...config.runwareModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.runwareModels,
+    comfyModels: prov === "comfyui" ? { ...config.comfyModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.comfyModels,
     textModels: { ...config.textModels, [tp]: { writer: pickers.writer.value, vision: pickers.vision.value } } };
   try { return await fn(); } finally { config = saved; }
 }
 button(controls, "Auto-configure from Marinara", async () => {
-  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
+  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
   connections = await host("/connections");
   await refreshPickers(true);
   const done = await autoConfigure(true);
@@ -2113,6 +2413,10 @@ function fillForm() {
   imageProviderSelect.value = config.imageProvider || "spicyapi";
   draftKeys.spicyapi = config.spicyKey || "";
   draftKeys.runware = config.runwareKey || "";
+  draftKeys.comfyui = config.comfyUrl || "";
+  comfySpeedSelect.value = config.comfy?.speed || "auto";
+  comfyLikenessSelect.value = String(config.comfy?.likeness || 0.75);
+  comfyDetailSelect.value = config.comfy?.detail || "off";
   keyInput.value = draftKeys[imageProviderSelect.value] || "";
   paintKeyHint();
   nanoKeyInput.value = config.nanoKey || "";
@@ -2205,7 +2509,20 @@ button(controls, "Check connection (free)", async () => {
         lines.push(r ? "✗ Runware key check failed: " + r : "✓ Runware key accepted.");
       }
     }
-    if (!spicyKey()) lines.push(imageProvider() === "runware" ? "· No SpicyAPI key: moving photos (🎬) are hidden." : "✗ No SpicyAPI key entered.");
+    if (imageProvider() === "comfyui") {
+      note("Checking ComfyUI at " + (comfyAddress() || "—") + "…");
+      await loadComfyCatalog(true);
+      const sys = comfyCatalog.system, gpu = sys?.devices?.[0];
+      if (comfyCatalog.error && !comfyCatalog.meta.size) lines.push("✗ ComfyUI: " + comfyCatalog.error);
+      else {
+        lines.push("✓ ComfyUI reachable at " + comfyAddress() + (sys?.system?.comfyui_version ? " · version " + sys.system.comfyui_version : "") +
+          (gpu ? " · " + String(gpu.name || "GPU").replace(/^cuda:\d+\s*/, "").replace(/\s*:\s*\w+$/, "") + (gpu.vram_total ? ", " + Math.round(gpu.vram_total / 2 ** 30) + " GB" : "") : "") + " · " + comfyCatalog.meta.size + " checkpoint" + (comfyCatalog.meta.size === 1 ? "" : "s") + ".");
+        lines.push(comfyFaceProblem() ? "⚠ Hearted faces: " + comfyFaceProblem() + ". Pictures still work, from the written appearance." : "✓ IPAdapter Plus Face ready: hearted faces are held.");
+        const m = pickers.gen.value;
+        if (m) lines.push("· " + m + ": " + comfySpeed(m).label + " · face strength " + comfyLikeness() + (config.comfy?.detail === "on" ? " · detail pass on" : ""));
+      }
+    }
+    if (!spicyKey()) lines.push(imageProvider() !== "spicyapi" ? "· No SpicyAPI key: moving photos (🎬) are hidden." : "✗ No SpicyAPI key entered.");
     else {
       note("Checking SpicyAPI…");
       const r = await spicy("/models?modality=image").then(() => "", (e) => e.message);
@@ -2249,11 +2566,26 @@ button(controls, "Check connection (free)", async () => {
 });
 button(controls, "Test generation + edit (2 paid image calls)", async () => {
   const gen = pickers.gen.value, edit = pickers.edit.value;
-  if (!keyInput.value.trim()) throw Error("Enter your " + imageProviderNames[imageProviderSelect.value] + " key first.");
+  if (!keyInput.value.trim()) throw Error(imageProviderSelect.value === "comfyui" ? "Enter ComfyUI’s address first." : "Enter your " + imageProviderNames[imageProviderSelect.value] + " key first.");
   clearTests();
   await withFormSettings(async () => {
     await loadCatalog().catch(() => {});
     let first, second;
+    if (imageProvider() === "comfyui") {
+      // Local: a portrait, then the same face somewhere else through IPAdapter. Free, so no "paid" step.
+      await loadComfyCatalog(true);
+      note("Step 1 of 2 · ComfyUI is drawing a portrait with " + gen + "… (the first picture after starting ComfyUI loads the model: allow up to a minute)");
+      try { first = await render("All people shown are adults. Close-up portrait photo of a 30-year-old woman with short copper-red hair and green eyes, plain grey studio background, soft light.", null, "1:1", undefined, gen, "", null, true); }
+      catch (e) { throw Error("Step 1 of 2 failed (ComfyUI, " + gen + "): " + e.message); }
+      showTest(first.blob, "1 · " + gen);
+      if (comfyFaceProblem()) { note("Step 1 passed: ComfyUI makes pictures. Step 2 skipped: " + comfyFaceProblem() + ", so hearted faces can’t be held yet (see the setup guide)."); return; }
+      note("Step 1 passed. Step 2 of 2 · the same face at a beach, through IPAdapter…");
+      try { second = await render("All people shown are adults. Photo of a 30-year-old woman laughing on a beach at sunset, wind in her hair, wearing a white linen shirt.", first.blob, "1:1", undefined, edit, "", null, true); }
+      catch (e) { throw Error("Step 1 passed. Step 2 of 2 failed (IPAdapter face with " + edit + "): " + e.message); }
+      showTest(second.blob, "2 · same face via IPAdapter");
+      note("Both ComfyUI tests passed. The second picture should show the same woman at a beach. Nothing was posted to chat.");
+      return;
+    }
     note("Step 1 of 2 · generating a test picture with " + gen + " on " + imageProviderNames[imageProvider()] + "… (this takes a few seconds to a minute)");
     try {
       first = await render("A single green apple on a plain wooden table, soft daylight, product photo.", null, "1:1", undefined, gen, "", null, true);
@@ -3666,9 +3998,16 @@ async function rate(row,direction,id=characterSelect.value) {
   await autoShare(id);
   note(keys.length?"Rating saved. Reference features to reinforce: "+keys.join(", ")+".":"Rating saved. No clear feature difference or match identified.");
 }
+// A heart must be a picture an image model made (Likeness, or Marinara's own image tools), never an uploaded photo:
+// the likeness belongs to an invented character, not to a real person whose photo was dropped into the gallery.
+function madeByImageModel(row) {
+  return Boolean(row && (row.provider === own || (row.provider && !/upload|user|manual|import|file/i.test(row.provider))));
+}
+const notMadeText = "Only pictures an image model made (Likeness or Marinara’s own image tools) can be hearted, not uploaded photos. Generate a first picture from the appearance description, then heart that.";
 async function heart(row) {
   const id = characterSelect.value;
   if (!id) throw Error("Choose the pictured character first.");
+  if (!madeByImageModel(row)) throw Error(notMadeText);
   const path = imgPath(row.url);
   if (!path) throw Error("Unsupported image address.");
   let ref=await cardReference(id);
@@ -3750,7 +4089,7 @@ async function paint() {
     button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
     if (ref && ref.url !== path && who) {
       const isExtra = ref.extras?.some((e) => e.url === path);
-      button(item, isExtra ? "♥+" : "♡+", async () => { const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
+      button(item, isExtra ? "♥+" : "♡+", async () => { if (!isExtra && !madeByImageModel(r)) throw Error(notMadeText); const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
     }
     if(ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
       const b=button(item,label,async()=>{await rate(r,dir);await paint();});
