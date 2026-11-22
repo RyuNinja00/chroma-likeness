@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.3.0";
+const manifestVersion = "3.3.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -824,7 +824,9 @@ async function loadComfyCatalog(force = false, address = comfyAddress()) {
     const names = comboValues(info?.CheckpointLoaderSimple?.input?.required?.ckpt_name);
     // FLUX.2 Klein lives in models/diffusion_models, with its own text encoder and VAE.
     const unets = comboValues((await comfyJson("/object_info/UNETLoader", {}, address).catch(() => null))?.UNETLoader?.input?.required?.unet_name);
-    klein.files = unets.filter((n) => kleinName.test(n));
+    // Distilled ("turbo") files first: an undistilled "base" file needs about 6× the steps, so it's never the automatic pick.
+    const kleinBase = (n) => /base/i.test(n) && !/turbo|distill/i.test(n);
+    klein.files = unets.filter((n) => kleinName.test(n)).sort((a, b) => kleinBase(a) - kleinBase(b));
     const encoders = comboValues((await comfyJson("/object_info/CLIPLoader", {}, address).catch(() => null))?.CLIPLoader?.input?.required?.clip_name);
     const vaes = comboValues((await comfyJson("/object_info/VAELoader", {}, address).catch(() => null))?.VAELoader?.input?.required?.vae_name);
     klein.encoder = encoders.find((n) => kleinEncoder.test(n) && /fp8/i.test(n)) || encoders.find((n) => kleinEncoder.test(n)) || "";

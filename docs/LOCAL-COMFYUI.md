@@ -1,6 +1,6 @@
 # Local pictures with ComfyUI and FLUX.2 Klein
 
-This guide sets up free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) for both Marinara extensions: **Chroma Likeness 3.3.0** and **Handy Adaptive 0.16.0**. Both use the same ComfyUI, the same address and the same model files.
+This guide sets up free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) for both Marinara extensions: **Chroma Likeness 3.3.1** and **Handy Adaptive 0.16.1**. Both use the same ComfyUI, the same address and the same model files.
 
 **You don't need to build a workflow.** Both extensions build the ComfyUI job themselves for every picture. The JSON files in `docs/comfyui/` are copies of exactly what they send, in case you want to look at one or test it inside ComfyUI.
 
@@ -51,15 +51,15 @@ Double-click **Start ComfyUI for Likeness** and leave its window open while you 
 
 ### 3. Switch the extensions to ComfyUI
 
-**Chroma Likeness 3.3.0**
-1. In Marinara, go to **Settings → Addons → Personal Extensions**. Import `Chroma-Likeness-Marinara-3.3.0.zip`, approve it (Marinara asks again after every update), and reload the tab.
+**Chroma Likeness 3.3.1**
+1. In Marinara, go to **Settings → Addons → Personal Extensions**. Import `Chroma-Likeness-Marinara-3.3.1.zip`, approve it (Marinara asks again after every update), and reload the tab.
 2. Open the **Likeness** panel → **Settings and diagnostics**. Set **Picture provider** to **ComfyUI on your PC (local, free)**.
 3. The address fills in by itself if ComfyUI runs on the same PC as Marinara. Otherwise, type the address the setup showed.
 4. Tap **Refresh model lists**. Likeness finds Klein and uses it for **new pictures** and for **hearted pictures**, and tells you so.
 5. Tap **Save settings**, then **Check connection (free)**. You should see `✓ FLUX.2 Klein ready`.
 6. Tap **Test generation + edit**. It draws a portrait, then the same woman at a beach.
 
-**Handy Adaptive 0.16.0**
+**Handy Adaptive 0.16.1**
 1. Import `handy-adaptive-marinara.zip` (version 0.16.0) the same way, approve it, and reload the tab.
 2. Open **⚙ → Pictures she sends**. Set **Image connection** to **ComfyUI on your PC (local, free)** and leave **For keeping a woman the same** on *Same as above*.
 3. Leave **ComfyUI address** empty if ComfyUI runs on the same PC as Marinara. Otherwise, enter the setup's address.
