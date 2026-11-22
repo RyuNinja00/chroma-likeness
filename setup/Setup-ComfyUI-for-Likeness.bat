@@ -261,7 +261,8 @@ function Get-Model($name, $dest, $urls, $minBytes, $auth) {
 }
 
 # What is already there (any FLUX.2 Klein file counts, so one you downloaded yourself isn't fetched again).
-$kleinHave = Find-Model 'diffusion_models' '(?i)klein.*\.(safetensors|gguf)$' 4GB
+# Only files ComfyUI can load by itself count (.gguf needs an add-on), and a slow undistilled "base" file doesn't count.
+$kleinHave = Find-Model 'diffusion_models' '(?i)^(?!.*base(?!.*(turbo|distill))).*klein.*\.(safetensors|sft)$' 4GB
 $encoderHave = Find-Model 'text_encoders' '(?i)qwen[-_]?3[-_]?8b.*\.safetensors$' 4GB
 $vaeHave = Find-Model 'vae' '(?i)(flux2[-_]?vae|full[-_]encoder[-_]small[-_]decoder).*\.safetensors$' 100MB
 $lustifyHave = Find-Model 'checkpoints' '(?i)lustify.*\.safetensors$' 4GB
@@ -454,7 +455,7 @@ else {
 if ($tsIp) { Say "  2. The ComfyUI address for the extensions is   http://$($tsIp):8188" Cyan }
 else { Say '  2. The ComfyUI address for the extensions is this PC''s Tailscale address with :8188, for example http://100.101.102.103:8188' Cyan }
 Say '     If you open Marinara from this PC''s address, the extensions fill it in by themselves.'
-Say '  3. In Marinara, import the extension ZIPs (Chroma Likeness 3.3.0 and Handy Adaptive 0.16.0), approve them, and reload the page.'
+Say '  3. In Marinara, import the extension ZIPs (Chroma Likeness 3.3.1 and Handy Adaptive 0.16.1), approve them, and reload the page.'
 Say '  4. Chroma Likeness: Likeness panel -> Settings and diagnostics -> Picture provider: "ComfyUI on your PC" ->'
 Say '     Refresh model lists -> Save settings -> Check connection -> Test generation + edit.'
 Say '  5. Handy Adaptive: gear icon -> Pictures she sends -> Image connection: "ComfyUI on your PC" -> Check ComfyUI.'

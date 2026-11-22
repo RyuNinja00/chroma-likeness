@@ -9,7 +9,7 @@ exec(harness[:harness.index("async def main():")])
 COMFY = "http://localhost:8188"
 CKPTS = ["juggernautXL_v9.safetensors", "lustifySDXLNSFW_oltFIXEDTEXTURES.safetensors", "SDXL/lustifySDXLNSFW_endgameDMD2.safetensors"]
 comfy = {"ipadapter": True, "graphs": [], "uploads": 0, "history": {}, "fail_next": None, "klein": False, "encoder": True}
-UNETS = ["pornmaster_flux2_klein_9b_turbo_fp8.safetensors"]
+UNETS = ["PornMaster_flux2_klein_9b_base_fp8_V4.safetensors", "pornmaster_flux2_klein_9b_turbo_fp8.safetensors"]  # base listed first on purpose
 ENCODERS = ["qwen_3_8b_fp8mixed.safetensors", "clip_l.safetensors"]
 VAES = ["flux2-vae.safetensors", "sdxl_vae.safetensors"]
 # Required inputs of every node Likeness may send (from ComfyUI and ComfyUI_IPAdapter_plus source).
@@ -205,7 +205,7 @@ async def main():
         comfy["klein"] = True
         await click("Refresh model lists", 2500); print("KLEIN FOUND:", await page.evaluate("document.querySelector('#chroma-likeness-panel').innerText.match(/FLUX.2 Klein found[^\\n]*/)?.[0]"))
         gen_opts = await opts("generation model"); edit_opts = await opts("reference editing model")
-        check("Klein adopted for both roles", UNETS[0] + "*" in json.dumps(gen_opts) and UNETS[0] + "*" in json.dumps(edit_opts), [gen_opts, edit_opts])
+        check("Klein adopted for both roles (the turbo file, not the base file listed first)", UNETS[1] + "*" in json.dumps(gen_opts) and UNETS[1] + "*" in json.dumps(edit_opts), [gen_opts, edit_opts])
         hint = await page.locator("#chroma-likeness-panel small", has_text="FLUX.2 Klein takes up to 4").first.inner_text()
         check("editing hint: 4 references incl. outfit", "main heart + 2 extra hearts + outfit picture" in hint, hint)
         await click("Check connection", 2500); chk = await out(); print("CHECK:\n" + chk)
