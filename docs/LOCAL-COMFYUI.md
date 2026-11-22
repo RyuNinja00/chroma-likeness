@@ -40,9 +40,10 @@ These are estimates. The writer model's planning time (NanoGPT) comes on top.
      - the FLUX.2 VAE into `models/vae`
    - makes a desktop shortcut, **Start ComfyUI for Likeness**, which starts ComfyUI so your phone can reach it;
    - opens port 8188 for your Tailscale and home network only. Windows asks *Do you want to allow this app to make changes?* once: click **Yes**.
-   - At the end, it shows **the ComfyUI address to use**, for example `http://100.101.102.103:8188`.
+   - Finally, it starts ComfyUI and **checks everything**: that ComfyUI is new enough, sees the three files, accepts the extensions, and answers on your Tailscale address. Each check shows `[ok]` or `[problem]` with what to do. Then it shows **the ComfyUI address to use**, for example `http://100.101.102.103:8188`, and the next steps.
+   - If you have the ComfyUI Desktop app, the setup recommends installing the portable version instead. The Desktop app needs two settings changed by hand and uses port 8000 by default.
 
-You can run it again any time. It skips what's already done.
+You can run it again any time, including after an earlier version of it. Each step first checks what's already there, says `[ok] … already …` and skips it. Nothing is installed or downloaded twice, an interrupted download continues where it stopped, and a half-finished ComfyUI folder from an interrupted run is offered for cleanup instead of getting a second copy inside it. If ComfyUI is running, the update check is skipped rather than forcing you to close it.
 
 ### 2. Start ComfyUI
 
@@ -85,7 +86,7 @@ That's it. Chat as usual: heart (♡) a picture that looks right, add an extra h
 | The address box is wrong | It is filled in as "Marinara's host, port 8188". That's only right when ComfyUI runs on the PC that serves Marinara. Otherwise, type the address the setup printed. `http://` is added if you leave it out. |
 | "FLUX.2 Klein can't run yet: the text encoder … is missing" (or the VAE) | A download didn't finish. Run the setup again; it resumes. Then restart ComfyUI and tap **Refresh model lists**. |
 | "this ComfyUI is too old for FLUX.2" | Run the setup again: it updates ComfyUI. Then restart ComfyUI. |
-| The Klein download failed | Usually the Civitai key, or adult content not allowed on the Civitai account. Run the setup again and paste the key carefully. Or download **PornMaster Flux.2 Klein 9B → V4 turbo fp8** from civitai.red/models/2382648 in a browser, save it as `ComfyUI\models\diffusion_models\pornmaster_flux2_klein_9b_turbo_v4_fp8.safetensors`, and run the setup again for the rest. |
+| The Klein download failed | Usually the Civitai key, or adult content not allowed on the Civitai account. Run the setup again and paste the key carefully. Or download **PornMaster Flux.2 Klein 9B → the newest "turbo fp8" version** from civitai.red/models/2382648 in a browser, move the file (any name containing "klein" works) into `ComfyUI\models\diffusion_models`, and run the setup again for the rest. At the key question, type `skip` to go straight to that. |
 | "ran out of graphics memory" | Close games or other programs using the GPU. Klein (9 GB) and its text encoder take turns in your 12 GB; ComfyUI swaps them through your 32 GB of RAM. |
 | The face drifts | Heart a clear, well-lit picture of her, and add 1–2 extra hearts from other angles. Try **Detailed** quality. |
 | The outfit isn't kept | Save the outfit to her wardrobe and give it a reference picture (♡ on an outfit photo). That picture is sent as a reference. |
@@ -99,7 +100,7 @@ That's it. Chat as usual: heart (♡) a picture that looks right, add an extra h
 
 | File | Folder | From |
 |---|---|---|
-| `pornmaster_flux2_klein_9b_turbo_v4_fp8.safetensors` | `diffusion_models` | civitai.red/models/2382648, version **V4 turbo fp8** (any name with "klein" works) |
+| `pornmaster_flux2_klein_9b_turbo_fp8.safetensors` | `diffusion_models` | civitai.red/models/2382648, the newest **turbo fp8** version (not int8 or bf16; any file name containing "klein" works) |
 | `qwen_3_8b_fp8mixed.safetensors` | `text_encoders` | huggingface.co/Comfy-Org/flux2-klein-9B → `split_files/text_encoders` |
 | `flux2-vae.safetensors` | `vae` | huggingface.co/Comfy-Org/flux2-dev → `split_files/vae` |
 

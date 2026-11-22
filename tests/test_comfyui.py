@@ -9,7 +9,7 @@ exec(harness[:harness.index("async def main():")])
 COMFY = "http://localhost:8188"
 CKPTS = ["juggernautXL_v9.safetensors", "lustifySDXLNSFW_oltFIXEDTEXTURES.safetensors", "SDXL/lustifySDXLNSFW_endgameDMD2.safetensors"]
 comfy = {"ipadapter": True, "graphs": [], "uploads": 0, "history": {}, "fail_next": None, "klein": False, "encoder": True}
-UNETS = ["pornmaster_flux2_klein_9b_turbo_v4_fp8.safetensors"]
+UNETS = ["pornmaster_flux2_klein_9b_turbo_fp8.safetensors"]
 ENCODERS = ["qwen_3_8b_fp8mixed.safetensors", "clip_l.safetensors"]
 VAES = ["flux2-vae.safetensors", "sdxl_vae.safetensors"]
 # Required inputs of every node Likeness may send (from ComfyUI and ComfyUI_IPAdapter_plus source).
