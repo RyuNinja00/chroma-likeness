@@ -89,6 +89,9 @@ if ($added.Count) {
 
 # ---------------------------------------------------------------- picture runs
 # Same graph as Chroma Likeness's kleinGraph() and the same speed rules (kleinSpeed): keep them in step.
+# Anatomy as Chroma Likeness does it: a positive line in the prompt, and a short negative prompt (only counts above CFG 1).
+$anatomy = ' Each person has one head, one body, two arms, two legs and two hands with five fingers each, in natural proportions.'
+$negative = 'extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, distorted face, bad anatomy, unnatural proportions, child, underage'
 function Klein-Graph([string]$text, [int]$w, [int]$h, [int]$steps, [double]$cfg, [string[]]$refs) {
     $g = [ordered]@{}
     $g['1'] = @{ class_type = 'UNETLoader'; inputs = @{ unet_name = $unet; weight_dtype = 'default' } }
@@ -97,7 +100,8 @@ function Klein-Graph([string]$text, [int]$w, [int]$h, [int]$steps, [double]$cfg,
     $g['2'] = @{ class_type = 'CLIPLoader'; inputs = @{ clip_name = $encoder; type = 'flux2'; device = 'default' } }
     $g['3'] = @{ class_type = 'VAELoader'; inputs = @{ vae_name = $vae } }
     $g['4'] = @{ class_type = 'CLIPTextEncode'; inputs = @{ text = $text; clip = @('2', 0) } }
-    $g['5'] = @{ class_type = 'ConditioningZeroOut'; inputs = @{ conditioning = @('4', 0) } }
+    if ($cfg -gt 1) { $g['5'] = @{ class_type = 'CLIPTextEncode'; inputs = @{ text = $negative; clip = @('2', 0) } } }
+    else { $g['5'] = @{ class_type = 'ConditioningZeroOut'; inputs = @{ conditioning = @('4', 0) } } }
     $pos = @('4', 0); $neg = @('5', 0); $i = 0
     foreach ($r in $refs) {
         $n = 20 + $i * 10; $i++
@@ -122,7 +126,7 @@ function Klein-Speed([bool]$editing) {
     if (($unet -match '(?i)base') -and ($unet -notmatch '(?i)turbo|distill')) { return @{ steps = 24; cfg = 3.5; name = 'base file: 24 steps, CFG 3.5' } }
     if ($script:detailed) { return @{ steps = 8; cfg = 1.5; name = 'Detailed: 8 steps, CFG 1.5' } }
     if ($editing) { return @{ steps = 4; cfg = 2; name = 'Fast: 4 steps, CFG 2' } }
-    return @{ steps = 4; cfg = 1; name = 'Fast: 4 steps, CFG 1' }
+    return @{ steps = 4; cfg = 1.3; name = 'Fast: 4 steps, CFG 1.3' }
 }
 function Upload([string]$file) {
     $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
@@ -134,7 +138,7 @@ function Upload([string]$file) {
 }
 function Make-Picture([string]$text, [string[]]$refs, [string]$label) {
     $sp = Klein-Speed ($refs.Count -gt 0)
-    $graph = Klein-Graph $text 896 1152 $sp.steps $sp.cfg $refs
+    $graph = Klein-Graph ($text + $anatomy) 896 1152 $sp.steps $sp.cfg $refs
     $json = @{ prompt = $graph; client_id = 'likeness-test' } | ConvertTo-Json -Depth 12 -Compress
     Say "Drawing ($($sp.name)). The first picture after starting ComfyUI also loads the model: 20-60 s extra." Cyan
     $clock = [Diagnostics.Stopwatch]::StartNew()

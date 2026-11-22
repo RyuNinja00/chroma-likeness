@@ -32,7 +32,7 @@
   "4": {
     "class_type": "CLIPTextEncode",
     "inputs": {
-      "text": "All people shown are adults. Mirror selfie in a softly lit bedroom, white lace lingerie, phone visible in the reflection, real smartphone photo. Appearance: shoulder-length ash-brown wolf cut, round face, brown eyes, fair skin, slim build.",
+      "text": "All people shown are adults. Mirror selfie in a softly lit bedroom, white lace lingerie, phone visible in the reflection, real smartphone photo. Appearance: shoulder-length ash-brown wolf cut, round face, brown eyes, fair skin, slim build. Each person has one head, one body, two arms, two legs and two hands with five fingers each, in natural proportions.",
       "clip": [
         "2",
         0
@@ -43,12 +43,16 @@
     }
   },
   "5": {
-    "class_type": "ConditioningZeroOut",
+    "class_type": "CLIPTextEncode",
     "inputs": {
-      "conditioning": [
-        "4",
+      "text": "extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, distorted face, bad anatomy, unnatural proportions, child, underage",
+      "clip": [
+        "2",
         0
       ]
+    },
+    "_meta": {
+      "title": "Negative prompt"
     }
   },
   "6": {
@@ -94,7 +98,7 @@
         "5",
         0
       ],
-      "cfg": 1
+      "cfg": 1.3
     }
   },
   "11": {

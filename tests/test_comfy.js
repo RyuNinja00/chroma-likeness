@@ -46,7 +46,11 @@ const rl = Object.entries(kg).filter(([, n]) => n.class_type === "ReferenceLaten
 check("Klein with 4 references: chained in order on both sides", rl.length === 8 && kg["10"].inputs.positive[0] === "53" && kg["10"].inputs.negative[0] === "54" && kg["23"].inputs.conditioning[0] === "4" && kg["33"].inputs.conditioning[0] === "23" && links(kg));
 kg = KG({ unet: "flux-2-klein-9b-kv-fp8.safetensors", encoder: "e", vae: "v", positive: "p", width: 896, height: 1152, seed: 1, steps: 4, cfg: 1 });
 check("KV model gets the KV cache node", kg["15"]?.class_type === "FluxKVCache" && kg["10"].inputs.model[0] === "15" && links(kg));
-check("Klein speeds", KS("pm_turbo.safetensors", false).steps === 4 && KS("pm_turbo.safetensors", false).cfg === 1 && KS("pm_turbo.safetensors", true).cfg === 2 && KS("pm_v4_base_fp8.safetensors", true).steps === 24);
+check("Klein speeds: CFG above 1 everywhere (negatives count), two people 8 steps", KS("pm_turbo.safetensors", false).steps === 4 && KS("pm_turbo.safetensors", false).cfg === 1.3 && KS("pm_turbo.safetensors", true).cfg === 2 && KS("pm_turbo.safetensors", false, 2).steps === 8 && KS("pm_v4_base_fp8.safetensors", true).steps === 24);
+kg = KG({ unet: "x.safetensors", encoder: "e", vae: "v", positive: "p", negative: "extra heads", width: 896, height: 1152, seed: 1, steps: 4, cfg: 1.3, refs: ["a.png"] });
+check("CFG above 1: the negative prompt is encoded and gets the references too", kg["5"].class_type === "CLIPTextEncode" && kg["5"].inputs.text === "extra heads" && kg["24"].inputs.conditioning[0] === "5" && kg["10"].inputs.negative[0] === "24" && links(kg));
+kg = KG({ unet: "x.safetensors", encoder: "e", vae: "v", positive: "p", negative: "extra heads", width: 896, height: 1152, seed: 1, steps: 4, cfg: 1 });
+check("CFG 1: zero-out, as the negative would be ignored", kg["5"].class_type === "ConditioningZeroOut");
 setCfg({ comfy: { klein: "detailed" } });
 check("detailed Klein: 8 steps CFG 1.5", KS("pm_turbo.safetensors", true).steps === 8 && KS("pm_turbo.safetensors", true).cfg === 1.5);
 setCfg({});

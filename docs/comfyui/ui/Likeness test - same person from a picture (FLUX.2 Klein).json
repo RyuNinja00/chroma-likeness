@@ -76,7 +76,8 @@
      "name": "CLIP",
      "type": "CLIP",
      "links": [
-      1
+      1,
+      2
      ]
     }
    ],
@@ -383,7 +384,6 @@
      "name": "CONDITIONING",
      "type": "CONDITIONING",
      "links": [
-      2,
       17
      ]
     }
@@ -393,23 +393,70 @@
     "cnr_id": "comfy-core"
    },
    "widgets_values": [
-    "All people shown are adults. Keep the person from image 1: same face, hair, eyes and body. New photo: she is laughing on a beach at sunset, wind in her hair, white linen shirt, realistic smartphone photo."
+    "All people shown are adults. Keep the person from image 1: same face, hair, eyes and body. New photo: she is laughing on a beach at sunset, wind in her hair, white linen shirt, realistic smartphone photo. Each person has one head, one body, two arms, two legs and two hands with five fingers each, in natural proportions."
    ],
    "title": "Prompt"
+  },
+  {
+   "id": 5,
+   "type": "CLIPTextEncode",
+   "pos": [
+    460,
+    400
+   ],
+   "size": [
+    450,
+    300
+   ],
+   "flags": {},
+   "order": 9,
+   "mode": 0,
+   "inputs": [
+    {
+     "name": "clip",
+     "type": "CLIP",
+     "link": 2
+    },
+    {
+     "name": "text",
+     "type": "STRING",
+     "widget": {
+      "name": "text"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "name": "CONDITIONING",
+     "type": "CONDITIONING",
+     "links": [
+      19
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "CLIPTextEncode",
+    "cnr_id": "comfy-core"
+   },
+   "widgets_values": [
+    "extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, distorted face, bad anatomy, unnatural proportions, child, underage"
+   ],
+   "title": "Negative prompt"
   },
   {
    "id": 15,
    "type": "ImageScaleToTotalPixels",
    "pos": [
     460,
-    400
+    760
    ],
    "size": [
     270,
     140
    ],
    "flags": {},
-   "order": 9,
+   "order": 10,
    "mode": 0,
    "inputs": [
     {
@@ -438,47 +485,11 @@
    ]
   },
   {
-   "id": 5,
-   "type": "ConditioningZeroOut",
-   "pos": [
-    880,
-    40
-   ],
-   "size": [
-    230,
-    80
-   ],
-   "flags": {},
-   "order": 10,
-   "mode": 0,
-   "inputs": [
-    {
-     "name": "conditioning",
-     "type": "CONDITIONING",
-     "link": 2
-    }
-   ],
-   "outputs": [
-    {
-     "name": "CONDITIONING",
-     "type": "CONDITIONING",
-     "links": [
-      19
-     ]
-    }
-   ],
-   "properties": {
-    "Node name for S&R": "ConditioningZeroOut",
-    "cnr_id": "comfy-core"
-   },
-   "widgets_values": []
-  },
-  {
    "id": 16,
    "type": "VAEEncode",
    "pos": [
     880,
-    180
+    40
    ],
    "size": [
     230,
@@ -797,7 +808,7 @@
    "outputs": [],
    "properties": {},
    "widgets_values": [
-    "LIKENESS TEST: SAME PERSON FROM A PICTURE (like a hearted picture)\n\nThe same settings the extensions use when they keep someone the same (Klein Fast from a reference: 4 steps, CFG 2).\n\n1. In \"Reference image 1\", click \"choose file to upload\" and pick a picture Klein made (for example one from the other test).\n2. Write the new scene in the Prompt box, keeping \"Keep the person from image 1 ...\".\n3. Press Run (or Ctrl+Enter)."
+    "LIKENESS TEST: SAME PERSON FROM A PICTURE (like a hearted picture)\n\nThe same settings the extensions use when they keep someone the same (Klein Fast from a reference: 4 steps, CFG 2, with the anatomy negative prompt).\n\n1. In \"Reference image 1\", click \"choose file to upload\" and pick a picture Klein made (for example one from the other test).\n2. Write the new scene in the Prompt box, keeping \"Keep the person from image 1 ...\".\n3. Press Run (or Ctrl+Enter)."
    ],
    "color": "#432",
    "bgcolor": "#653"
@@ -814,11 +825,11 @@
   ],
   [
    2,
-   4,
+   2,
    0,
    5,
    0,
-   "CONDITIONING"
+   "CLIP"
   ],
   [
    3,

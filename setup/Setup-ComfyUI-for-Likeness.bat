@@ -474,7 +474,7 @@ else { Say '  2. The ComfyUI address for the extensions is this PC''s Tailscale 
 Say '     If you open Marinara from this PC''s address, the extensions fill it in by themselves.'
 Say '  To try pictures on this PC first: double-click "Test Likeness pictures" on the desktop (ComfyUI must be running).'
 Say '  It also adds two ready-made test workflows to ComfyUI''s Workflows panel (left side, or press W).'
-Say '  3. In Marinara, import the extension ZIPs (Chroma Likeness 3.3.1 and Handy Adaptive 0.16.1), approve them, and reload the page.'
+Say '  3. In Marinara, import the extension ZIPs (Chroma Likeness 3.4.0 and Handy Adaptive 0.17.0), approve them, and reload the page.'
 Say '  4. Chroma Likeness: Likeness panel -> Settings and diagnostics -> Picture provider: "ComfyUI on your PC" ->'
 Say '     Refresh model lists -> Save settings -> Check connection -> Test generation + edit.'
 Say '  5. Handy Adaptive: gear icon -> Pictures she sends -> Image connection: "ComfyUI on your PC" -> Check ComfyUI.'

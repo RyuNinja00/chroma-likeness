@@ -216,7 +216,9 @@ async def main():
         prompt = g["4"]["inputs"]["text"]
         print("  graph:", kinds.count("LoadImage"), "refs ·", sampler, "· cfg", guider["cfg"], "·", prompt[:160])
         check("hearted picture: main + extra heart as references 1-2, Klein edit settings", kinds.count("LoadImage") == 2 and kinds.count("ReferenceLatent") == 4 and sampler["steps"] == 4 and guider["cfg"] == 2 and "IPAdapterAdvanced" not in kinds and not validate(g))
-        check("Klein prompt: adult anchor and reference instructions", prompt.startswith("All people shown are adults.") and "Images 1 to 2 all show the same person" in prompt, prompt[:200])
+        check("Klein prompt: adult anchor, reference instructions, anatomy line", prompt.startswith("All people shown are adults.") and "Images 1 to 2 all show the same person" in prompt and prompt.endswith("two hands with five fingers each, in natural proportions."), prompt[:200])
+        neg = g["5"]["inputs"].get("text", "")
+        check("Klein negative prompt sent (anatomy + minors)", g["5"]["class_type"] == "CLIPTextEncode" and "extra heads" in neg and "duplicate body" in neg and "underage" in neg, neg)
         await sel("FLUX.2 Klein · quality").select_option("detailed"); await click("Save settings", 1200)
         await click("Generate and post", 4000)
         g = comfy["graphs"][-1]; sampler = next(n["inputs"] for n in g.values() if n["class_type"] == "Flux2Scheduler"); guider = next(n["inputs"] for n in g.values() if n["class_type"] == "CFGGuider")
@@ -226,7 +228,7 @@ async def main():
         g1, g2 = comfy["graphs"][-2], comfy["graphs"][-1]
         k1 = [n["class_type"] for n in g1.values()]; k2 = [n["class_type"] for n in g2.values()]
         cfg1 = next(n["inputs"]["cfg"] for n in g1.values() if n["class_type"] == "CFGGuider")
-        check("Klein test: text-to-image (CFG 1, no refs) then one reference", "Both ComfyUI tests passed" in t and k1.count("LoadImage") == 0 and cfg1 == 1 and k2.count("ReferenceLatent") == 2, t)
+        check("Klein test: text-to-image (CFG 1.3, negative encoded, no refs) then one reference", "Both ComfyUI tests passed" in t and k1.count("LoadImage") == 0 and cfg1 == 1.3 and g1["5"]["class_type"] == "CLIPTextEncode" and k2.count("ReferenceLatent") == 2, t)
         comfy["encoder"] = False
         await click("Refresh model lists", 2000)
         await click("Generate and post", 3000); e = await out(); print("NO ENCODER:", e)

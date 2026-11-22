@@ -1,6 +1,6 @@
 # Local pictures with ComfyUI and FLUX.2 Klein
 
-This guide sets up free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) for both Marinara extensions: **Chroma Likeness 3.3.1** and **Handy Adaptive 0.16.1**. Both use the same ComfyUI, the same address and the same model files.
+This guide sets up free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) for both Marinara extensions: **Chroma Likeness 3.4.0** and **Handy Adaptive 0.17.0**. Both use the same ComfyUI, the same address and the same model files.
 
 **You don't need to build a workflow.** Both extensions build the ComfyUI job themselves for every picture. The JSON files in `docs/comfyui/` are copies of exactly what they send, in case you want to look at one or test it inside ComfyUI.
 
@@ -18,7 +18,7 @@ Rough times on your 4070 Ti, counted from the start of a picture until it's post
 
 | Setting | Time |
 |---|---|
-| Fast (the default): 4 steps | about 4–8 s |
+| Fast (the default): 4 steps, with the anatomy negative prompt | about 5–10 s |
 | Detailed: 8 steps, more realistic skin | about 8–15 s |
 | First picture after starting ComfyUI (it loads the model) | add 20–60 s |
 
@@ -64,15 +64,15 @@ It also adds two ready-made workflows to ComfyUI's **Workflows** panel (the icon
 
 ### 3. Switch the extensions to ComfyUI
 
-**Chroma Likeness 3.3.1**
-1. In Marinara, go to **Settings → Addons → Personal Extensions**. Import `Chroma-Likeness-Marinara-3.3.1.zip`, approve it (Marinara asks again after every update), and reload the tab.
+**Chroma Likeness 3.4.0**
+1. In Marinara, go to **Settings → Addons → Personal Extensions**. Import `Chroma-Likeness-Marinara-3.4.0.zip`, approve it (Marinara asks again after every update), and reload the tab.
 2. Open the **Likeness** panel → **Settings and diagnostics**. Set **Picture provider** to **ComfyUI on your PC (local, free)**.
 3. The address fills in by itself if ComfyUI runs on the same PC as Marinara. Otherwise, type the address the setup showed.
 4. Tap **Refresh model lists**. Likeness finds Klein and uses it for **new pictures** and for **hearted pictures**, and tells you so.
 5. Tap **Save settings**, then **Check connection (free)**. You should see `✓ FLUX.2 Klein ready`.
 6. Tap **Test generation + edit**. It draws a portrait, then the same woman at a beach.
 
-**Handy Adaptive 0.16.1**
+**Handy Adaptive 0.17.0**
 1. Import `handy-adaptive-marinara.zip` (version 0.16.0) the same way, approve it, and reload the tab.
 2. Open **⚙ → Pictures she sends**. Set **Image connection** to **ComfyUI on your PC (local, free)** and leave **For keeping a woman the same** on *Same as above*.
 3. Leave **ComfyUI address** empty if ComfyUI runs on the same PC as Marinara. Otherwise, enter the setup's address.
@@ -84,7 +84,7 @@ That's it. Chat as usual: heart (♡) a picture that looks right, add an extra h
 
 | Setting | What it does |
 |---|---|
-| **FLUX.2 Klein · quality** | **Fast** (4 steps; CFG 1 for new pictures, 2 for pictures from hearts) or **Detailed** (8 steps, CFG 1.5: more realistic skin, about twice the time). Both come from the PornMaster model page. |
+| **FLUX.2 Klein · quality** | **Fast**: 4 steps, CFG 1.3 for new pictures and 2 for pictures from hearts. Pictures of two people always use 8 steps, where extra limbs are most common. **Detailed**: 8 steps, CFG 1.5, giving the best anatomy and more realistic skin in about twice the time. CFG stays above 1 so Klein's negative prompt (extra heads, duplicate bodies, extra limbs, bad hands) actually counts. Every prompt also describes correct anatomy in positive words, as Black Forest Labs recommends. |
 | **New pictures** model | Klein by default. If you also have Lustify, you can pick it here. It's fast and very good at explicit content, but holds no likeness on its own. |
 | **Hearted pictures** model | Keep this on Klein: it's what holds the face and outfit. |
 | The Lustify / SDXL settings | Only used when a Lustify or SDXL model is chosen. Their optional IPAdapter face matching (from the earlier 3.2.0 guide) still works, but isn't needed with Klein. |
