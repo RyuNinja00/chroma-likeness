@@ -385,6 +385,23 @@ if ($portable) {
         Say '  [ok] Desktop shortcut made: "Start ComfyUI for Likeness"' Green
     } catch { Say "  [ok] Made $start (double-click it to start ComfyUI)" Green } }
 }
+# The picture test tool: a copy next to ComfyUI and a desktop shortcut "Test Likeness pictures".
+$testDir = $portable; if (-not $testDir) { $testDir = Split-Path $models -Parent }
+$testBat = "$testDir\Test-Likeness-Pictures.bat"
+$testUrl = 'https://raw.githubusercontent.com/RyuNinja00/chroma-likeness/main/setup/Test-Likeness-Pictures.bat'
+$hadTest = Test-Path $testBat
+try {
+    $tmp = "$testBat.new"
+    Invoke-WebRequest $testUrl -OutFile $tmp -UseBasicParsing -TimeoutSec 60
+    if ((Get-Item $tmp).Length -gt 1000) { Move-Item -Force $tmp $testBat } else { Remove-Item $tmp -Force }
+} catch { Remove-Item "$testBat.new" -Force -ErrorAction SilentlyContinue }
+if (Test-Path $testBat) {
+    $testLnk = "$([Environment]::GetFolderPath('Desktop'))\Test Likeness pictures.lnk"
+    $hadLnk = Test-Path $testLnk
+    try { $sh = (New-Object -ComObject WScript.Shell).CreateShortcut($testLnk); $sh.TargetPath = $testBat; $sh.WorkingDirectory = $testDir; $sh.Save() } catch { }
+    if ($hadTest -and $hadLnk) { Say '  [ok] The "Test Likeness pictures" shortcut is already on the desktop (tool refreshed to the newest version)' Green }
+    else { Say '  [ok] Desktop shortcut made: "Test Likeness pictures" (makes test pictures with the extensions'' settings)' Green }
+} else { Say '  Could not download the picture test tool (no internet?). It is optional: run the setup again later to get it.' Yellow }
 $ruleName = 'ComfyUI for Likeness (8188)'
 if (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue) { Say '  [ok] Port 8188 is already open to Tailscale and your home network' Green }
 else {
@@ -455,6 +472,8 @@ else {
 if ($tsIp) { Say "  2. The ComfyUI address for the extensions is   http://$($tsIp):8188" Cyan }
 else { Say '  2. The ComfyUI address for the extensions is this PC''s Tailscale address with :8188, for example http://100.101.102.103:8188' Cyan }
 Say '     If you open Marinara from this PC''s address, the extensions fill it in by themselves.'
+Say '  To try pictures on this PC first: double-click "Test Likeness pictures" on the desktop (ComfyUI must be running).'
+Say '  It also adds two ready-made test workflows to ComfyUI''s Workflows panel (left side, or press W).'
 Say '  3. In Marinara, import the extension ZIPs (Chroma Likeness 3.3.1 and Handy Adaptive 0.16.1), approve them, and reload the page.'
 Say '  4. Chroma Likeness: Likeness panel -> Settings and diagnostics -> Picture provider: "ComfyUI on your PC" ->'
 Say '     Refresh model lists -> Save settings -> Check connection -> Test generation + edit.'

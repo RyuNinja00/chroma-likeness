@@ -49,6 +49,19 @@ You can run it again any time, including after an earlier version of it. Each st
 
 Double-click **Start ComfyUI for Likeness** and leave its window open while you chat. It's ready when the window shows a line starting `To see the GUI go to:`. To check it, open the address from step 1 in your phone's browser (with Tailscale on). ComfyUI's page should appear. If Windows Firewall pops up the first time, tick both **Private** and **Public** and click **Allow**. Never click Cancel: that creates a rule that blocks ComfyUI.
 
+### Optional: test pictures on the PC first
+
+With ComfyUI running, double-click **Test Likeness pictures** on the desktop. The setup makes this shortcut; you can also run `setup/Test-Likeness-Pictures.bat` from anywhere. It uses exactly the settings the extensions use and gives you a small menu:
+
+- **1:** a new picture from a description (like a new character).
+- **2:** the same person from the last picture, in a new scene (like a hearted picture).
+- **3:** the same person from any picture file you choose.
+- **4:** switch between Fast and Detailed quality.
+
+Each picture is saved in **Pictures\Likeness tests**, opened, and timed, so you can see the real speed on your PC.
+
+It also adds two ready-made workflows to ComfyUI's **Workflows** panel (the icon on the left, or press **W**): *Likeness test - new picture* and *Likeness test - same person from a picture*. Open one, edit the prompt, and press **Run**. If ComfyUI was already open in the browser, refresh that page first. The picture appears in the *Save Image* box and is saved in `ComfyUI\output`.
+
 ### 3. Switch the extensions to ComfyUI
 
 **Chroma Likeness 3.3.1**
