@@ -33,7 +33,7 @@ These are estimates. The writer model's planning time (NanoGPT) comes on top.
    - **Your Civitai API key**, for the adult Klein model. Get it at civitai.com (or civitai.red): profile picture → **Account settings → API Keys → Add API key**. Paste it with a right-click in the black window (Ctrl+V may not work there). The key is only used for the download and isn't saved. Your Civitai account must be allowed to see adult content (Account settings → content settings), or the download is refused.
    - **Whether to also download Lustify.** You don't need it, because Klein draws new pictures too.
 3. Then it works on its own. It:
-   - finds your ComfyUI (or installs the Windows portable version if there isn't one) and updates it, because Klein needs a 2026 ComfyUI;
+   - finds your ComfyUI (or installs the Windows portable version if there isn't one) and updates it, because Klein needs a 2026 ComfyUI. If it asks where to install, press **Enter** for your user folder, or type a folder such as `D:\AI` (ComfyUI goes inside it). Pasted paths with quotes, a bare drive like `D:`, or the folder of a ComfyUI you already have all work. It needs about 30 GB free;
    - downloads into the right folders, resuming if interrupted:
      - FLUX.2 Klein 9B (PornMaster V4 turbo, fp8, about 9 GB) into `models/diffusion_models`
      - the Qwen3 8B text encoder (about 8 GB) into `models/text_encoders`

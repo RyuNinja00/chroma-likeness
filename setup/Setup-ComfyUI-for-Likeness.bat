@@ -21,6 +21,44 @@ function Ask($question, $default) {
     if ([string]::IsNullOrWhiteSpace($a)) { return $default }
     return $a.Trim()
 }
+# Asks where to install ComfyUI and returns a full, usable folder path. Accepts what people actually type or paste:
+# quotes from "Copy as path", forward slashes, a bare drive (D: or D:\), a trailing \, %USERPROFILE%, or an existing
+# folder (ComfyUI then goes inside it). Asks again, with the reason, until the answer works.
+function Get-InstallFolder {
+    $default = "$env:USERPROFILE\ComfyUI_windows_portable"
+    while ($true) {
+        Say ''
+        Say 'Where should ComfyUI be installed? It needs about 30 GB with the models.'
+        Say "  Press Enter for $default"
+        Say '  or type a folder on another drive, for example  D:\AI   (ComfyUI goes inside it).'
+        Say '  If ComfyUI is already installed somewhere, type that folder to use it.'
+        $a = Read-Host 'Folder'
+        if ([string]::IsNullOrWhiteSpace($a)) { $a = $default }
+        $a = [Environment]::ExpandEnvironmentVariables($a.Trim().Trim('"', "'").Trim()) -replace '/', '\'
+        if ($a -match '^[A-Za-z]:$') { $a += '\' }
+        if ($a -notmatch '^[A-Za-z]:\\') { Say '  That isn''t a full folder path. Start with a drive letter, for example D:\AI or C:\Users\you\ComfyUI_windows_portable.' Yellow; continue }
+        try { $full = [IO.Path]::GetFullPath($a) } catch { Say "  Windows can't use that folder name: $($_.Exception.Message) Try again." Yellow; continue }
+        $root = $full.Substring(0, 3)
+        if (-not (Test-Path $root)) { Say "  There is no drive $root on this PC. Try again." Yellow; continue }
+        $full = $full.TrimEnd('\')
+        if (Test-Path "$full\ComfyUI\main.py") { Say "  Found ComfyUI in $full; using it." Green; return $full }
+        if (Test-Path "$full\ComfyUI_windows_portable\ComfyUI\main.py") { Say "  Found ComfyUI in $full\ComfyUI_windows_portable; using it." Green; return "$full\ComfyUI_windows_portable" }
+        if ($full.Length -le 2) { $full = $root + 'ComfyUI_windows_portable' }
+        elseif ((Test-Path $full) -and -not (Test-Path "$full\ComfyUI\main.py") -and (Get-ChildItem $full -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) { $full = Join-Path $full 'ComfyUI_windows_portable' }
+        if ((Test-Path $full) -and -not (Get-ChildItem $full -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) { Remove-Item $full -Force }
+        if (Test-Path $full) { Say "  $full already exists and isn't empty. Choose another folder." Yellow; continue }
+        try {
+            $parentDir = Split-Path $full -Parent
+            New-Item -ItemType Directory -Force -Path $parentDir -ErrorAction Stop | Out-Null
+            $probe = Join-Path $parentDir ('likeness-write-test-' + [Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $probe -ErrorAction Stop | Out-Null; Remove-Item $probe -Force
+        } catch { Say "  Windows won't let this setup write to $parentDir (it may need administrator rights). Choose a folder in your user folder or on another drive." Yellow; continue }
+        $freeGB = [math]::Floor((Get-PSDrive $root.Substring(0, 1)).Free / 1GB)
+        if ($freeGB -lt 30 -and -not (Yes "  Only $freeGB GB free on $root (about 30 GB needed). Use it anyway?" $false)) { continue }
+        Say "  ComfyUI will be installed in $full" Green
+        return $full
+    }
+}
 function Yes($question, $defaultYes) {
     $hint = 'y/N'; if ($defaultYes) { $hint = 'Y/n' }
     $a = Read-Host "$question [$hint]"
@@ -60,15 +98,15 @@ if ($portable) {
     Say "Found ComfyUI Desktop's models folder at $desktopModels" Green
 } else {
     Say 'No ComfyUI found on this PC.' Yellow
-    $target = Ask 'Where should it go? Press Enter for C:\ComfyUI_windows_portable' 'C:\ComfyUI_windows_portable'
+    $target = Get-InstallFolder
     $parent = Split-Path $target -Parent
-    New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    if (Test-Path "$target\ComfyUI\main.py") { $portable = $target } else {
     Say 'Looking up the newest ComfyUI release...'
     $rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/comfyanonymous/ComfyUI/releases/latest' -Headers @{ 'User-Agent' = 'likeness-setup' }
     $asset = $rel.assets | Where-Object { $_.name -like 'ComfyUI_windows_portable_nvidia*.7z' } | Select-Object -First 1
     if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -like 'ComfyUI_windows_portable*.7z' } | Select-Object -First 1 }
     if (-not $asset) { throw 'Could not find the Windows portable download on GitHub. Download it by hand from github.com/comfyanonymous/ComfyUI/releases, extract it, and run this setup again.' }
-    $archive = Join-Path $parent $asset.name
+    $archive = Join-Path $env:TEMP $asset.name
     Say "Downloading $($asset.name) ($([math]::Round($asset.size / 1GB, 1)) GB)..."
     & curl.exe -L --fail --retry 5 -C - -o "$archive" "$($asset.browser_download_url)"
     if ($LASTEXITCODE -ne 0) { throw 'The ComfyUI download failed. Check the internet connection and run the setup again (it resumes).' }
@@ -89,16 +127,23 @@ if ($portable) {
     if ($unpacked.FullName -ne $target -and -not (Test-Path $target)) { Rename-Item $unpacked.FullName (Split-Path $target -Leaf); $portable = $target } else { $portable = $unpacked.FullName }
     Remove-Item $archive -ErrorAction SilentlyContinue
     Say "ComfyUI installed at $portable" Green
+    }
 }
 
 # ---------------------------------------------------------------- 2. update ComfyUI (FLUX.2 Klein needs a 2026 ComfyUI)
 if ($portable -and (Test-Path "$portable\update\update.py")) {
     Say 'Updating ComfyUI (FLUX.2 Klein needs a recent version)...'
     Push-Location "$portable\update"
-    try { & "$portable\python_embeded\python.exe" .\update.py "..\ComfyUI\" 2>&1 | Out-Null } catch { Say "  Update skipped: $($_.Exception.Message)" Yellow }
+    # Windows PowerShell turns a program's warnings into errors when this script stops on errors, so relax that here
+    # and judge by the exit code instead.
+    $ErrorActionPreference = 'Continue'
+    & "$portable\python_embeded\python.exe" .\update.py "..\ComfyUI\" *> $null
+    if ($LASTEXITCODE -ne 0) { Say "  The update reported a problem (code $LASTEXITCODE). If pictures fail with 'too old for FLUX.2', run update\update_comfyui.bat in the ComfyUI folder." Yellow }
     Pop-Location
     Say 'Updating ComfyUI''s Python packages (can take a few minutes with no output)...'
-    try { & "$portable\python_embeded\python.exe" -s -m pip install -q -r "$portable\ComfyUI\requirements.txt" 2>&1 | Out-Null } catch { Say "  Package update skipped: $($_.Exception.Message)" Yellow }
+    & "$portable\python_embeded\python.exe" -s -m pip install -q -r "$portable\ComfyUI\requirements.txt" *> $null
+    if ($LASTEXITCODE -ne 0) { Say "  The package update reported a problem (code $LASTEXITCODE). If ComfyUI then won't start, run update\update_comfyui_and_python_dependencies.bat in the ComfyUI folder." Yellow }
+    $ErrorActionPreference = 'Stop'
 }
 $models = $desktopModels
 if ($portable) { $models = "$portable\ComfyUI\models" }
