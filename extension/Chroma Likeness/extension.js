@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.5.1";
+const manifestVersion = "3.6.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -235,6 +235,8 @@ const spicyKnown = [
   ["bytedance/seedream-5.0-pro/text-to-image", "Seedream 5.0 Pro", { gen: true, edit: false, nsfw: true }],
   ["bytedance/seedream-5.0-pro/edit", "Seedream 5.0 Pro Edit", { gen: false, edit: true, maxInputs: 10, nsfw: true }],
   ["alibaba/qwen-image-spicy-edit/edit", "Qwen Image Edit Spicy", { gen: false, edit: true, nsfw: true }],
+  ["alibaba/z-image-turbo-lora/edit", "Z-Image Turbo · repaints the heart", { gen: false, edit: true, nsfw: true }],
+  ["alibaba/z-image-base-lora/edit", "Z-Image Base · repaints the heart", { gen: false, edit: true, nsfw: true }],
   ["alibaba/wan-2.2-spicy/image-to-video", "Wan 2.2 Spicy · image to video", { image: false, gen: false, edit: false, video: true, nsfw: true }],
 ];
 const defaultModels = { gen: "alibaba/z-image-spicy-pro/text-to-image", edit: "bytedance/seedream-5.0-pro/edit", video: "alibaba/wan-2.2-spicy/image-to-video" };
@@ -667,8 +669,17 @@ function soloPlan(max) {
   const left = max - 1;
   return { hearts: (left >= 1 ? 1 : 0) + (left >= 3 ? 1 : 0), outfit: left >= 2 };
 }
+// Image-to-image "restyle" models (Z-Image LoRA editing): they repaint the source picture from a description of the
+// whole result, with a strength setting, instead of following edit instructions. Found from the model's own inputs.
+const restyleStrength = 0.75;
+function restyleField(model) {
+  if (imageProvider() !== "spicyapi") return "";
+  const props = catalog.schemas.get(model)?.properties || {};
+  return Object.keys(props).find((n) => /^(strength|denoise|denoising_strength|image_strength)$/i.test(n) && /number|integer/.test(String(props[n]?.type || "number"))) || "";
+}
 function capacityText(model) {
   const { max, stated } = refCapacity(model);
+  if (max >= 1 && restyleField(model)) return "repaints the main heart (strength " + restyleStrength + "): the face stays close, but pose and framing also stay near the heart, so big scene changes can look odd · extra hearts and outfit pictures are not used";
   if (imageProvider() === "comfyui" && comfyCatalog.meta.get(model)?.klein) return max < 1
     ? "⚠ FLUX.2 Klein can’t run yet: " + (kleinProblem() || "not ready")
     : "FLUX.2 Klein takes up to 4 reference pictures · sent for one person: main heart + 2 extra hearts + outfit picture · two people: each main heart, then outfit pictures as room allows";
@@ -730,6 +741,15 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
     const options = rawEnum(durKey).slice().sort((a, b) => Number(a) - Number(b));
     input[durKey] = options[0] ?? (props[durKey].type === "string" ? "5" : 5);
   }
+  // Restyle models: how far the picture may move from the heart.
+  const strengthKey = names.find((n) => /^(strength|denoise|denoising_strength|image_strength)$/i.test(n) && /number|integer/.test(String(props[n]?.type || "number")));
+  if (strengthKey && refs.length) {
+    const lo = typeof props[strengthKey].minimum === "number" ? props[strengthKey].minimum : 0, hi = typeof props[strengthKey].maximum === "number" ? props[strengthKey].maximum : 1;
+    input[strengthKey] = Math.min(hi, Math.max(lo, restyleStrength));
+  }
+  // A fresh seed each time, so pictures of similar scenes don't come out the same (some models default to a fixed 0).
+  const seedKey = names.find((n) => /^seed$/i.test(n) && /integer|number/.test(String(props[n]?.type || "")));
+  if (seedKey) input[seedKey] = Math.floor(Math.random() * Math.min(2147483647, typeof props[seedKey].maximum === "number" ? props[seedKey].maximum : 2147483647));
   for (const r of schema.required || [])
     if (!(r in input) && props[r]?.default === undefined)
       throw Error(model + " needs a “" + r + "” value that Likeness does not fill in. Choose another model or tell the developer.");
@@ -1595,9 +1615,12 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
     "Create one natural photograph of two distinct people. Image 1 is " + pair.first + "; image 2 is " + pair.second + ". Keep each person's face, build and hair attached to that person.",
     traits && pair.first + ": " + traits, pair.traits && pair.second + ": " + pair.traits,
     "The references supply identity. Use the scene for outfits, accessories, expressions, location and lighting. Scene: " + clean,
-  ].filter(Boolean).join("\n") : reference && !raw
+  ].filter(Boolean).join("\n") : reference && !raw && restyleField(model)
+    ? [traits && "The person: " + traits + ".", "Photo: " + clean].filter(Boolean).join(" ")
+    : reference && !raw
     ? referenceEditPrompt(clean, traits)
     : clean;
+  if (reference && restyleField(model)) logStep(model + " repaints the hearted picture (strength " + restyleStrength + "), so the prompt describes the whole photo instead of giving edit instructions");
   if (outfitNote) submitted = outfitNote + "\n" + submitted;
   if (heartNote) submitted = heartNote + "\n" + submitted;
   const tagged = !reference && !pair && wantsTags(model);

@@ -15,12 +15,19 @@ catalog.schemas.set("single", { properties: { prompt: { type: "string" }, image_
 catalog.meta.set("listnocap", { edit: true });
 catalog.schemas.set("listnocap", { properties: { prompt: { type: "string" }, images: { type: "array" } } });
 catalog.meta.set("unknown", { edit: true });
+// Qwen Image Edit Spicy: one picture, a prompt and a seed. Z-Image LoRA editing: repaints the source with a strength.
+catalog.meta.set("qwenspicy", { edit: true });
+catalog.schemas.set("qwenspicy", { properties: { prompt: { type: "string" }, image_url: { type: "string" }, seed: { type: "integer", minimum: 0, maximum: 2147483647 } }, required: ["prompt", "image_url"] });
+catalog.meta.set("zrestyle", { edit: true });
+catalog.schemas.set("zrestyle", { properties: { prompt: { type: "string" }, image_url: { type: "string" }, resolution: { type: "string", enum: ["1k", "1.5k"], default: "1k" }, strength: { type: "number", minimum: 0, maximum: 1, default: 0.8 }, seed: { type: "integer" }, loras: { type: "array" } } });
 catalog.meta.set("three", { edit: true });
 catalog.schemas.set("three", { properties: { prompt: { type: "string" }, image_urls: { type: "array", maxItems: 3 } } });
 const env = `
 const adultAnchor="All people shown are adults.";
 function modelMeta(m){return catalog.meta.get(m)} function savedModel(){return "seedream"} function imageKey(){return "k"} function wantsTags(){return false}
-function withoutSelfieNote(x){return x}
+function withoutSelfieNote(x){return x} function logStep(){} function negativePrompt(){return "extra limbs"}
+function vals(x){if(Array.isArray(x))return x;for(const k of ["values","options","enum","allowed"])if(Array.isArray(x?.[k]))return x[k];return []}
+function fitRatio(w,a){return !a?.length||a.includes(w)?w:a[0]}
 async function modelSchema(){}
 function markerStart(){return 0} function markerUpdate(){} function markerEnd(){} const marinara={setTimeout(){}};
 function imageProvider(){return globalThis.PROV||"spicyapi"}
@@ -28,7 +35,7 @@ async function runwareImage(...a){globalThis.RUNWARE_CALLS=(globalThis.RUNWARE_C
 async function spicyImage(prompt,model,ratio,w,h,refs){sent={prompt,refs};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 `;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + grab("function referenceEditPrompt") + grab("function refCapacity") + grab("function soloPlan") + grab("function capacityText") +
+eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + grab("function referenceEditPrompt") + grab("function refCapacity") + grab("function soloPlan") + line("const restyleStrength") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
   grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + ";globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
 const RW = { meta: (m) => eval("runwareCatalog").meta.get(m) };
 const pic = (t) => new Blob([t]);
@@ -59,6 +66,19 @@ const tag = (b) => b && b.size ? b.text() : "";
   await R("Alex at the gala", pic("main"), "3:4", undefined, "listnocap", "", null, false, "", outfit, [pic("x1"), pic("x2")]);
   check("unstated list limit sends 2", sent.refs.length === 2 && !sent.prompt.includes("shows the outfit"));
 
+  // Qwen Image Edit Spicy: only its own fields, no negative prompt field, a fresh seed, one picture.
+  const q = B("qwenspicy", catalog.schemas.get("qwenspicy"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4", width: 896, height: 1152 });
+  check("qwen edit spicy gets only prompt, image and seed", Object.keys(q).sort().join() === "image_url,prompt,seed" && typeof q.seed === "number", JSON.stringify(q));
+  const q2 = B("qwenspicy", catalog.schemas.get("qwenspicy"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
+  check("seed changes between pictures", q.seed !== q2.seed);
+  await R("Alex in a hotel bed at night, lying on her side", pic("main"), "3:4", undefined, "qwenspicy", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
+  check("qwen edit spicy gets the edit instructions and one picture", sent.refs.length === 1 && /Edit the supplied reference photo/.test(sent.prompt), sent.prompt.slice(0, 120));
+  // Z-Image restyle: strength set, prompt describes the photo instead of edit instructions.
+  const z = B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
+  check("restyle strength sent", z.strength === 0.75 && !("loras" in z) && !("width" in z), JSON.stringify(z));
+  await R("Alex in a hotel bed at night", pic("main"), "3:4", undefined, "zrestyle", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
+  check("restyle prompt describes the photo", sent.refs.length === 1 && !/Edit the supplied/.test(sent.prompt) && /The person: blonde hair/.test(sent.prompt) && /Photo: Alex in a hotel bed/.test(sent.prompt), sent.prompt);
+  check("restyle note under the model", /repaints the main heart/.test(C("zrestyle")), C("zrestyle"));
   // A single-picture model never gets more than the main heart, and two-person pictures are refused.
   await R("Alex at the gala", pic("main"), "3:4", undefined, "single", "", null, false, "", outfit, [pic("x1"), pic("x2")]);
   check("single-picture model sends only the main heart", sent.refs.length === 1 && !sent.prompt.includes("Image 2"));
