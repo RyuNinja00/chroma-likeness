@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Chroma Likeness · SpicyAPI relay (optional)
 //
-// Only needed if SpicyAPI or NanoGPT ever refuses requests made from web pages (CORS). This tiny relay runs next to
+// Needed when a provider refuses requests made from web pages (CORS); OpenUncensored may do this. This tiny relay runs next to
 // Marinara and forwards the Likeness extension's SpicyAPI and NanoGPT requests from outside the browser.
 //
 //   node likeness-relay.mjs                 → listens on http://127.0.0.1:7861 (this computer only)
@@ -10,7 +10,7 @@
 //
 // Needs Node 18 or newer. No packages to install. It keeps nothing on disk and never stores your key:
 // the extension sends the key with each request and the relay passes it straight to the provider.
-// It only forwards to spicyapi.ai, nano-gpt.com and the upload and result addresses SpicyAPI hands back.
+// It only forwards to spicyapi.ai, nano-gpt.com, runware.ai, api.openuncensored.com and the upload and result addresses SpicyAPI hands back.
 
 import http from "node:http";
 
@@ -20,7 +20,7 @@ const MAX_BYTES = 40 * 1024 * 1024;
 // For local testing only: send *.spicyapi.ai traffic to another origin.
 const REWRITE = process.env.RELAY_TEST_REWRITE || "";
 
-const allowedHosts = new Set(["api.spicyapi.ai", "api.nano-gpt.com", "api.runware.ai", "im.runware.ai"]);
+const allowedHosts = new Set(["api.spicyapi.ai", "api.nano-gpt.com", "api.runware.ai", "im.runware.ai", "api.openuncensored.com"]);
 const isSpicy = (host) => host === "spicyapi.ai" || host.endsWith(".spicyapi.ai");
 const isNano = (host) => host === "nano-gpt.com" || host.endsWith(".nano-gpt.com");
 
@@ -76,7 +76,7 @@ const server = http.createServer(async (req, res) => {
   try { target = new URL(here.searchParams.get("url") || ""); } catch { return fail(res, 400, "Missing or invalid url."); }
   if (target.protocol !== "https:") return fail(res, 400, "Only https addresses are relayed.");
   if (!isSpicy(target.hostname) && !isNano(target.hostname) && !allowedHosts.has(target.hostname))
-    return fail(res, 403, "The relay only forwards to SpicyAPI, NanoGPT and addresses SpicyAPI returned: " + target.hostname);
+    return fail(res, 403, "The relay only forwards to SpicyAPI, NanoGPT, Runware, OpenUncensored and addresses SpicyAPI returned: " + target.hostname);
 
   // Pass the request's own headers (presigned uploads can require extra ones), minus hop-by-hop and browser ones.
   const drop = /^(host|connection|content-length|origin|referer|cookie|accept-encoding|transfer-encoding|keep-alive|sec-|access-control-)/i;

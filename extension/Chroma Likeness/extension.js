@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.4.1";
+const manifestVersion = "3.5.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -244,9 +244,9 @@ function spicyKey() {
   return config.spicyKey || "";
 }
 // ---------- Picture providers ----------
-// Pictures come from the provider picked in Settings: SpicyAPI or Runware. Each keeps its own key and models.
-// Moving photos (🎬) always use SpicyAPI, so its key is kept even when Runware makes the pictures.
-const imageProviderNames = { spicyapi: "SpicyAPI", runware: "Runware", comfyui: "ComfyUI (local)" };
+// Pictures come from the provider picked in Settings: SpicyAPI, Runware, OpenUncensored or ComfyUI. Each keeps its own key and models.
+// Moving photos (🎬) always use SpicyAPI, so its key is kept even when another provider makes the pictures.
+const imageProviderNames = { spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI (local)" };
 let imageProviderOverride = null; // the provider shown in Settings before it is saved
 function imageProvider() {
   return imageProviderOverride || config.imageProvider || "spicyapi";
@@ -255,8 +255,11 @@ function runwareKey() {
   return config.runwareKey || "";
 }
 // For ComfyUI the "key" is its address: everything that asks "is a key set?" then works unchanged.
+function ouKey() {
+  return config.ouKey || "";
+}
 function imageKey(provider = imageProvider()) {
-  return provider === "runware" ? runwareKey() : provider === "comfyui" ? comfyAddress() : spicyKey();
+  return provider === "runware" ? runwareKey() : provider === "openuncensored" ? ouKey() : provider === "comfyui" ? comfyAddress() : spicyKey();
 }
 // Runware models Likeness knows, with how many reference pictures each takes (from Runware's model pages).
 const runwareKnown = [
@@ -278,9 +281,47 @@ function isRunwareConnection(c) {
   return /runware/.test([c.provider, c.imageGenerationSource, c.imageSource, c.imageService, c.source, c.service, c.baseUrl, c.endpoint, c.url]
     .filter((v) => typeof v === "string").join(" ").toLowerCase());
 }
+// OpenUncensored (openuncensored.com): OpenAI-style images API. Limits from its docs; the live list
+// (/v1/images/models: operations and max_input_images) replaces them once it loads.
+// Venice-served models (Lustify, Z-Image, Chroma, Qwen Image) take prompts up to 1500 characters, others 8000.
+// Civitai SDXL models take a negative prompt; Pony and Illustrious need their quality tags first.
+const ouKnown = [
+  ["seedream-v5-5-edit", "Seedream 5.5 Edit · ≤10 refs", { gen: false, edit: true, maxInputs: 10 }],
+  ["qwen-image-3-edit", "Qwen Image 3 Edit · ≤3 refs", { gen: false, edit: true, maxInputs: 3 }],
+  ["qwen-edit-uncensored", "Qwen Edit Uncensored · ≤3 refs", { gen: false, edit: true, maxInputs: 3 }],
+  ["z-image-turbo", "Z-Image Turbo · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
+  ["lustify-v8", "Lustify v8 · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
+  ["lustify-v7", "Lustify v7 · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
+  ["chroma", "Chroma · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
+  ["qwen-image", "Qwen Image · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
+  ["qwen-image-3-uncensored", "Qwen Image 3 Uncensored · text only", { gen: true, edit: false, maxInputs: 0 }],
+  ["hidream-o1-dev", "HiDream O1 Dev · text only", { gen: true, edit: false, maxInputs: 0 }],
+  ["cyberrealistic-xl", "CyberRealistic XL · text only", { gen: true, edit: false, maxInputs: 0, neg: true }],
+  ["juggernaut-xl", "Juggernaut XL · text only", { gen: true, edit: false, maxInputs: 0, neg: true }],
+  ["pornmaster", "Pornmaster · text only", { gen: true, edit: false, maxInputs: 0, neg: true }],
+  ["pony-realism", "Pony Realism · text only", { gen: true, edit: false, maxInputs: 0, neg: true }],
+];
+const ouDefaults = { gen: "z-image-turbo", edit: "seedream-v5-5-edit" };
+const ouCatalog = { ready: true, error: "", schemas: new Map(), live: new Set(), meta: new Map(), lists: { gen: [], edit: [] } };
+function ouRebuildLists() {
+  ouCatalog.lists = { gen: [], edit: [] };
+  for (const [id, info] of ouCatalog.meta) {
+    if (info.available === false || (ouCatalog.live.size && !ouCatalog.live.has(id))) continue;
+    const label = info.name || id;
+    if (info.gen) ouCatalog.lists.gen.push([id, label]);
+    if (info.edit) ouCatalog.lists.edit.push([id, label + (info.maxInputs && !/refs?$/.test(label) ? " · ≤" + info.maxInputs + " refs" : "")]);
+  }
+  for (const l of Object.values(ouCatalog.lists)) l.sort((a, b) => a[1].localeCompare(b[1]));
+}
+for (const [id, name, info] of ouKnown) ouCatalog.meta.set(id, { ...info, name });
+ouRebuildLists();
+function isOuConnection(c) {
+  return /openuncensored/.test([c.provider, c.imageGenerationSource, c.imageSource, c.imageService, c.source, c.service, c.baseUrl, c.endpoint, c.url]
+    .filter((v) => typeof v === "string").join(" ").toLowerCase());
+}
 // Writing and vision can run on NanoGPT (default) or SpicyAPI; pictures always use SpicyAPI.
 const nanoApi = "https://api.nano-gpt.com";
-const textProviderNames = { nanogpt: "NanoGPT", spicyapi: "SpicyAPI", runware: "Runware", comfyui: "ComfyUI" };
+const textProviderNames = { nanogpt: "NanoGPT", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI" };
 let textProviderOverride = null; // the provider shown in Settings before it is saved
 function textProvider() {
   return textProviderOverride || config.textProvider || "nanogpt";
@@ -297,7 +338,7 @@ function providerName(role) {
 const nanoCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
 function catFor(role) {
   const provider = providerOf(role);
-  return provider === "nanogpt" ? nanoCatalog : provider === "runware" ? runwareCatalog : provider === "comfyui" ? comfyCatalog : catalog;
+  return provider === "nanogpt" ? nanoCatalog : provider === "runware" ? runwareCatalog : provider === "openuncensored" ? ouCatalog : provider === "comfyui" ? comfyCatalog : catalog;
 }
 function isNanoConnection(c) {
   return /nano-?gpt/.test([c.provider, c.source, c.service, c.baseUrl, c.endpoint, c.url]
@@ -353,7 +394,7 @@ function connModels(c) {
 function marinaraModels(role) {
   const kind = role === "video" ? "video" : imageRoles.has(role) ? "image" : "text", out = new Map();
   if (providerOf(role) === "comfyui") return [];
-  const matches = providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "runware" ? isRunwareConnection : isSpicyConnection;
+  const matches = providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "runware" ? isRunwareConnection : providerOf(role) === "openuncensored" ? isOuConnection : isSpicyConnection;
   for (const c of connections) {
     if (!c || !matches(c) || connKind(c) !== kind) continue;
     for (const m of connModels(c)) {
@@ -369,7 +410,8 @@ function marinaraModels(role) {
 function modelFor(role, ignoreSaved = false) {
   const onRunware = imageRoles.has(role) && imageProvider() === "runware";
   const onComfy = imageRoles.has(role) && imageProvider() === "comfyui";
-  const saved = ignoreSaved ? undefined : onRunware ? config.runwareModels?.[role] : onComfy ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
+  const onOu = imageRoles.has(role) && imageProvider() === "openuncensored";
+  const saved = ignoreSaved ? undefined : onRunware ? config.runwareModels?.[role] : onOu ? config.ouModels?.[role] : onComfy ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
   if (saved !== undefined && saved !== null && (saved || role === "vision" || role === "video")) return saved;
   const cat = catFor(role);
   // ComfyUI: the same checkpoint makes new pictures and hearted ones (IPAdapter holds the face). Lustify first.
@@ -379,6 +421,7 @@ function modelFor(role, ignoreSaved = false) {
     return cat.lists[role]?.[0]?.[0] || cat.lists.gen?.[0]?.[0] || "";
   }
   if (onRunware) return marinaraModels(role).find(([id]) => cat.meta.has(id))?.[0] || runwareDefaults[role];
+  if (onOu) return marinaraModels(role).find(([id]) => cat.meta.has(id))?.[0] || (cat.meta.get(ouDefaults[role])?.available !== false && (!cat.live.size || cat.live.has(ouDefaults[role])) ? ouDefaults[role] : cat.lists[role]?.[0]?.[0] || ouDefaults[role]);
   if (role === "video") return cat.lists.video?.find(([id]) => /spicy/i.test(id))?.[0] || cat.lists.video?.[0]?.[0] || (offered(defaultModels.video) ? defaultModels.video : "");
   return (
     marinaraModels(role).find(([id]) => !imageRoles.has(role) || cat.meta.has(id))?.[0] ||
@@ -602,8 +645,8 @@ function refCapacity(model) {
     const known = comfyCatalog.meta.get(model);
     return known ? { max: known.maxInputs || 0, stated: true } : { max: comfyCatalog.ready ? 0 : 3, stated: comfyCatalog.ready };
   }
-  if (imageProvider() === "runware") {
-    const known = runwareCatalog.meta.get(model);
+  if (imageProvider() === "runware" || imageProvider() === "openuncensored") {
+    const known = (imageProvider() === "runware" ? runwareCatalog : ouCatalog).meta.get(model);
     return known ? { max: known.maxInputs || 0, stated: true } : { max: 1, stated: false };
   }
   const meta = catalog.meta.get(model) || {};
@@ -1154,6 +1197,100 @@ async function comfyRender({ scene, reference, hearts, pair, traits, raw, model,
   const shortCaption = withoutSelfieNote(caption || scene).replace(/\s+/g, " ").slice(0, 400);
   return { blob: blob.slice(0, blob.size, "image/" + type), type, model, submitted: positive, cost, caption: shortCaption, refsSent: faces.length + (sides ? 2 : 0) };
 }
+// OpenUncensored: POST /v1/images/generations (text only) or /v1/images/edits (reference pictures as data URLs in
+// "images"). One request returns the picture as base64; it can take up to 4 minutes. Sizes come from a fixed list.
+const ouApi = "https://api.openuncensored.com/v1";
+const ouBlocked = "The browser could not reach OpenUncensored. If other things work, their API most likely refused a request from a web page (CORS), as Sogni did. Start the Likeness relay on the computer that runs Marinara (HOST=0.0.0.0 node likeness-relay.mjs) and put its address, for example http://" + location.hostname + ":7861, in Settings → Relay.";
+async function ouSend(path, key, body) {
+  const opts = { method: body ? "POST" : "GET", credentials: "omit", headers: { Authorization: "Bearer " + key, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) };
+  const url = ouApi + path;
+  try {
+    return await request(url, opts);
+  } catch (e) {
+    if (!/Could not reach/.test(e.message)) throw e;
+    if (relayAddress()) {
+      logStep("OpenUncensored: direct request failed; trying through the relay");
+      return request(viaRelay(url), opts);
+    }
+    throw Error(ouBlocked);
+  }
+}
+function ouSize(width, height) {
+  const sizes = [[1024, 1024], [1024, 1536], [1536, 1024], [1024, 1792], [1792, 1024]];
+  const want = Math.log((width || 1) / (height || 1));
+  const [w, h] = sizes.reduce((best, x) => (Math.abs(Math.log(x[0] / x[1]) - want) < Math.abs(Math.log(best[0] / best[1]) - want) ? x : best));
+  return w + "x" + h;
+}
+// The live model list: what each model can do and how many reference pictures it takes.
+async function loadOuCatalog(force = false) {
+  if (!ouKey() || (ouCatalog.live.size && !force)) return ouCatalog;
+  try {
+    const list = listOf(await (await ouSend("/images/models", ouKey())).json());
+    for (const m of list) {
+      const id = m?.id || m?.model;
+      if (typeof id !== "string" || !id) continue;
+      const known = ouCatalog.meta.get(id) || {}, info = { ...known, name: known.name || m.name || m.display_name || id };
+      if (m.operations) {
+        const ops = JSON.stringify(m.operations).toLowerCase();
+        info.gen = /generat/.test(ops);
+        info.edit = /edit/.test(ops);
+      } else if (info.gen === undefined) Object.assign(info, { gen: true, edit: false });
+      const max = num(m.max_input_images);
+      if (max !== undefined) info.maxInputs = max; else if (!info.edit) info.maxInputs = 0;
+      if (m.available === false) info.available = false;
+      ouCatalog.meta.set(id, info);
+      ouCatalog.live.add(id);
+    }
+    ouRebuildLists();
+    ouCatalog.error = "";
+    logStep("OpenUncensored model list loaded · " + ouCatalog.live.size + " picture models");
+  } catch (e) {
+    ouCatalog.error = "OpenUncensored model list: " + e.message;
+  }
+  return ouCatalog;
+}
+async function ouImage(prompt, model, ratio, width, height, references, key) {
+  if (!key) throw Error("Enter your OpenUncensored key in Settings.");
+  const meta = ouCatalog.meta.get(model) || {};
+  let text = String(prompt);
+  if (/pony/i.test(model) && !/score_9/.test(text)) text = "score_9, score_8_up, score_7_up, " + text;
+  if (/illustrious|wai-/i.test(model) && !/masterpiece/.test(text)) text = "masterpiece, best quality, " + text;
+  if (!meta.neg && !/two hands/.test(text)) text += anatomyHint;
+  const body = { model, prompt: text.slice(0, meta.maxPrompt || 8000), n: 1, size: ouSize(width, height), response_format: "b64_json" };
+  if (meta.neg) body.negative_prompt = (config.negative === undefined ? defaultNegative : config.negative) || undefined;
+  const editing = Boolean(references?.length);
+  if (editing) body.images = await Promise.all(references.map(async (r) => { const x = await portableImage(r); return "data:" + x.mime + ";base64," + x.bytes; }));
+  const started = Date.now(), path = editing ? "/images/edits" : "/images/generations";
+  logStep("OpenUncensored picture started · " + model + " · " + (references?.length || 0) + " reference picture" + ((references?.length || 0) === 1 ? "" : "s") + " · " + body.size);
+  let json;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      json = await (await ouSend(path, key, body)).json();
+      break;
+    } catch (e) {
+      if (/HTTP 429/.test(e.message) && attempt < 3) {
+        logStep("OpenUncensored is busy; trying again in a few seconds", "warn");
+        await sleep(3000 * (attempt + 1));
+        continue;
+      }
+      if (/HTTP 400/.test(e.message) && /size/i.test(e.message) && body.size && attempt < 3) {
+        logStep("OpenUncensored did not accept the size " + body.size + " for " + model + "; sending again without it", "warn");
+        delete body.size;
+        continue;
+      }
+      throw Error(e.message === ouBlocked ? e.message : "OpenUncensored: " + e.message);
+    }
+  }
+  const out = json?.data?.[0];
+  let blob;
+  if (out?.b64_json) blob = dataUriBlob("data:image/png;base64," + out.b64_json);
+  else if (/^data:/.test(out?.url || "")) blob = dataUriBlob(out.url);
+  else if (out?.url) blob = await (await request(out.url, { credentials: "omit", referrerPolicy: "no-referrer" }).catch((e) => { if (relayAddress()) return request(viaRelay(out.url), { credentials: "omit" }); throw e; })).blob();
+  else throw Error("OpenUncensored answered without a picture.");
+  const cost = num(json?.ou?.cost_usd);
+  logStep("OpenUncensored picture received after " + Math.round((Date.now() - started) / 1000) + "s" + (json?.ou?.provider ? " · via " + json.ou.provider : "") + (cost !== undefined ? " · $" + cost.toFixed(4) : ""));
+  return { blob, cost, mime: blob.type };
+}
 async function spicyImage(prompt, model, ratio, width, height, references, key, timeoutMs = 360000) {
   if (!key) throw Error("Enter your SpicyAPI key in Settings.");
   const schema = await modelSchema(model, key);
@@ -1481,6 +1618,8 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
     ? await kleinImage(submitted, model, width, height, sentRefs, token, undefined, pair ? 2 : 1)
     : imageProvider() === "runware"
     ? await runwareImage(submitted, model, ratio, width, height, sentRefs, token)
+    : imageProvider() === "openuncensored"
+    ? await ouImage(submitted, model, ratio, width, height, sentRefs, token)
     : await spicyImage(submitted, model, ratio, width, height, sentRefs, token);
   const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
   const type =
@@ -2271,14 +2410,14 @@ function options(select, items) {
 }
 const settings = section("Settings and diagnostics", true);
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
-options(imageProviderSelect, [["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
+options(imageProviderSelect, [["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["openuncensored", "OpenUncensored (openuncensored.com)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
 const keyInput = label(settings, "API key for the picture provider above", node("input"));
 keyInput.type = "password";
 keyInput.autocomplete = "off";
 const keyHint = node("small");
 settings.append(keyHint);
 // Each provider keeps its own key; the box shows the one for the provider picked above.
-const draftKeys = { spicyapi: "", runware: "", comfyui: "" };
+const draftKeys = { spicyapi: "", runware: "", openuncensored: "", comfyui: "" };
 // ComfyUI's own settings, shown only when it makes the pictures.
 const comfyBox = node("div");
 settings.append(comfyBox);
@@ -2293,13 +2432,13 @@ options(comfyDetailSelect, [["off", "Off"], ["on", "On · upscale 1.4× and refi
 function paintKeyHint() {
   const prov = imageProviderSelect.value, comfy = prov === "comfyui";
   keyInput.type = comfy ? "url" : "password";
-  keyInput.placeholder = prov === "runware" ? "Runware API key" : comfy ? comfyGuess() : "SpicyAPI key";
+  keyInput.placeholder = prov === "runware" ? "Runware API key" : prov === "openuncensored" ? "OpenUncensored key (starts with ou-)" : comfy ? comfyGuess() : "SpicyAPI key";
   if (keyInput.parentElement?.firstChild?.nodeType === 3) keyInput.parentElement.firstChild.textContent = comfy ? "ComfyUI address (as the phone reaches your PC)" : "API key for the picture provider above";
   comfyBox.hidden = !comfy;
   keyHint.textContent = comfy
     ? "ComfyUI runs on your PC, so pictures are free and nothing leaves your network. Start it with the “Start ComfyUI for Likeness” shortcut the setup made, and use the address it shows (your PC’s Tailscale address, port 8188). Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.")
-    : (prov === "runware" ? "Runware key: my.runware.ai → API Keys." : "SpicyAPI key: spicyapi.ai → API keys.") +
-      " Every provider’s key is kept; switching back shows the other one." + (prov === "runware" ? " Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.") : "");
+    : (prov === "runware" ? "Runware key: my.runware.ai → API Keys." : prov === "openuncensored" ? "OpenUncensored key: openuncensored.com → Credits (it starts with ou-). Their API may only answer approved web pages; if Check connection says the browser blocked it, run the relay (Settings → Relay)." : "SpicyAPI key: spicyapi.ai → API keys.") +
+      " Every provider’s key is kept; switching back shows the other one." + (prov === "runware" || prov === "openuncensored" ? " Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.") : "");
 }
 keyInput.addEventListener("input", () => { draftKeys[imageProviderSelect.value] = keyInput.value; });
 imageProviderSelect.addEventListener("change", () => {
@@ -2308,6 +2447,8 @@ imageProviderSelect.addEventListener("change", () => {
   imageProviderOverride = imageProviderSelect.value;
   paintKeyHint();
   for (const role of ["gen", "edit"]) if (pickers[role]) { pickers[role].touched = false; pickers[role].fill(modelFor(role)); }
+  if (imageProviderSelect.value === "openuncensored" && (draftKeys.openuncensored || "").trim())
+    withFormSettings(() => loadOuCatalog()).then(() => { for (const role of ["gen", "edit"]) if (pickers[role] && !pickers[role].touched) pickers[role].fill(modelFor(role)); }).catch(() => {});
   if (imageProviderSelect.value === "comfyui") loadComfyCatalog(true, comfyAddress(draftKeys.comfyui)).then(() => {
     for (const role of ["gen", "edit"]) if (pickers[role] && !pickers[role].touched) pickers[role].fill(modelFor(role));
   }).catch(() => {});
@@ -2318,11 +2459,11 @@ function comfyFormOptions() {
 }
 function imageFormSettings() {
   const prov = imageProviderSelect.value, pick = (r) => (config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
-  const models = prov !== "spicyapi" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels };
-  for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined && v !== "__custom") (prov === "runware" ? runwareModels : prov === "comfyui" ? comfyModels : models)[r] = v; }
+  const models = prov !== "spicyapi" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels };
+  for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined && v !== "__custom") (prov === "runware" ? runwareModels : prov === "openuncensored" ? ouModels : prov === "comfyui" ? comfyModels : models)[r] = v; }
   const video = pick("video");
   if (video !== undefined) models.video = video; else if (config.models?.video !== undefined) models.video = config.models.video;
-  return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), models, runwareModels, comfyModels };
+  return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), models, runwareModels, comfyModels, ouModels };
 }
 const textProviderSelect = label(settings, "Writing and vision run on", node("select"));
 options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["spicyapi", "SpicyAPI"]]);
@@ -2356,8 +2497,8 @@ function modelPicker(role, title, allowNone = false) {
         for (const [id, conn] of mine) { g.append(new Option(label4(modelMeta(id, role), id) + " · " + conn, id)); shown.add(id); }
         groups.push(g);
       }
-      const known = providerOf(role) === "runware" ? runwareKnown : providerOf(role) === "comfyui" ? [] : spicyRoles.has(role) ? spicyKnown : [];
-      const recommended = known.filter(([id, , i]) => (role === "gen" ? i.gen : role === "edit" ? i.edit : i.video) && (providerOf(role) === "runware" || offered(id)) && !shown.has(id));
+      const known = providerOf(role) === "runware" ? runwareKnown : providerOf(role) === "openuncensored" ? ouKnown.filter(([id]) => ouCatalog.meta.get(id)?.available !== false && (!ouCatalog.live.size || ouCatalog.live.has(id))) : providerOf(role) === "comfyui" ? [] : spicyRoles.has(role) ? spicyKnown : [];
+      const recommended = known.filter(([id, , i]) => (role === "gen" ? i.gen : role === "edit" ? i.edit : i.video) && (providerOf(role) === "runware" || providerOf(role) === "openuncensored" || offered(id)) && !shown.has(id));
       if (recommended.length) {
         const g = document.createElement("optgroup");
         g.label = "Recommended";
@@ -2405,7 +2546,7 @@ function modelPicker(role, title, allowNone = false) {
           (p.lookedUp ||= new Set()).add(id);
           lookUpModel(id).then((found) => { if (found && p.value === id) p.describe(); });
         }
-        facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
+        facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : providerOf(role) === "openuncensored" ? "not in OpenUncensored’s image model list; it will be sent as typed" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
       }
       if (role === "edit") facts.push(capacityText(id));
       if (role === "gen" && wantsTags(id)) facts.push("tag-style model: scenes are written as tags automatically");
@@ -2452,7 +2593,7 @@ async function autoConfigure(force = false) {
     if (conn?.model && connKind(conn) === "text" && (tp === "nanogpt" ? isNanoConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
   } catch {}
   const isSet = (role) => {
-    const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : imageRoles.has(role) && imageProvider() === "comfyui" ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
+    const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : imageRoles.has(role) && imageProvider() === "comfyui" ? config.comfyModels?.[role] : imageRoles.has(role) && imageProvider() === "openuncensored" ? config.ouModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
     return v !== undefined && v !== null && (v !== "" || role === "vision" || role === "video");
   };
   const writer = isSet("writer") && !force ? modelFor("writer") : chatModel || modelFor("writer", true);
@@ -2463,15 +2604,16 @@ async function autoConfigure(force = false) {
     edit: [modelFor("edit", true), imageProvider() === "comfyui" ? "same checkpoint, face held by IPAdapter" : "keeps the hearted face"],
     video: [modelFor("video", true), "image-to-video"],
   };
-  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, textModels = { ...config.textModels, [tp]: { ...config.textModels?.[tp] } };
+  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, textModels = { ...config.textModels, [tp]: { ...config.textModels?.[tp] } };
   for (const [role, [id, why]] of Object.entries(picks)) {
     if (!id || (isSet(role) && !force)) continue;
     if (imageRoles.has(role) && imageProvider() === "runware") runwareModels[role] = id;
     else if (imageRoles.has(role) && imageProvider() === "comfyui") comfyModels[role] = id;
+    else if (imageRoles.has(role) && imageProvider() === "openuncensored") ouModels[role] = id;
     else if (spicyRoles.has(role)) models[role] = id; else textModels[tp][role] = id;
     done.push(roleNames[role] + ": " + id + " (" + why + ")");
   }
-  config = { ...config, version: 2, models, runwareModels, comfyModels, textModels, textProvider: tp, autoConfigured: true };
+  config = { ...config, version: 2, models, runwareModels, comfyModels, ouModels, textModels, textProvider: tp, autoConfigured: true };
   await store("settings", "put", "config", config);
   for (const p of Object.values(pickers)) { p.touched = false; p.fill(modelFor(p.role)); }
   updateConnections();
@@ -2486,11 +2628,11 @@ async function refreshPickers(force = false) {
   nanoKeyInput.parentElement.hidden = textProvider() !== "nanogpt";
   for (const p of Object.values(pickers)) p.fill();
   catalogStatus.textContent = "Loading model lists…";
-  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null]);
+  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null]);
   if (!alive) return;
   await adoptKlein();
   for (const p of Object.values(pickers)) p.fill(p.touched ? undefined : modelFor(p.role));
-  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error].filter(Boolean);
+  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error].filter(Boolean);
   catalogStatus.textContent = problems.length
     ? "Some model lists could not load (" + problems.join("; ") + "). Recommended picture models are still listed."
     : "Model lists loaded" + (spicyKey() || imageProvider() !== "spicyapi" ? "" : "; save your SpicyAPI key to see every picture model your account can use") + ".";
@@ -2559,16 +2701,17 @@ async function withFormSettings(fn) {
   const saved = config;
   const tp = textProviderSelect.value;
   const prov = imageProviderSelect.value;
-  config = { ...config, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
+  config = { ...config, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
     models: prov !== "spicyapi" ? { ...config.models, video: pickers.video.value } : { ...config.models, gen: pickers.gen.value, edit: pickers.edit.value, video: pickers.video.value },
     runwareModels: prov === "runware" ? { ...config.runwareModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.runwareModels,
     comfyModels: prov === "comfyui" ? { ...config.comfyModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.comfyModels,
+    ouModels: prov === "openuncensored" ? { ...config.ouModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.ouModels,
     textModels: { ...config.textModels, [tp]: { writer: pickers.writer.value, vision: pickers.vision.value } } };
   // A FLUX.2 Klein adopted while testing or refreshing stays adopted (adoptKlein saved it).
   try { return await fn(); } finally { config = config.kleinAdopted && !saved.kleinAdopted ? { ...saved, kleinAdopted: true, comfyModels: { ...saved.comfyModels, ...config.comfyModels } } : saved; }
 }
 button(controls, "Auto-configure from Marinara", async () => {
-  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
+  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
   connections = await host("/connections");
   await refreshPickers(true);
   const done = await autoConfigure(true);
@@ -2580,6 +2723,7 @@ function fillForm() {
   imageProviderSelect.value = config.imageProvider || "spicyapi";
   draftKeys.spicyapi = config.spicyKey || "";
   draftKeys.runware = config.runwareKey || "";
+  draftKeys.openuncensored = config.ouKey || "";
   draftKeys.comfyui = config.comfyUrl || "";
   comfySpeedSelect.value = config.comfy?.speed || "auto";
   comfyKleinSelect.value = config.comfy?.klein || "fast";
@@ -2675,6 +2819,16 @@ button(controls, "Check connection (free)", async () => {
         const r = await request(runwareApi, { method: "POST", credentials: "omit", headers: { "Content-Type": "application/json", Authorization: "Bearer " + runwareKey() }, body: JSON.stringify([{ taskType: "authentication", apiKey: runwareKey() }]) })
           .then((x) => x.json()).then((j) => (j?.errors?.[0]?.message ? j.errors[0].message : "")).catch((e) => e.message);
         lines.push(r ? "✗ Runware key check failed: " + r : "✓ Runware key accepted.");
+      }
+    }
+    if (imageProvider() === "openuncensored") {
+      if (!ouKey()) lines.push("✗ No OpenUncensored key entered.");
+      else {
+        note("Checking OpenUncensored…");
+        await loadOuCatalog(true);
+        lines.push(ouCatalog.error
+          ? "✗ " + ouCatalog.error
+          : "✓ OpenUncensored reached" + (relayAddress() ? " (directly or through the relay)" : "") + " · " + ouCatalog.live.size + " picture models listed. Your key is first used when a picture is made: try Test generation.");
       }
     }
     if (imageProvider() === "comfyui") {

@@ -60,6 +60,20 @@ def j(route, data, status=200):
     return route.fulfill(status=status, content_type="application/json", body=json.dumps(data), headers={"access-control-allow-origin": "*"})
 
 async def handle(route):
+    if route.request.url.startswith("https://api.openuncensored.com/v1"):
+        if state.get("ou_block"):
+            state["log"].append("OU BLOCKED " + route.request.url.split("/v1")[1])
+            return await route.abort()
+        state["ou_auth"] = route.request.headers.get("authorization", "")
+        path = route.request.url.split("/v1", 1)[1]
+        if path.startswith("/images/models"):
+            return await j(route, {"object": "list", "data": [
+                {"id": "seedream-v5-5-edit", "operations": ["edit"], "max_input_images": 10},
+                {"id": "z-image-turbo", "operations": ["generate"]},
+                {"id": "new-model-x", "operations": ["generate", "edit"], "max_input_images": 2}]})
+        body = json.loads(route.request.post_data or "{}")
+        state["log"].append("OU %s model=%s refs=%d size=%s prompt=%d anatomy=%s" % (path, body.get("model"), len(body.get("images") or []), body.get("size"), len(body.get("prompt", "")), "two hands" in body.get("prompt", "")))
+        return await j(route, {"created": 1, "data": [{"b64_json": base64.b64encode(RESULT).decode()}], "ou": {"provider": "venice", "cost_usd": 0.0255}})
     if route.request.url.startswith("https://api.runware.ai/v1"):
         body = json.loads(route.request.post_data or "[]")
         state["runware_auth"] = route.request.headers.get("authorization", "")
@@ -427,6 +441,34 @@ async def main():
         await toasts(page, 14)
         print("9 DROPPED/LATE:", [l for l in state["log"] if l.startswith("SPICY status check dropped") or l.startswith("NEWER REPLY")], "| attached:", [l for l in state["log"] if l.startswith("ATTACHED in c2 to n6")])
         await page.evaluate("document.querySelector('[data-chat-composer]').dataset.chatId='c1'")
+        # 10. OpenUncensored as the picture provider: a browser block explained, its live list, a real request
+        await page.click("#chroma-likeness-launch"); await page.wait_for_timeout(1000)
+        await page.evaluate("document.querySelectorAll('#chroma-likeness-panel details').forEach(d => d.open = true)")
+        prov = page.locator("#chroma-likeness-panel label", has_text="Picture provider").locator("select")
+        key = page.locator("#chroma-likeness-panel label", has_text="API key for the picture provider").locator("input")
+        await prov.select_option("openuncensored"); await page.wait_for_timeout(300)
+        print("10 KEY BOX:", repr(await key.input_value()), "| placeholder:", await key.get_attribute("placeholder"))
+        await key.fill("ou-test-key")
+        await page.locator("#chroma-likeness-panel button", has_text="Save settings").first.click(); await page.wait_for_timeout(1500)
+        cfg = state["storage"].get("config", {})
+        print("10 SAVED:", {k: cfg.get(k) for k in ("imageProvider", "ouKey", "runwareKey")}, "| ou models:", cfg.get("ouModels"))
+        state["ou_block"] = True
+        await page.locator("#chroma-likeness-panel button", has_text="Check connection").first.click(); await page.wait_for_timeout(2500)
+        print("10 CHECK BLOCKED:", [l[:160] for l in (await page.evaluate("document.querySelector('#chroma-likeness-panel output').textContent")).split("\n") if "OpenUncensored" in l])
+        state["ou_block"] = False
+        await page.locator("#chroma-likeness-panel button", has_text="Check connection").first.click(); await page.wait_for_timeout(2500)
+        print("10 CHECK:", [l for l in (await page.evaluate("document.querySelector('#chroma-likeness-panel output').textContent")).split("\n") if "OpenUncensored" in l or "reference editing" in l or "generation" in l], "| auth:", state.get("ou_auth"))
+        edit_sel = page.locator("#chroma-likeness-panel .model-picker", has_text="Hearted pictures").locator("select")
+        print("10 EDIT MODEL:", await edit_sel.input_value(), "| hint:", (await page.locator("#chroma-likeness-panel .model-picker", has_text="Hearted pictures").locator("small").inner_text())[:110])
+        print("10 EDIT OPTIONS:", await page.locator("#chroma-likeness-panel .model-picker", has_text="Hearted pictures").locator("option").all_inner_texts())
+        await page.locator("#chroma-likeness-panel label", has_text="Scene or image prompt").locator("textarea").fill("Alex on a rooftop at dusk")
+        await page.locator("#chroma-likeness-panel button", has_text="Generate and post").first.click(); await page.wait_for_timeout(4000)
+        print("10 OU REQUESTS:", [l for l in state["log"] if l.startswith("OU ")])
+        print("10 POSTED:", [l for l in state["log"] if "POSTED" in l][-1:])
+        await prov.select_option("spicyapi"); await page.wait_for_timeout(300)
+        await page.locator("#chroma-likeness-panel button", has_text="Save settings").first.click(); await page.wait_for_timeout(1200)
+        print("10 BACK ON SPICYAPI:", state["storage"]["config"].get("imageProvider"), "| ou key kept:", state["storage"]["config"].get("ouKey"))
+        await page.locator("#chroma-likeness-panel button", has_text="Close").first.click(); await page.wait_for_timeout(300)
         # 7. Status line for the chat selected in the panel
         await page.click("#chroma-likeness-launch"); await page.wait_for_timeout(1500)
         await page.set_viewport_size({"width": 420, "height": 900}); await page.wait_for_timeout(300)
