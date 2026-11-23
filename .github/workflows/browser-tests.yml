@@ -1,0 +1,40 @@
+name: Browser tests
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Chromium (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [arena, comfyui, continuity, full_flow, roleplay]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Python test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser-tests-venv"
+          "$RUNNER_TEMP/browser-tests-venv/bin/python" -m pip install playwright pillow
+          /usr/bin/google-chrome --version
+      - name: Run mocked Marinara browser tests
+        shell: bash
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          log="$RUNNER_TEMP/$TEST_SUITE.log"
+          "$RUNNER_TEMP/browser-tests-venv/bin/python" -u "tests/test_$TEST_SUITE.py" \
+            "extension/Chroma Likeness" "$RUNNER_TEMP/$TEST_SUITE.png" | tee "$log"
+          grep -Fx 'ERRORS: []' "$log"
+          if [[ "$TEST_SUITE" == comfyui ]]; then
+            grep -Fx 'FAILS: []' "$log"
+          fi
