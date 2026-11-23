@@ -48,6 +48,7 @@ You are picking up **Chroma Likeness**, a Marinara Engine personal extension. Re
 ## Known gotchas
 
 - The user reaches Marinara over a Tailscale IP from a phone. Phones sleep and connections drop: polling pauses while the page is hidden, network failures are logged once per outage (`netDown`), SpicyAPI status checks and downloads retry, and a late picture is attached to the reply it was made for (`forMessage`), never dropped.
+- Provider result links on Cloudflare R2 can't be downloaded by a web page (no CORS). `downloadPicture()` falls back to the relay, which allows R2 hosts, and otherwise explains how to start the relay.
 - The writer over-reports `wardrobeAdd`; it is only applied when the chat actually asks to save an outfit.
 
 - `crypto.randomUUID` is missing on plain-HTTP LAN origins, so use `uid()`.

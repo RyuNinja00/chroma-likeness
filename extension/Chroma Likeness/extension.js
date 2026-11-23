@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.5.0";
+const manifestVersion = "3.5.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -758,6 +758,31 @@ async function spicyUpload(blob, key) {
 // so no second download that a browser could block). Reference pictures go in inputs.referenceImages.
 // If Runware rejects an optional setting for a model (size, negative prompt), it is dropped and sent again.
 const sleep = (ms) => new Promise((done) => marinara.setTimeout(done, ms));
+// Download a finished picture from the provider's storage. Some storage (Cloudflare R2 links, for example) does not
+// let web pages read the file (no CORS), so after a direct try the relay is used; with no relay, say how to start it.
+async function downloadPicture(url, who, tries = 2) {
+  const host = (() => { try { return new URL(url).host; } catch { return "the provider’s storage"; } })();
+  let lastError;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await (await request(url, { credentials: "omit", referrerPolicy: "no-referrer" })).blob();
+    } catch (e) {
+      lastError = e;
+      if (!/Could not reach/.test(e.message)) break;
+      if (relayAddress()) {
+        try {
+          const blob = await (await request(viaRelay(url), { credentials: "omit" })).blob();
+          logStep(who + ": picture fetched through the relay (" + host + " does not let web pages download it)");
+          return blob;
+        } catch (r) { lastError = r; }
+      }
+      if (i + 1 < tries) await sleep(3000);
+    }
+  }
+  if (/Could not reach/.test(lastError?.message || "") && !relayAddress())
+    throw Error(who + " made the picture, but its storage (" + host + ") does not let web pages download it, so the browser blocked it. Start the Likeness relay on the computer that runs Marinara (HOST=0.0.0.0 node likeness-relay.mjs, from the relay folder) and put its address, for example http://" + location.hostname + ":7861, in Settings → Relay. Pictures are then fetched through it.");
+  throw lastError;
+}
 const runwareApi = "https://api.runware.ai/v1";
 function uuid4() {
   const b = crypto.getRandomValues(new Uint8Array(16));
@@ -806,7 +831,7 @@ async function runwareImage(prompt, model, ratio, width, height, references, key
     let blob;
     if (out.imageDataURI) blob = dataUriBlob(out.imageDataURI);
     else if (out.imageBase64Data) blob = dataUriBlob("data:image/jpeg;base64," + out.imageBase64Data);
-    else if (out.imageURL) blob = await (await request(out.imageURL, { credentials: "omit", referrerPolicy: "no-referrer" }).catch((e) => { if (relayAddress()) return request(viaRelay(out.imageURL), { credentials: "omit" }); throw e; })).blob();
+    else if (out.imageURL) blob = await downloadPicture(out.imageURL, "Runware");
     else throw Error("Runware answered without a picture.");
     logStep("Runware job " + task.taskUUID.slice(0, 8) + ": picture received after " + Math.round((Date.now() - started) / 1000) + "s" + (typeof out.cost === "number" ? " · $" + out.cost.toFixed(4) : ""));
     return { blob, cost: num(out.cost), taskId: task.taskUUID, mime: blob.type };
@@ -1285,7 +1310,10 @@ async function ouImage(prompt, model, ratio, width, height, references, key) {
   let blob;
   if (out?.b64_json) blob = dataUriBlob("data:image/png;base64," + out.b64_json);
   else if (/^data:/.test(out?.url || "")) blob = dataUriBlob(out.url);
-  else if (out?.url) blob = await (await request(out.url, { credentials: "omit", referrerPolicy: "no-referrer" }).catch((e) => { if (relayAddress()) return request(viaRelay(out.url), { credentials: "omit" }); throw e; })).blob();
+  else if (out?.url) {
+    logStep("OpenUncensored sent a link instead of the picture itself (" + (() => { try { return new URL(out.url).host; } catch { return "?"; } })() + "); downloading it");
+    blob = await downloadPicture(out.url, "OpenUncensored");
+  }
   else throw Error("OpenUncensored answered without a picture.");
   const cost = num(json?.ou?.cost_usd);
   logStep("OpenUncensored picture received after " + Math.round((Date.now() - started) / 1000) + "s" + (json?.ou?.provider ? " · via " + json.ou.provider : "") + (cost !== undefined ? " · $" + cost.toFixed(4) : ""));
@@ -1310,16 +1338,7 @@ async function spicyImage(prompt, model, ratio, width, height, references, key, 
     if (state && state !== loggedState) { loggedState = state; logStep("SpicyAPI job " + taskId + ": " + state + " (" + Math.round((Date.now() - started) / 1000) + "s)", /failed|expired|cancel/.test(state) ? "error" : "info"); }
     const asset = (task?.output?.assets || []).find((a) => a?.url && !a.pending);
     if (state === "succeeded" && asset) {
-      let blob;
-      for (let tries = 0; ; tries++) {
-        try {
-          blob = await (await request(relayAddress() && tries % 2 ? viaRelay(asset.url) : asset.url, { credentials: "omit", referrerPolicy: "no-referrer" })).blob();
-          break;
-        } catch (e) {
-          if (tries >= 3) throw e;
-          await sleep(4000);
-        }
-      }
+      const blob = await downloadPicture(asset.url, "SpicyAPI", 3);
       logStep("SpicyAPI job " + taskId + ": picture downloaded after " + Math.round((Date.now() - started) / 1000) + "s");
       return { blob, cost: num(task.cost), taskId, mime: asset.mime || blob.type };
     }

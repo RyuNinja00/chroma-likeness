@@ -23,6 +23,8 @@ const REWRITE = process.env.RELAY_TEST_REWRITE || "";
 const allowedHosts = new Set(["api.spicyapi.ai", "api.nano-gpt.com", "api.runware.ai", "im.runware.ai", "api.openuncensored.com"]);
 const isSpicy = (host) => host === "spicyapi.ai" || host.endsWith(".spicyapi.ai");
 const isNano = (host) => host === "nano-gpt.com" || host.endsWith(".nano-gpt.com");
+// Finished pictures are often stored on Cloudflare R2, which does not let web pages download them.
+const isStorage = (host) => host.endsWith(".r2.cloudflarestorage.com") || host.endsWith(".r2.dev");
 
 // Remember upload and result addresses that SpicyAPI returns, so the relay can reach them next.
 function learnHosts(text) {
@@ -75,7 +77,7 @@ const server = http.createServer(async (req, res) => {
   let target;
   try { target = new URL(here.searchParams.get("url") || ""); } catch { return fail(res, 400, "Missing or invalid url."); }
   if (target.protocol !== "https:") return fail(res, 400, "Only https addresses are relayed.");
-  if (!isSpicy(target.hostname) && !isNano(target.hostname) && !allowedHosts.has(target.hostname))
+  if (!isSpicy(target.hostname) && !isNano(target.hostname) && !isStorage(target.hostname) && !allowedHosts.has(target.hostname))
     return fail(res, 403, "The relay only forwards to SpicyAPI, NanoGPT, Runware, OpenUncensored and addresses SpicyAPI returned: " + target.hostname);
 
   // Pass the request's own headers (presigned uploads can require extra ones), minus hop-by-hop and browser ones.
@@ -90,7 +92,7 @@ const server = http.createServer(async (req, res) => {
     const upstream = await fetch(destination, { method: req.method, headers, body, redirect: "follow" });
     const buffer = Buffer.from(await upstream.arrayBuffer());
     const type = upstream.headers.get("content-type") || "application/octet-stream";
-    if (isSpicy(target.hostname) && /json|text/.test(type)) learnHosts(buffer.toString("utf8"));
+    if (/json|text/.test(type)) learnHosts(buffer.toString("utf8"));
     res.writeHead(upstream.status, { "Content-Type": type });
     res.end(buffer);
     console.log(new Date().toISOString(), req.method, target.hostname + target.pathname, "→", upstream.status);

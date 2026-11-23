@@ -60,6 +60,9 @@ def j(route, data, status=200):
     return route.fulfill(status=status, content_type="application/json", body=json.dumps(data), headers={"access-control-allow-origin": "*"})
 
 async def handle(route):
+    if ".r2.cloudflarestorage.com/" in route.request.url:
+        state["log"].append("R2 DOWNLOAD BLOCKED")
+        return await route.abort()
     if route.request.url.startswith("https://api.openuncensored.com/v1"):
         if state.get("ou_block"):
             state["log"].append("OU BLOCKED " + route.request.url.split("/v1")[1])
@@ -73,6 +76,8 @@ async def handle(route):
                 {"id": "new-model-x", "operations": ["generate", "edit"], "max_input_images": 2}]})
         body = json.loads(route.request.post_data or "{}")
         state["log"].append("OU %s model=%s refs=%d size=%s prompt=%d anatomy=%s" % (path, body.get("model"), len(body.get("images") or []), body.get("size"), len(body.get("prompt", "")), "two hands" in body.get("prompt", "")))
+        if state.pop("ou_url", False):
+            return await j(route, {"created": 1, "data": [{"url": "https://abc.r2.cloudflarestorage.com/image-generations/images/x/__private/generated/1.png"}]})
         return await j(route, {"created": 1, "data": [{"b64_json": base64.b64encode(RESULT).decode()}], "ou": {"provider": "venice", "cost_usd": 0.0255}})
     if route.request.url.startswith("https://api.runware.ai/v1"):
         body = json.loads(route.request.post_data or "[]")
@@ -461,7 +466,10 @@ async def main():
         edit_sel = page.locator("#chroma-likeness-panel .model-picker", has_text="Hearted pictures").locator("select")
         print("10 EDIT MODEL:", await edit_sel.input_value(), "| hint:", (await page.locator("#chroma-likeness-panel .model-picker", has_text="Hearted pictures").locator("small").inner_text())[:110])
         print("10 EDIT OPTIONS:", await page.locator("#chroma-likeness-panel .model-picker", has_text="Hearted pictures").locator("option").all_inner_texts())
+        state["ou_url"] = True
         await page.locator("#chroma-likeness-panel label", has_text="Scene or image prompt").locator("textarea").fill("Alex on a rooftop at dusk")
+        await page.locator("#chroma-likeness-panel button", has_text="Generate and post").first.click(); await page.wait_for_timeout(9000)
+        print("10 R2 LINK:", [l for l in state["log"] if l.startswith("R2")], "|", (await page.evaluate("document.querySelector('#chroma-likeness-panel output').textContent"))[:200])
         await page.locator("#chroma-likeness-panel button", has_text="Generate and post").first.click(); await page.wait_for_timeout(4000)
         print("10 OU REQUESTS:", [l for l in state["log"] if l.startswith("OU ")])
         print("10 POSTED:", [l for l in state["log"] if "POSTED" in l][-1:])
