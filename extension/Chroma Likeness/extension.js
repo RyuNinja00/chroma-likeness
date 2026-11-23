@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.4.0";
+const manifestVersion = "3.4.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -806,13 +806,31 @@ function comfyLikeness() {
   const w = Number(config.comfy?.likeness);
   return w > 0 && w <= 1.5 ? w : 0.75;
 }
+// Why ComfyUI didn't answer, in plain words. To the browser, "not running", "can't reach the PC" and "running but
+// started without --enable-cors-header" all look the same. A no-cors request tells them apart: it succeeds (with an
+// unreadable answer) whenever something is listening, whatever its CORS settings.
+const comfyWhyCache = new Map();
+async function comfyWhyUnreachable(address) {
+  if (location.protocol === "https:" && /^http:/i.test(address))
+    return "This Marinara page is opened over https, so the browser blocks ComfyUI’s plain http address (" + address + "). Open Marinara with its http:// address (for example the Tailscale IP), or serve ComfyUI over https too.";
+  const cached = comfyWhyCache.get(address);
+  if (cached && Date.now() - cached.at < 15000) return cached.why;
+  let listening = false;
+  const stop = new AbortController(), timer = marinara.setTimeout(() => stop.abort(), 6000);
+  try { await window.fetch(address + "/system_stats", { mode: "no-cors", cache: "no-store", credentials: "omit", signal: stop.signal }); listening = true; }
+  catch { listening = false; }
+  finally { marinara.clearTimeout(timer); }
+  const why = listening
+    ? "ComfyUI is running at " + address + ", but it was started without the setting that lets Marinara’s extensions in. Close the ComfyUI window and start it again with the “Start ComfyUI for Likeness” shortcut on the PC’s desktop (not run_nvidia_gpu.bat or the ComfyUI app)."
+    : "Nothing answers at " + address + ". Usually ComfyUI was started without --listen, so it only answers on the PC itself: its window then says “To see the GUI go to: http://127.0.0.1:8188”. Close it and start it with the “Start ComfyUI for Likeness” shortcut on the PC’s desktop (its window says http://0.0.0.0:8188). Otherwise this device can’t reach the PC: check that Tailscale is on, here and on the PC. Test: open " + address + " in this browser; ComfyUI’s page should appear.";
+  logStep("ComfyUI not reachable at " + address + ": " + (listening ? "running, but without --enable-cors-header" : "nothing answers (not running, or the PC can’t be reached)"), "warn");
+  comfyWhyCache.set(address, { at: Date.now(), why });
+  return why;
+}
 function comfyJson(path, opts = {}, address = comfyAddress()) {
   if (!address) throw Error("Enter ComfyUI’s address in Settings (for example " + comfyGuess() + ").");
-  return request(address + path, { credentials: "omit", ...opts }).then((r) => r.json()).catch((e) => {
-    if (/Could not reach/.test(e.message) && location.protocol === "https:" && /^http:/i.test(address))
-      throw Error("This Marinara page is opened over https, so the browser blocks ComfyUI’s plain http address (" + address + "). Open Marinara with its http:// address (for example the Tailscale IP), or serve ComfyUI over https too.");
-    if (/Could not reach/.test(e.message))
-      throw Error("Could not reach ComfyUI at " + address + ". Check that it is running, that it was started with --listen --enable-cors-header, and that this address opens ComfyUI in the phone’s browser.");
+  return request(address + path, { credentials: "omit", ...opts }).then((r) => r.json()).catch(async (e) => {
+    if (/Could not reach/.test(e.message)) throw Object.assign(Error(await comfyWhyUnreachable(address)), { unreachable: true });
     throw e;
   });
 }
@@ -995,7 +1013,7 @@ async function comfyRun(graph, address, label, timeoutMs = 600000) {
     r = await marinara.fetch(address + "/prompt", { method: "POST", credentials: "omit", cache: "no-store", signal: lifetime.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: graph, client_id: "chroma-likeness" }) });
   } catch (e) {
     if (e?.name === "AbortError") throw e;
-    throw Error("Could not reach ComfyUI at " + address + ". Check that it is running (use the “Start ComfyUI for Likeness” shortcut the setup made) and that this address opens ComfyUI in the phone’s browser.");
+    throw Error(await comfyWhyUnreachable(address));
   }
   const queued = await r.json().catch(() => ({}));
   if (!r.ok || !queued?.prompt_id) {
@@ -1016,7 +1034,7 @@ async function comfyRun(graph, address, label, timeoutMs = 600000) {
       h = await comfyJson("/history/" + enc(id), {}, address);
       if (lostContact) { lostContact = false; logStep("ComfyUI job " + id.slice(0, 8) + ": back in contact"); }
     } catch (e) {
-      if (!/Could not reach|HTTP 5\d\d/.test(e.message)) throw e;
+      if (!e.unreachable && !/HTTP 5\d\d/.test(e.message)) throw e;
       if (!lostContact) { lostContact = true; logStep("ComfyUI job " + id.slice(0, 8) + ": lost contact while it runs; still waiting", "warn"); }
       await sleep(4000);
       continue;

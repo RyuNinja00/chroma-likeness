@@ -8,7 +8,7 @@ exec(harness[:harness.index("async def main():")])
 
 COMFY = "http://localhost:8188"
 CKPTS = ["juggernautXL_v9.safetensors", "lustifySDXLNSFW_oltFIXEDTEXTURES.safetensors", "SDXL/lustifySDXLNSFW_endgameDMD2.safetensors"]
-comfy = {"ipadapter": True, "graphs": [], "uploads": 0, "history": {}, "fail_next": None, "klein": False, "encoder": True}
+comfy = {"cors": True, "down": False, "ipadapter": True, "graphs": [], "uploads": 0, "history": {}, "fail_next": None, "klein": False, "encoder": True}
 UNETS = ["PornMaster_flux2_klein_9b_base_fp8_V4.safetensors", "pornmaster_flux2_klein_9b_turbo_fp8.safetensors"]  # base listed first on purpose
 ENCODERS = ["qwen_3_8b_fp8mixed.safetensors", "clip_l.safetensors"]
 VAES = ["flux2-vae.safetensors", "sdxl_vae.safetensors"]
@@ -47,10 +47,13 @@ def validate(graph):
         if ct == "VAELoader" and n["inputs"]["vae_name"] not in VAES: errs.append("vae_name: value_not_in_list")
     return errs
 def cors(route, body, status=200, ctype="application/json"):
-    return route.fulfill(status=status, content_type=ctype, body=body, headers={"access-control-allow-origin": "*", "access-control-allow-methods": "POST, GET, OPTIONS", "access-control-allow-headers": "Content-Type, Authorization"})
+    # comfy["cors"] False = ComfyUI started without --enable-cors-header: answers, but with no CORS headers
+    h = {"access-control-allow-origin": "*", "access-control-allow-methods": "POST, GET, OPTIONS", "access-control-allow-headers": "Content-Type, Authorization"} if comfy["cors"] else {}
+    return route.fulfill(status=status, content_type=ctype, body=body, headers=h)
 
 async def comfy_handle(route):
     req, url = route.request, route.request.url
+    if comfy["down"]: return await route.abort("connectionrefused")
     path = url[len(COMFY):]
     if req.method == "OPTIONS": return await cors(route, "")
     if path == "/object_info/CheckpointLoaderSimple":
@@ -243,6 +246,13 @@ async def main():
         await click("Generate and post", 3000); e = await out(); print("KLEIN REMOVED:", e)
         check("a model that vanished is explained", "can’t find a FLUX.2 Klein file" in e, e)
         comfy["klein"] = True
+
+        # Why ComfyUI didn't answer: started without CORS, or nothing listening
+        # (Running without --enable-cors-header can't be reproduced here: Playwright's mocked answers skip the browser's CORS check.)
+        comfy["down"] = True
+        await click("Check connection", 4000); e = await out(); print("DOWN:", e[:300])
+        check("nothing listening is named", "Nothing answers at http://localhost:8188" in e and "Tailscale" in e, e[:300])
+        comfy["down"] = False
 
         check("every graph valid", all(not validate(g) for g in comfy["graphs"][:-1] if any(n["class_type"].startswith("IPAdapter") for n in g.values()) is False) and len(comfy["graphs"]) >= 8)
         errors = await page.evaluate("__errors")

@@ -1,6 +1,6 @@
 # Local pictures with ComfyUI and FLUX.2 Klein
 
-This guide sets up free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) for both Marinara extensions: **Chroma Likeness 3.4.0** and **Handy Adaptive 0.17.0**. Both use the same ComfyUI, the same address and the same model files.
+This guide sets up free picture generation on your PC (RTX 4070 Ti 12 GB, 32 GB RAM) for both Marinara extensions: **Chroma Likeness 3.4.1** and **Handy Adaptive 0.17.0**. Both use the same ComfyUI, the same address and the same model files.
 
 **You don't need to build a workflow.** Both extensions build the ComfyUI job themselves for every picture. The JSON files in `docs/comfyui/` are copies of exactly what they send, in case you want to look at one or test it inside ComfyUI.
 
@@ -64,8 +64,8 @@ It also adds two ready-made workflows to ComfyUI's **Workflows** panel (the icon
 
 ### 3. Switch the extensions to ComfyUI
 
-**Chroma Likeness 3.4.0**
-1. In Marinara, go to **Settings → Addons → Personal Extensions**. Import `Chroma-Likeness-Marinara-3.4.0.zip`, approve it (Marinara asks again after every update), and reload the tab.
+**Chroma Likeness 3.4.1**
+1. In Marinara, go to **Settings → Addons → Personal Extensions**. Import `Chroma-Likeness-Marinara-3.4.1.zip`, approve it (Marinara asks again after every update), and reload the tab.
 2. Open the **Likeness** panel → **Settings and diagnostics**. Set **Picture provider** to **ComfyUI on your PC (local, free)**.
 3. The address fills in by itself if ComfyUI runs on the same PC as Marinara. Otherwise, type the address the setup showed.
 4. Tap **Refresh model lists**. Likeness finds Klein and uses it for **new pictures** and for **hearted pictures**, and tells you so.
@@ -93,7 +93,8 @@ That's it. Chat as usual: heart (♡) a picture that looks right, add an extra h
 
 | What you see | Fix |
 |---|---|
-| "Could not reach ComfyUI at …" | ComfyUI isn't running, or the address is wrong. Start it with the shortcut, then open the address in the phone's browser. If the page doesn't load, check that Tailscale is on, on both devices, and run the setup again (it adds the firewall rule and warns if a rule is *blocking* Python). |
+| "Nothing answers at …" (older versions: "Could not reach ComfyUI at …") | Usually ComfyUI was started without `--listen`. Its window then says "To see the GUI go to: http://127.0.0.1:8188", and it answers only on the PC itself. Close it and start it with the **Start ComfyUI for Likeness** shortcut; the window should say `http://0.0.0.0:8188`. Then open the address on the phone. If the page still doesn't load, check that Tailscale is on, on both devices, and run the setup again (it adds the firewall rule and warns if a rule is *blocking* Python). |
+| "ComfyUI is running at …, but it was started without the setting…" | ComfyUI was started without `--enable-cors-header`. Start it with the **Start ComfyUI for Likeness** shortcut instead. |
 | Windows Firewall blocks it anyway | Clicking Cancel on Windows' firewall prompt creates a *block* rule for Python, which beats the setup's allow rule. Open **Windows Defender Firewall with Advanced Security → Inbound Rules**, delete the *python* rules with a red circle, then start ComfyUI again and click **Allow** this time. |
 | "…opened over https, so the browser blocks ComfyUI's plain http address" | Open Marinara with its plain `http://` address (for example `http://100.x.y.z:` followed by Marinara's port), the way you do now. A page opened over https can't call an http ComfyUI. |
 | The address box is wrong | It is filled in as "Marinara's host, port 8188". That's only right when ComfyUI runs on the PC that serves Marinara. Otherwise, type the address the setup printed. `http://` is added if you leave it out. |
