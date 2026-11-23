@@ -71,7 +71,7 @@ async function localStore(table, op, key, value) {
 const serverStore = typeof marinara.storage?.get === "function" && typeof marinara.storage?.patch === "function" ? marinara.storage : null;
 let serverData = null, serverError = "", serverPending = {}, serverTimer = 0;
 function syncedKey(key) {
-  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|copied)\//.test(key));
+  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|copied|appearanceGuess|appearanceExtract)\//.test(key));
 }
 function copyOf(v) {
   return v === undefined || v === null ? v : JSON.parse(JSON.stringify(v));
@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.6.0";
+const manifestVersion = "3.6.2";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2206,7 +2206,7 @@ async function maybeDaily(w, chat = w.chat) {
   ] }));
   if (typeof json?.scene !== "string" || !json.scene.trim()) return false;
   const scene = composeScene(json.scene, json.shot, ref ? { ...ctx, tags: false } : ctx);
-  const result = await render(ref ? scene : withIdentity(c, ref, scene), ref?.blob, framingFor(json, ctx), undefined, undefined, traitsForEdit(ref), null, false, json.scene, await outfitPicture(w.chat, c.id).catch(() => null), ref?.extras?.map((e) => e.blob));
+  const result = await render(ref ? scene : await withIdentity(c, ref, scene), ref?.blob, framingFor(json, ctx), undefined, undefined, traitsForEdit(ref), null, false, json.scene, await outfitPicture(w.chat, c.id).catch(() => null), ref?.extras?.map((e) => e.blob));
   const next = await absorbState(w.chat, [c], json);
   await deliver(w.chat, c.id, [result], [c.id], [shouldLock(next?.mood || state.mood)], typeof json.caption === "string" ? json.caption.trim().slice(0, 300) : "");
   note("Sent her " + slot + " photo.");
@@ -2225,7 +2225,7 @@ async function redoPicture(row, scene, who) {
   const ctx = { ...(await pictureContext(chat, [c])), tags: false };
   const ratio = row.width && row.height ? (row.width === row.height ? "1:1" : row.width > row.height ? "4:3" : "3:4") : framingFor(null, ctx);
   const composed = composeScene(scene, "", ctx);
-  const result = await render(ref ? composed : withIdentity(c, ref, composed), ref?.blob, ratio, undefined, undefined, traitsForEdit(ref), null, false, scene,
+  const result = await render(ref ? composed : await withIdentity(c, ref, composed), ref?.blob, ratio, undefined, undefined, traitsForEdit(ref), null, false, scene,
     ref ? await outfitPicture(chat, c.id).catch(() => null) : null, ref?.extras?.map((e) => e.blob));
   const saved = await upload(chat, result);
   const msgs = await host("/chats/" + enc(chat) + "/messages?limit=100").catch(() => []);
@@ -2686,6 +2686,12 @@ textProviderSelect.onchange = () => {
 };
 const heat = label(settings, "Heat · how far scene drafts and contextual photos may go", node("select"));
 options(heat, heatLevels);
+const appearanceModeSelect = label(settings, "First picture · character appearance", node("select"));
+options(appearanceModeSelect, [
+  ["card", "Character card · extract physical traits from the card"],
+  ["guess", "AI-imagined · invent an attractive adult look from the character card"],
+]);
+settings.append(node("small", "Before the first heart, AI-imagined mode reads the character's card with your writing model, then saves one consistent visual description per character. The image provider receives the invented look, not the card's original appearance. Hearted photos take priority in either mode. Your original card is never changed."));
 const styleSelect = label(settings, "Photo style", node("select"));
 options(styleSelect, photoStyles);
 const initiativeSelect = label(settings, "Chat (Conversation) · photos she sends on her own", node("select"));
@@ -2708,6 +2714,17 @@ options(ratio, [
 ]);
 const shareSelect = label(settings, "Share hearted looks with Marinara (selfies, Illustrator, Slurp)", node("select"));
 options(shareSelect, [["off", "Off"], ["on", "On · keep each main character's image appearance in sync"]]);
+button(settings, "Regenerate imagined appearance for selected character", async () => {
+  const c = cards.find(x => x.id === characterSelect.value);
+  if (!c) throw Error("Select a chat and character first, then regenerate their imagined look.");
+  if (await cardReference(c.id)) throw Error("This character has a hearted reference. Clear the heart first if you want a fresh imagined identity.");
+  await store("settings", "delete", "appearanceGuess/" + c.id);
+  const oldMode = config.appearanceMode;
+  config.appearanceMode = "guess";
+  try { await appearanceFor(c); }
+  finally { config.appearanceMode = oldMode; }
+  note("Regenerated and saved " + c.name + "'s imagined appearance. The original character card is unchanged.");
+});
 const photoTextSelect = label(settings, "Chat (Conversation) · a short message from her with each photo (so she remembers what she sent and why)", node("select"));
 options(photoTextSelect, [["on", "On"], ["off", "Off · photo only"]]);
 const charGallerySelect = label(settings, "Also add every picture to the pictured characters’ Gallery in Marinara", node("select"));
@@ -2743,7 +2760,7 @@ async function withFormSettings(fn) {
   const saved = config;
   const tp = textProviderSelect.value;
   const prov = imageProviderSelect.value;
-  config = { ...config, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
+  config = { ...config, appearanceMode: appearanceModeSelect.value, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
     models: prov !== "spicyapi" ? { ...config.models, video: pickers.video.value } : { ...config.models, gen: pickers.gen.value, edit: pickers.edit.value, video: pickers.video.value },
     runwareModels: prov === "runware" ? { ...config.runwareModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.runwareModels,
     comfyModels: prov === "comfyui" ? { ...config.comfyModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.comfyModels,
@@ -2778,6 +2795,7 @@ function fillForm() {
   relayInput.value = config.relay || "";
   heat.value = config.heat || "flirty";
   styleSelect.value = config.style || "auto";
+  appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
   storySelect.value = config.story || "moments";
   lockSelect.value = config.lock || "off";
@@ -2816,6 +2834,7 @@ button(controls, "Save settings", async () => {
     relay: relayAddress(relayInput.value),
     heat: heat.value,
     style: styleSelect.value,
+    appearanceMode: appearanceModeSelect.value,
     initiative: initiativeSelect.value,
     story: storySelect.value,
     lock: lockSelect.value,
@@ -3313,7 +3332,7 @@ async function pollContext(w, chat = chat, force = false) {
     outfits:[await outfitPicture(chat, first.id), await outfitPicture(chat, second.id)]} : null;
   const ctx={...plan.ctx,tags:plan.ctx.tags && !refs[0]};
   const styled=composeScene(plan.scene,plan.shot,ctx);
-  const scene=refs[0] ? styled : [first.name,first.appearance,styled].filter(Boolean).join(". ");
+  const scene=refs[0] ? styled : await withIdentity(first, null, styled);
   // A saved outfit with a picture of it: that picture shows the edit model the clothes.
   const outfitRef=!second && refs[0] ? await outfitPicture(chat, first.id) : null;
   // What the photo shows and why travels with it, so the character knows what was sent.
@@ -3404,7 +3423,7 @@ let draftShot = "", draftFraming = "";
 prompt.oninput = () => { draftShot = ""; };
 const preview = node(
   "small",
-  "The selected character’s card appearance is included. A heart switches the next render to a reference edit. The photo style from Settings is added to every picture.",
+  "Before the first heart, the selected appearance mode supplies the character’s look. Hearted photos and learned corrections take priority. The photo style from Settings is added to every picture.",
 );
 create.append(preview);
 // Wardrobe and mood for this chat, kept between pictures and updated by the writer.
@@ -3575,7 +3594,7 @@ async function pictureOutfit(id, item) {
   const ctx = await pictureContext(chatId, [c]);
   const scene = composeScene(c.name + " standing full-length, showing off the whole outfit: " + item.outfit, "full-body photo", ctx);
   const outfitRef = item.picture ? { blob: await getPicture(item.picture), title: item.title || "the outfit", notes: item.notes || [] } : null;
-  const result = await render(ref ? scene : [c.name, c.appearance, scene].filter(Boolean).join(". "), ref?.blob, "3:4", undefined, undefined, traitsForEdit(ref), null, false,
+  const result = await render(ref ? scene : await withIdentity(c, null, scene), ref?.blob, "3:4", undefined, undefined, traitsForEdit(ref), null, false,
     (item.title || "Outfit") + ": full-length photo", outfitRef, ref?.extras?.map((e) => e.blob));
   await deliver(chatId, c.owner || c.id, [result], [id], [false]);
   paintState().catch(() => {});
@@ -3720,7 +3739,7 @@ button(create, "Draft from recent chat (1 text call)", async () => {
             localTime: localTime(),
             currentOutfits: outfitsByName(state, people),
             previousPictureScene:previousScene||"",
-            appearance: c.appearance,
+            appearance: config.appearanceMode === "guess" ? "" : c.appearance,
             recentChat: turns,
           }),
         },
@@ -3744,8 +3763,117 @@ async function castFor(c, other) {
   const pair = other ? { first: c.name, second: other.name, blob: otherRef.blob, traits: traitsForEdit(otherRef) } : null;
   return { ref, pair };
 }
-function withIdentity(c, ref, scene) {
-  return ref ? scene : [!scene.includes(c.name) && c.name, c.appearance && !scene.includes(c.appearance) && c.appearance, scene].filter(Boolean).join(". ");
+// A character's visual baseline is private to Chroma Likeness, never written into the original card.
+// The writing model can read the card; the picture model only sees the resulting appearance.
+const pendingAppearanceGuesses = new Map();
+function appearanceCardText(c) {
+  return [c.name && "Name: " + c.name, c.appearance && "Appearance: " + c.appearance,
+    c.description && "Description: " + c.description, c.personality && "Personality: " + c.personality,
+    c.scenario && "Scenario: " + c.scenario, c.mesExample && "Example dialogue: " + c.mesExample,
+    c.firstMes && "Greeting: " + c.firstMes].filter(Boolean).join("\n").slice(0, 6500);
+}
+async function appearanceFor(c) {
+  if (!c) return "";
+  if (config.appearanceMode !== "guess") {
+    const explicit = String(c.appearance || "").trim();
+    if (explicit) {
+      logStep("Appearance: explicit character card appearance for " + c.name + " (" + explicit.length + " characters)");
+      return explicit.slice(0, 2400);
+    }
+    // Most character cards describe the person in their general Description field, not in
+    // a dedicated appearance field. Extract only stable visual traits rather than sending
+    // personality, backstory and dialogue verbatim to the image model.
+    // V2 character cards frequently embed an Appearance(...) block in description.
+    // Prefer this explicit field verbatim (trimmed to the balanced parentheses) so the
+    // first image does not depend on an extra AI extraction call or its interpretation.
+    const description = String(c.description || "");
+    const marker = /(?:^|[\n\r])\s*(?:\*\*)?Appearance(?:\*\*)?\s*\(/i.exec(description);
+    if (marker) {
+      const start = marker.index + marker[0].length;
+      let depth = 1, end = start;
+      for (; end < description.length && depth; end++) {
+        if (description[end] === "(") depth++;
+        else if (description[end] === ")") depth--;
+      }
+      const block = description.slice(start, depth === 0 ? end - 1 : end).trim();
+      if (block) {
+        logStep("Appearance: V2 Appearance(...) section for " + c.name + " (" + block.length + " characters)");
+        return block.slice(0, 2400);
+      }
+    }
+    const source = appearanceCardText(c);
+    if (!source.trim()) {
+      logStep("Appearance: no character card text available for " + c.name, "warn");
+      return "";
+    }
+    let hash = 2166136261;
+    for (let i = 0; i < source.length; i++) hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
+    const fingerprint = (hash >>> 0).toString(36);
+    const key = "appearanceExtract/" + c.id;
+    const saved = await store("settings", "get", key);
+    if (saved?.fingerprint === fingerprint && saved.text) {
+      logStep("Appearance: cached card-description extraction for " + c.name);
+      return saved.text;
+    }
+    if (!modelFor("writer")) {
+      logStep("Appearance: missing explicit field and writing model; cannot extract description for " + c.name, "warn");
+      throw Error("This character has no separate image appearance field. Choose a writing model so Chroma Likeness can extract physical traits from the character description.");
+    }
+    const pendingKey = key + "/" + fingerprint;
+    if (pendingAppearanceGuesses.has(pendingKey)) return pendingAppearanceGuesses.get(pendingKey);
+    const job = (async () => {
+      logStep("Appearance: extracting physical traits from card description for " + c.name);
+      const result = await chatCompletion({ model: modelFor("writer"), max_tokens: 550, temperature: 0.1,
+        messages: [
+          { role: "system", content: 'Extract the physical appearance of the fictional ADULT character from the character card. Return JSON only: {"appearance":"<concise physical description>"}. Include only appearance traits explicitly stated in the card: age if adult, face, skin, hair, eyes, body, distinctive marks. Do not invent or infer missing physical traits from nationality, name, personality or background. Exclude clothing, actions, setting, dialogue and personality. If no physical traits are stated, return {"appearance":""}.' },
+          { role: "user", content: source }
+        ] });
+      const extracted = String(replyJson(result)?.appearance || "").trim().slice(0, 1400);
+      if (!extracted) {
+        logStep("Appearance: no explicit physical traits found in character card for " + c.name, "warn");
+        return "";
+      }
+      await store("settings", "put", key, { fingerprint, text: extracted, at: Date.now() });
+      logStep("Appearance: extracted " + extracted.length + " characters of physical traits for " + c.name);
+      return extracted;
+    })();
+    pendingAppearanceGuesses.set(pendingKey, job);
+    try { return await job; } finally { pendingAppearanceGuesses.delete(pendingKey); }
+  }
+  const key = "appearanceGuess/" + c.id;
+  const source = appearanceCardText(c);
+  // A change to the card invalidates the guess. A saved guess stays stable across sessions/devices.
+  let hash = 2166136261;
+  for (let i = 0; i < source.length; i++) hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
+  const fingerprint = (hash >>> 0).toString(36);
+  const saved = await store("settings", "get", key);
+  if (saved?.fingerprint === fingerprint && typeof saved.text === "string" && saved.text.trim()) {
+    logStep("Appearance: saved AI-imagined look for " + c.name);
+    return saved.text;
+  }
+  if (pendingAppearanceGuesses.has(key)) return pendingAppearanceGuesses.get(key);
+  const job = (async () => {
+    if (!modelFor("writer")) throw Error("Choose a writing model in Settings to imagine the character's appearance.");
+    logStep("Appearance: writing model imagining an adult look for " + c.name);
+    const result = await chatCompletion({ model: modelFor("writer"), max_tokens: 550, temperature: 0.55,
+      messages: [
+        { role: "system", content: 'Design one consistent, attractive, sensual visual identity for a fictional ADULT character, based on the supplied character card. Infer a fitting look from personality, background, mannerisms and style; creatively reinterpret rather than copy the card appearance. Return JSON only: {"appearance":"<100-450 characters of concrete stable physical features: apparent adult age, face shape, eyes, hair, skin, build, distinctive details; vivid and photorealistic, without scene, pose, clothing, nudity or explicit acts>"}. Never portray a minor; make the person unmistakably adult. Avoid names of real people.' },
+        { role: "user", content: source || ("Character: " + c.name) },
+      ] });
+    const parsed = replyJson(result);
+    const text = String(parsed?.appearance || "").trim().slice(0, 650);
+    if (text.length < 35) throw Error("The writing model did not return a usable imagined appearance. Try another writing model.");
+    await store("settings", "put", key, { fingerprint, text, at: Date.now() });
+    logStep("Appearance: saved AI-imagined look for " + c.name);
+    return text;
+  })();
+  pendingAppearanceGuesses.set(key, job);
+  try { return await job; } finally { pendingAppearanceGuesses.delete(key); }
+}
+async function withIdentity(c, ref, scene) {
+  if (ref) return scene;
+  const appearance = await appearanceFor(c);
+  return [!scene.includes(c.name) && c.name, appearance && !scene.includes(appearance) && appearance, scene].filter(Boolean).join(". ");
 }
 button(create, "Generate and post (1 paid call)", async () => {
   const id = chatId,
@@ -3759,7 +3887,7 @@ button(create, "Generate and post (1 paid call)", async () => {
   const { ref, pair } = await castFor(c, other);
   const ctx = await pictureContext(id, [c, other].filter(Boolean));
   note(ref ? "Editing with the hearted reference…" : "Generating with " + savedModel(false) + "…");
-  const result = await render(withIdentity(c, ref, composeScene(scene, draftShot, ctx)), ref?.blob, draftFraming || framingFor(null, ctx), undefined, undefined, traitsForEdit(ref), pair, false, scene, pair ? null : await outfitPicture(id, c.id).catch(() => null), pair ? [] : ref?.extras?.map((e) => e.blob));
+  const result = await render(await withIdentity(c, ref, composeScene(scene, draftShot, ctx)), ref?.blob, draftFraming || framingFor(null, ctx), undefined, undefined, traitsForEdit(ref), pair, false, scene, pair ? null : await outfitPicture(id, c.id).catch(() => null), pair ? [] : ref?.extras?.map((e) => e.blob));
   const state = await sceneState(id);
   try {
     await deliver(id, c.owner || c.id, [result], [c.id, other?.id].filter(Boolean), [shouldLock(state.mood)]);
@@ -3788,7 +3916,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
   note("Planning a " + count + "-photo set…");
   const plan = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'Plan a set of ' + count + (ctx.arena === "conversation" ? ' photos sent one after another in this moment.' : ' pictures that follow this story moment as it unfolds, like frames of one scene.') + (dare ? ' The set answers this dare, playfully and fully within the tone: "' + dare.slice(0, 300) + '". Add "caption": one short line she sends with the set, in her voice.' : '') + ' Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>"}],"framing":"portrait|landscape|square",' + stateContract + '}. Same people, same place and lighting throughout. The set builds: each photo is a little bolder than the last (pose, framing, how much the outfit reveals), ending on the strongest image the tone allows. Repeat the location and outfit details in every scene so each stands alone. ' + wardrobeRule + ' Report the outfits as they are after the last photo. Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, currentOutfits: outfitsByName(state, people), appearance: c.appearance, recentChat: turns }) },
+    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, currentOutfits: outfitsByName(state, people), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
   ] }));
   const shots = (Array.isArray(plan?.shots) ? plan.shots : []).filter((s) => typeof s?.scene === "string" && s.scene.trim()).slice(0, count);
   if (shots.length < 2) throw Error("The writing model did not return a usable photo set. Try again or choose another writer.");
@@ -3798,7 +3926,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
   for (let i = 0; i < shots.length; i++) {
     note("Photo " + (i + 1) + " of " + shots.length + "…");
     const scene = composeScene(shots[i].scene, shots[i].shot, anchor ? { ...ctx, tags: false } : ctx);
-    const r = await render(anchor ? scene : withIdentity(c, ref, scene), anchor, framingFor(plan, ctx), undefined, undefined, anchorTraits, pair, false, shots[i].scene);
+    const r = await render(anchor ? scene : await withIdentity(c, ref, scene), anchor, framingFor(plan, ctx), undefined, undefined, anchorTraits, pair, false, shots[i].scene);
     results.push(r);
     if (!anchor) { anchor = r.blob; anchorTraits = ""; }
   }
@@ -4084,8 +4212,13 @@ function pickCard(data) {
   const ext = c.extensions || {};
   return {
     id: data.id,
-    friends:Object.entries(ext.chromaLikenessFriends||{}).filter(([k,v])=>/^f[a-z0-9]+$/.test(k) && typeof v?.name==="string").map(([slot,v])=>({id:data.id+"~friend~"+slot,owner:data.id,name:v.name,appearance:""})),
+    friends:Object.entries(ext.chromaLikenessFriends||{}).filter(([k,v])=>/^f[a-z0-9]+$/.test(k) && typeof v?.name==="string").map(([slot,v])=>({id:data.id+"~friend~"+slot,owner:data.id,name:v.name,appearance:"",description:v.description||"",personality:v.personality||""})),
     name: c.name || data.name || data.id,
+    description: c.description || "",
+    personality: c.personality || "",
+    scenario: c.scenario || "",
+    firstMes: c.first_mes || c.firstMes || "",
+    mesExample: c.mes_example || c.mesExample || "",
     appearance:
       (ext.imageAppearanceEnabled && ext.imageAppearance) ||
       ext.appearance ||
