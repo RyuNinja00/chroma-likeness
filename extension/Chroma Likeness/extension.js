@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.6.2";
+const manifestVersion = "3.6.3";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3166,6 +3166,37 @@ function takesPhoto(text) {
   }
   return false;
 }
+// How many photos a message says were taken or asked for: "takes three pictures", "a couple of
+// selfies", "the third shot", "Photo 2:", "*click* *click*", "snaps another". 1 when it names no number.
+const photoNouns = "(?:photos?|pictures?|pics?|selfies?|snapshots?|photographs?|polaroids?|snaps|frames|shots?(?!\\s+of\\s+(?:tequila|vodka|whiske?y|rum|gin|espresso|liquor|booze|sake|soju|fireball|jäger|jager|whatever))(?!\\s+fired))";
+const countWords = { two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, couple: 2, pair: 2, few: 3, several: 3, series: 3, burst: 3, handful: 3, bunch: 3 };
+const ordinalWords = { second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5, "6th": 6, "7th": 7, "8th": 8 };
+const maxStoryPhotos = 6;
+function photoCount(text) {
+  const t = String(text || "");
+  let n = 1;
+  const negated = (i) => photoNegation.test(t.slice(Math.max(0, i - 40), i));
+  const amount = new RegExp("\\b(\\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|couple|pair|few|several|series|burst|handful|bunch)\\s+(?:of\\s+)?(?:[\\w’'-]+\\s+){0,2}?" + photoNouns + "\\b", "gi");
+  for (const m of t.matchAll(amount)) {
+    const k = m[1].toLowerCase(), v = /^\d+$/.test(k) ? Number(k) : countWords[k];
+    // "a pair of" only counts before a plural ("a pair of photos"), and never "1 photo".
+    if (v > 1 && !negated(m.index) && /s\b/i.test(m[0].split(/\s+/).at(-1))) n = Math.max(n, v);
+  }
+  const ordinal = new RegExp("\\b(second|third|fourth|fifth|sixth|seventh|eighth|[2-8](?:nd|rd|th))\\s+(?:[\\w’'-]+\\s+){0,2}?" + photoNouns + "\\b", "gi");
+  for (const m of t.matchAll(ordinal)) n = Math.max(n, ordinalWords[m[1].toLowerCase()] || 1);
+  // Numbered photos: "Photo 2:", "Pic #3", "Shot three".
+  for (const m of t.matchAll(/\b(?:photo|picture|pic|selfie|shot|snap)\s*#?\s*(\d{1,2}|two|three|four|five|six)\b/gi)) {
+    const k = m[1].toLowerCase(), v = /^\d+$/.test(k) ? Number(k) : countWords[k];
+    if (v > 1 && v <= 12) n = Math.max(n, v);
+  }
+  // "takes a photo, then another, and another" / "snaps another selfie".
+  const more = [...t.matchAll(new RegExp("\\b(?:then|and|takes?|took|snaps?|snapped|grabs?|grabbed|one more|another)\\s+(?:another|one more)\\b|\\banother\\s+(?:[\\w’'-]+\\s+)?" + photoNouns + "\\b|\\bone more\\s+(?:[\\w’'-]+\\s+)?" + photoNouns + "\\b", "gi"))].filter((m) => !negated(m.index)).length;
+  if (more && takesPhoto(t)) n = Math.max(n, 1 + more);
+  // Shutter sound effects marked in the text: "*click*", "*snap*", "*flash*".
+  const sounds = t.match(/\*\s*(?:click|snap|flash|shutter click|ch-?click)\s*[!.]*\s*\*/gi)?.length || 0;
+  if (sounds > 1) n = Math.max(n, sounds);
+  return Math.min(n, maxStoryPhotos);
+}
 const photoWords = /\b(photo|picture|pic|pics|selfie|snap|snaps|snapped|shot|camera|film|filming|record|polaroid|nudes?)\b|📸|📷/i;
 // Contextual results reach you even with the panel closed.
 function tell(message) {
@@ -3183,7 +3214,7 @@ function recentTurns(id) {
     (m.role==="user" || isReply(m)) && (m.content?.trim() || parse(m.extra,{})?.attachments?.length))
     .sort((a,b)=>String(a.createdAt||"").localeCompare(String(b.createdAt||""))));
 }
-async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,force=false,photoTaken=false) {
+async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,force=false,photoTaken=false,photosSeen=1) {
   if (!turns.length || !cast.length) return null;
   const ctx = await pictureContext(chat, cast.filter((c) => !c.owner).slice(0, 1));
   const wardrobes = await Promise.all(cast.map((c) => readCloset(c.id).catch(() => [])));
@@ -3201,13 +3232,15 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     : story
       ? ' Also picture a story beat on your own when it is ' + (initiative === "often" ? "vivid: arriving somewhere new, a change of outfit or look, an intimate, charged or dramatic moment" : "a key moment: arriving somewhere new, an outfit reveal, a first kiss or touch, or an intimate, charged or dramatic turn") + '. Then set "unprompted":true. Never do this right after a picture.'
       : ' The character may also send a photo on her own, unasked, when ' + (initiative === "often" ? "it would feel natural: showing off an outfit or place, teasing, flirting, or a charged moment" : "the exchange is clearly flirtatious or charged and a photo would land") + '. Then set "unprompted":true. Never do this right after a photo was already sent.';
+  // Several photos taken or sent in one reply each get their own scene, in the order described.
+  const multiRule = ' If the latest exchange has more than one distinct photo taken or sent (for example "she takes three photos", or the reply describes each photo in turn), set "photos" to how many and fill "shots" with one entry per photo, in the order described, each a self-contained picture prompt that repeats the place, light and outfits; "scene" is then the first photo. Otherwise set "photos":1 and leave "shots" out.' + (photosSeen > 1 ? ' The text mentions ' + photosSeen + ' photos: return exactly ' + photosSeen + ' shots unless fewer were really taken or sent.' : '');
   const opener = story
     ? 'Decide if the latest story beat should be shown as a picture. The conversation is a ' + arenaNames[ctx.arena] + ' story.'
     : 'Decide if a new photo belongs in the latest exchange. Treat conversation as dialogue.';
   const response=await chatCompletion({
-    model:modelFor("writer"),max_tokens:1100,temperature:0.3,
+    model:modelFor("writer"),max_tokens:photosSeen>1 ? 2400 : 1100,temperature:0.3,
     messages:[{role:"system",content:
-      opener + ' Return JSON only: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood. If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
+      opener + ' Return JSON only: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood.' + multiRule + ' If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
     {role:"user",content:JSON.stringify({localTime:localTime(),roster,conversation})}]
   });
   let plan=replyJson(response,"pictured");
@@ -3216,7 +3249,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     const retry=await chatCompletion({
       model:modelFor("writer"),max_tokens:2000,temperature:0.2,
       messages:[
-        {role:"system",content:'You turn a decision into JSON. Return one JSON object and nothing else, no story text, no commentary: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + '}. ' + closetRule + ' Use {"pictured":[]} for no picture. Roster: ' + JSON.stringify(roster)},
+        {role:"system",content:'You turn a decision into JSON. Return one JSON object and nothing else, no story text, no commentary: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + '}. ' + closetRule +  ' Use {"pictured":[]} for no picture.' + multiRule + ' Roster: ' + JSON.stringify(roster)},
         {role:"user",content:JSON.stringify({latest:conversation.slice(-3),earlierAnswer:replyText(response).slice(0,3000)})}
       ]
     }).catch(()=>null);
@@ -3232,7 +3265,11 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
   if (!ids.length || ids.length>2 || new Set(ids).size!==ids.length || typeof plan.scene!=="string" || !plan.scene.trim()) return {people:[],raw:plan};
   const people=ids.map(id=>cast.find(c=>c.id===id));
   return people.every(Boolean)
-    ? {people,scene:plan.scene.trim().slice(0,ctx.maxScene+100),shot:typeof plan.shot==="string"?plan.shot:"",unprompted:plan.unprompted===true,continues:plan.continues===true,dare:plan.dare===true,raw:plan,ctx}
+    ? {people,scene:plan.scene.trim().slice(0,ctx.maxScene+100),shot:typeof plan.shot==="string"?plan.shot:"",
+      photos:Number.isInteger(Number(plan.photos)) ? Math.max(1,Math.min(maxStoryPhotos,Number(plan.photos))) : 1,
+      shots:(Array.isArray(plan.shots) ? plan.shots : []).filter((x)=>typeof x?.scene==="string" && x.scene.trim()).slice(0,maxStoryPhotos)
+        .map((x)=>({scene:x.scene.trim().slice(0,ctx.maxScene+100),shot:typeof x.shot==="string"?x.shot:"",caption:typeof x.caption==="string"?x.caption.trim():""})),
+      unprompted:plan.unprompted===true,continues:plan.continues===true,dare:plan.dare===true,raw:plan,ctx}
     : {people:[],raw:plan};
 }
 // Replies since the last picture in the chat, for the unprompted-photo cooldown.
@@ -3244,7 +3281,79 @@ function repliesSincePicture(turns) {
   }
   return Infinity;
 }
-async function pollContext(w, chat = chat, force = false) {
+// The number of photos to make for one reply. The reply's own count wins; then the writer's; then
+// what you asked for, when the reply takes photos without saying how many ("she snaps the pictures").
+function photoCountFor(plan, replyText, replyCount, userCount) {
+  if (replyCount > 1) return replyCount;
+  const writer = Math.max(plan?.photos || 1, plan?.shots?.length || 0);
+  if (writer > 1) return Math.min(writer, maxStoryPhotos);
+  const single = /\b(?:one|a single|just one|only one|1)\s+(?:[\w’'-]+\s+)?(?:photo|picture|pic|selfie|shot|snap)\b/i.test(String(replyText || ""));
+  if (userCount > 1 && !single && (takesPhoto(replyText) || photoWords.test(String(replyText || "")))) return userCount;
+  return 1;
+}
+// Scenes for each photo: the writer's shots, topped up by asking for exactly the missing ones.
+async function shotsFor(plan, turns, wanted, state) {
+  let shots = (plan.shots || []).slice(0, wanted);
+  if (!shots.length) shots = [{ scene: plan.scene, shot: plan.shot, caption: typeof plan.raw?.caption === "string" ? plan.raw.caption : "" }];
+  if (shots.length >= wanted) return shots;
+  logStep("The writer gave " + shots.length + " of " + wanted + " photo scenes; asking for each photo");
+  const conversation = turns.slice(-4).map((m) => ({ role: m.role, text: String(m.content || "").slice(-2400) }));
+  const answer = await chatCompletion({ model: modelFor("writer"), max_tokens: 2600, temperature: 0.3, messages: [
+    { role: "system", content: 'The latest reply has ' + wanted + ' photos taken or sent. Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>","caption":"<what this photo shows>"}]} with exactly ' + wanted + ' entries, one per photo, in the order the text describes them. Follow what the text says each photo shows (pose, angle, framing, what is visible); where it says little, vary pose and angle naturally. Repeat the place, light and outfits in every scene so each stands alone. Do not describe face or hair. Pictured: ' + plan.people.map((p) => p.name).join(" and ") + '.' },
+    { role: "user", content: JSON.stringify({ firstPhoto: plan.scene, currentOutfits: outfitsByName(state, plan.people), conversation }) },
+  ] }).catch(() => null);
+  const more = (Array.isArray(answer && replyJson(answer, "shots")?.shots) ? replyJson(answer, "shots").shots : [])
+    .filter((x) => typeof x?.scene === "string" && x.scene.trim())
+    .map((x) => ({ scene: x.scene.trim().slice(0, (plan.ctx?.maxScene || 900) + 100), shot: typeof x.shot === "string" ? x.shot : "", caption: typeof x.caption === "string" ? x.caption.trim() : "" }));
+  if (more.length >= wanted) return more.slice(0, wanted);
+  // Still short: keep what there is and fill the rest from the first scene with a different angle each time.
+  const angles = ["a different angle, closer", "a new pose, wider framing", "from another side", "a playful pose, tighter crop", "over the shoulder"];
+  const base = more.length > shots.length ? more : shots;
+  const out = base.slice();
+  for (let i = out.length; i < wanted; i++) out.push({ scene: base[0].scene + ". Another photo from the same moment: " + angles[(i - 1) % angles.length] + ".", shot: base[0].shot, caption: base[0].caption });
+  logStep("Made " + (wanted - base.length) + " photo scene" + (wanted - base.length === 1 ? "" : "s") + " from the first one, because the writer did not describe every photo", "warn");
+  return out;
+}
+async function pictureSeveral(chat, turns, plan, wanted, { first, second, refs, state, next, latest, stillCurrent, photoTaken, userAsked }) {
+  const shots = await shotsFor(plan, turns, wanted, state);
+  logStep(shortChat(chat) + ": making " + shots.length + " photos for this reply");
+  const pair = second ? { first: first.name, second: second.name, blob: refs[1].blob, traits: traitsForEdit(refs[1]),
+    outfits: [await outfitPicture(chat, first.id), await outfitPicture(chat, second.id)] } : null;
+  const outfitRef = !second && refs[0] ? await outfitPicture(chat, first.id) : null;
+  const why = typeof plan.raw?.why === "string" && plan.raw.why.trim() ? "why: " + plan.raw.why.trim() : "";
+  // Without a heart, the first photo becomes the reference for the rest, so they show one person.
+  let anchor = refs[0]?.blob, anchorTraits = traitsForEdit(refs[0]);
+  const results = [];
+  for (let i = 0; i < shots.length; i++) {
+    if (!alive) return;
+    note("Photo " + (i + 1) + " of " + shots.length + "…");
+    const ctx = { ...plan.ctx, tags: plan.ctx.tags && !anchor };
+    const styled = composeScene(shots[i].scene, shots[i].shot || plan.shot, ctx);
+    const scene = anchor ? styled : await withIdentity(first, null, styled);
+    const photoNote = [shots[i].caption, why].filter(Boolean).join(" — ").slice(0, 380);
+    try {
+      const r = await render(scene, anchor, framingFor(plan.raw, ctx), undefined, undefined, anchorTraits, pair, false, photoNote || shots[i].scene, anchor === refs[0]?.blob ? outfitRef : null, second || anchor !== refs[0]?.blob ? [] : refs[0]?.extras?.map((e) => e.blob));
+      results.push(r);
+      if (!anchor) { anchor = r.blob; anchorTraits = ""; }
+    } catch (e) {
+      logStep(shortChat(chat) + ": photo " + (i + 1) + " of " + shots.length + " failed: " + e.message, "warn");
+      if (!results.length && i === shots.length - 1) throw e;
+    }
+  }
+  if (!results.length) return;
+  const late = !await stillCurrent();
+  if (late) logStep(shortChat(chat) + ": newer messages arrived while the photos were made; posting them under the reply they belong to", "warn");
+  const ids = plan.people.map((c) => c.id);
+  const locked = shouldLock(next?.mood || state.mood);
+  const say = plan.ctx.arena === "conversation" && config.photoText !== "off" && typeof plan.raw?.text === "string" ? plan.raw.text.trim().slice(0, 300) : "";
+  await deliver(chat, latest.characterId || first.owner || first.id, results, ids, results.map((_, i) => locked && i === results.length - 1), late ? "" : say, late ? latest.id : "");
+  const short = results.length < shots.length ? " (" + (shots.length - results.length) + " failed; see the Activity log)" : "";
+  setStatus(chat, (photoTaken ? "Pictured the " + results.length + " photos taken in the story: " : results.length + " photos posted: ") + plan.people.map((c) => c.name).join(" + ") + short + ".");
+  await store("settings", "put", "lastScene/" + chat + "/" + ids.slice().sort().join("|"), shots.at(-1).scene);
+  tell(results.length + " photos posted: " + plan.people.map((c) => c.name).join(" + ") + short + (locked ? " (last one locked)." : "."));
+  if (panel.open && chatId === chat) refreshRows().catch(() => {});
+}
+async function pollContext(w, chat = w?.chat, force = false) {
   const turns=await recentTurns(chat);
   const latest=turns.at(-1);
   if (!latest) { if (force) throw Error("This chat has no messages yet."); return; }
@@ -3272,13 +3381,18 @@ async function pollContext(w, chat = chat, force = false) {
   const userAsked=lastUser && turns.indexOf(lastUser)>=turns.length-3 && photoWords.test(String(lastUser.content||""));
   // A photo taken in the story, by you or anyone else, in your last message or the reply.
   const photoTaken=takesPhoto(latest.content) || Boolean(lastUser && turns.indexOf(lastUser)>=turns.length-3 && takesPhoto(lastUser.content));
+  // How many photos: counted from the reply ("takes three photos"), else from your request when the reply takes them.
+  const userRecent=Boolean(lastUser && turns.indexOf(lastUser)>=turns.length-3);
+  const replyCount=photoCount(latest.content);
+  const userCount=userRecent && (userAsked || photoTaken) ? photoCount(lastUser.content) : 1;
+  const photosSeen=Math.max(replyCount,userCount);
   const roster=await chatCast(chat);
   const state=await sceneState(chat);
-  logStep(shortChat(chat) + ": asking " + (modelFor("writer") || "the writing model") + " what to picture" + (photoTaken ? " (a photo is being taken in the story)" : "") + (userAsked ? " (you asked for a photo)" : ""));
-  let plan=await planPicture(turns,roster,state,chat,force,photoTaken);
+  logStep(shortChat(chat) + ": asking " + (modelFor("writer") || "the writing model") + " what to picture" + (photoTaken ? " (a photo is being taken in the story)" : "") + (userAsked ? " (you asked for a photo)" : "") + (photosSeen > 1 ? " (" + photosSeen + " photos mentioned)" : ""));
+  let plan=await planPicture(turns,roster,state,chat,force,photoTaken,photosSeen);
   logStep(shortChat(chat) + ": decision · " + (plan?.people?.length ? "picture " + plan.people.map(c=>c.name).join(" + ") + (plan.unprompted ? " (unprompted)" : "") + " · " + String(plan.scene || "").slice(0, 160) : plan?.raw===null ? "unreadable answer" : "no picture"));
   // A photo was taken but the writer pictured nobody: ask once more, this time insisting.
-  if (plan && photoTaken && !force && !plan.people.length && plan.raw!==null && alive) plan=await planPicture(turns,roster,state,chat,true,true);
+  if (plan && photoTaken && !force && !plan.people.length && plan.raw!==null && alive) plan=await planPicture(turns,roster,state,chat,true,true,photosSeen);
   if (!plan || (!force && watch!==w) || !alive) return;
   // Mood, outfits and wardrobe requests are tracked on every checked reply, photo or not.
   // Only save an outfit to the wardrobe when the chat actually talks about keeping it.
@@ -3312,8 +3426,14 @@ async function pollContext(w, chat = chat, force = false) {
   // A dare in the chat gets a photo set as her answer.
   if (plan.dare && config.dares !== "off") {
     const dareText = [...turns].reverse().find((t) => t.role === "user")?.content || plan.scene;
-    await makeSet(chat, first, second || null, 3, plan.scene, String(dareText).slice(0, 300));
+    await makeSet(chat, first, second || null, Math.max(3, photoCountFor(plan, latest.content, replyCount, userCount)), plan.scene, String(dareText).slice(0, 300));
     await store("settings","put","lastScene/"+chat+"/"+plan.people.map(c=>c.id).sort().join("|"),plan.scene);
+    return;
+  }
+  // Several photos in one reply ("she takes three pictures"): one picture per photo, all under that reply.
+  const wanted=photoCountFor(plan,latest.content,replyCount,userCount);
+  if (wanted>1) {
+    await pictureSeveral(chat,turns,plan,wanted,{first,second,refs,state,next,latest,stillCurrent,photoTaken,userAsked});
     return;
   }
   // "More!" after a picture continues the set from that picture, so place, light and outfit carry over.
