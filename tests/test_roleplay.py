@@ -194,9 +194,17 @@ async def chat_reply(route, req):
                     state["prose_once"] = True; state["log"].append("PLANNER answered in prose")
                     return await j(route, {"choices": [{"message": {"content": "<think>She wants {a photo"}}]})
                 state["log"].append("PLANNER sees persona rule: %s | force: %s | narrator in convo: %s" % ("user’s own character takes a photo" in sysmsg, "you must choose who is visible" in sysmsg, '"role": "narrator"' in b["messages"][1]["content"]))
+                if mode == "multi_writer":
+                    reply = json.dumps({"pictured": ["ch1"], "scene": "Alex on the sofa, photo 1", "shot": "selfie", "photos": 2,
+                                        "shots": [{"scene": "Alex on the sofa, photo %d" % (i + 1), "shot": "selfie", "caption": "sofa %d" % (i + 1)} for i in range(2)], "mood": {"level": 6}})
+                    state["log"].append("PLANNER multi_writer, multi rule: %s" % ('"shots"' in sysmsg))
+                    return await j(route, {"choices": [{"message": {"content": reply}}]})
                 reply = json.dumps({"pictured": ["ch1"], "scene": "Alex at a candlelit bar in a black lace dress", "shot": "mirror selfie", "unprompted": mode in ("photo", "persona"),
                                     "continues": mode == "continues", "dare": mode == "dare", "outfits": {"Alex": "black lace dress"}, "mood": {"level": 6, "note": "flirty"}})
                 state["log"].append("PLANNER %s, saw localTime: %s" % (mode, "localTime" in b["messages"][1]["content"]))
+            elif sysmsg.startswith("The latest reply has "):
+                n = int(sysmsg.split("The latest reply has ")[1].split(" ")[0]); state["log"].append("SHOTS asked n=%d" % n)
+                reply = json.dumps({"shots": [{"scene": "Alex by the fire, photo %d" % (i + 1), "shot": "candid", "caption": "photo %d" % (i + 1)} for i in range(n)]})
             elif "You turn a decision into JSON" in sysmsg:
                 state["log"].append("RETRY asked"); reply = json.dumps({"pictured": ["ch1"], "scene": "Alex laughing by the fire", "shot": "candid", "mood": {"level": 5}})
             else: reply = "Alex at a candlelit bar, black lace dress, leaning in with a sly smile."; state["log"].append("draft tone: " + sysmsg.split("Tone: ")[-1][:70])
@@ -251,6 +259,24 @@ async def main():
         state["planner"] = "dare_off"
         await click("Picture the last reply", 4000); print("FORCE:", await out())
         print("PLANNER LOG:", [l for l in state["log"] if l.startswith("PLANNER")])
+        # Several photos in one reply: one picture per photo, even when the writer plans only one.
+        await click("Close", 300)
+        for mode, mid, text, want in [
+            ("photo", "n30", "*She takes three photos for you: one laughing, one blowing a kiss, one over her shoulder.*", 3),
+            ("multi_writer", "n31", "*She curls up on the sofa and sends you a couple of selfies.*", 2)]:
+            state["planner"] = mode; before = len(state["inputs"])
+            state["messages"] += [{"id": "u" + mid, "role": "user", "content": "Take some photos for me?", "createdAt": "2026-11-18T14:%s" % mid[1:]},
+                                  {"id": mid, "role": "assistant", "characterId": "ch1", "content": text, "createdAt": "2026-11-18T14:%s5" % mid[1:]}]
+            for _ in range(40):
+                await page.wait_for_timeout(500)
+                if any(l.startswith("ATTACHED to " + mid) for l in state["log"]): break
+            made = len(state["inputs"]) - before
+            attached = [l for l in state["log"] if l.startswith("ATTACHED to " + mid)]
+            print("MULTI %s: %d pictures made, want %d | %s" % (mode, made, want, attached[-1] if attached else "nothing attached"))
+            assert made == want, "MULTI %s made %d pictures, expected %d" % (mode, made, want)
+            assert attached and attached[-1].count(".png") == want, "MULTI %s attached wrong count" % mode
+        print("SHOTS LOG:", [l for l in state["log"] if l.startswith("SHOTS") or "multi_writer" in l])
+        await page.click("#chroma-likeness-launch"); await page.wait_for_timeout(500)
         print("MARKER sequence:", await page.evaluate("window.__markers"), "| still showing:", await page.locator(".chroma-likeness-marker").count())
         print("LOG:\n" + await page.evaluate("document.querySelector('#chroma-likeness-panel .activity-log').textContent"))
         print("ERRORS:", await page.evaluate("__errors"))
