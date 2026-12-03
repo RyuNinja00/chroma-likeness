@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.6.3";
+const manifestVersion = "3.7.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -265,6 +265,7 @@ function imageKey(provider = imageProvider()) {
 }
 // Runware models Likeness knows, with how many reference pictures each takes (from Runware's model pages).
 const runwareKnown = [
+  ["bytedance:seedream@5.5", "Seedream 5.5 · ≤10 refs", { gen: true, edit: true, maxInputs: 10 }],
   ["bytedance:seedream@5.0-pro", "Seedream 5.0 Pro · ≤10 refs", { gen: true, edit: true, maxInputs: 10 }],
   ["bytedance:seedream@4.5", "Seedream 4.5 · ≤14 refs", { gen: true, edit: true, maxInputs: 14 }],
   ["runware:108@22", "Qwen-Image-Edit-Plus · ≤3 refs", { gen: false, edit: true, maxInputs: 3 }],
@@ -1482,18 +1483,94 @@ function withoutSelfieNote(text) {
 }
 const hairWear = /\b(?:clips?|pins?|barrettes?|scrunchies?|ribbons?|bows?|headbands?|hair ?bands?|hair ?ties?|combs?|tiaras?|crowns?|flowers?|veils?|nets?|wraps?|scarf|scarves|bandanas?|hats?|beads?|jewel(?:s|ry|led)?|ornaments?|accessor(?:y|ies))\b/i;
 const identityWords = /\b(?:blond(?:e)?|brunette|redhead|freckles?|beauty marks?|birthmarks?|babyface|wolf[ -]?cut|bangs|hairstyle|haircut|button nose|(?:round|oval|square|heart-shaped) face|(?:blue|green|hazel|brown|doe) eyes)\b/gi;
-function referenceEditPrompt(scene, traits) {
-  const identity = /\b(?:blond(?:e)?|brunette|redhead|freckles?|beauty marks?|birthmarks?|babyface|wolf[ -]?cut|bangs|hair(?:style|cut)?|button nose|(?:round|oval|square|heart-shaped) face|(?:blue|green|hazel|brown|doe) eyes)\b/i;
-  const changes = withoutSelfieNote(scene).replace(/\b(?:her |his |their )?hair (?:tied|pulled|pinned) (back|up)\b/gi, "wearing a tied-$1 style").split(/(?:[,.!?;\n]+|\s+[—–]\s+)/)
-    .map(part => part.trim())
-    // Things worn in the hair (clip, ribbon, tiara…) are clothing: keep them, minus any colour or haircut words.
-    .map(part => identity.test(part) && hairWear.test(part) ? part.replace(identityWords, "").replace(/\s{2,}/g, " ").trim() : part)
-    .filter(part => part && (!identity.test(part) || hairWear.test(part))).join(". ");
-  return [
-    "Edit the supplied reference photo. Keep the same person: face shape and proportions, nose, eyes, skin details, hair color, haircut and body type. Keep permanent markings. Follow the current scene for expression, clothing, removable jewelry, accessories, lighting and surroundings, even if the reference shows something different.",
-    traits && "Reference appearance: " + traits + ".",
-    changes && "Scene changes: " + changes + ".",
+// Colour and length words just before "hair" or "eyes" ("long ash-brown hair", "grey eyes"): the heart decides those.
+const lookBeforeHair = /\b(?:(?:long|short|shoulder-length|waist-length|wavy|curly|straight|silky|thick|messy|dark|light|ash|ashy|jet|raven|chestnut|auburn|ginger|copper|strawberry|platinum|silver|grey|gray|white|golden|honey|sandy|dirty|black|brown|red|pink|blue|purple|green|teal|lavender|dyed|ombre|highlighted|blond(?:e)?)[- ,]*)+(?=(?:hair|eyes)\b)/gi;
+// The scene for an edit: every clause stays (poses that touch the hair included); only the words that would
+// contradict the hearted look (hair colour, haircut, eye colour, face shape) come out, and commas are kept.
+function editScene(scene) {
+  const leftover = /^(?:(?:a|an|the|her|his|their|with|and|has|have|of|in|long|short|hair|eyes|face)\b[\s,]*)*$/i;
+  return withoutSelfieNote(String(scene || ""))
+    .replace(/\b(?:her |his |their )?hair (?:tied|pulled|pinned) (back|up)\b/gi, "wearing a tied-$1 style")
+    .split(/(?<=[.!?;])\s+|\n+/)
+    .map((sentence) => sentence.split(/,\s*/).map((part) => part.replace(identityWords, "").replace(lookBeforeHair, "").replace(/\s{2,}/g, " ").trim())
+      .filter((part) => part && !leftover.test(part.replace(/[.!?;]+$/, ""))).join(", "))
+    .filter((sentence) => sentence && !/^[.!?;]+$/.test(sentence))
+    .map((sentence) => sentence.replace(/^([a-z])/, (c) => c.toUpperCase()).replace(/[,;\s]+$/, ""))
+    .join(" ").replace(/([^.!?])$/, "$1.").replace(/^\.$/, "");
+}
+// ---------- Model-aware prompting ----------
+// Picture models read prompts differently, so Likeness picks a prompt style from the chosen model:
+// - seedream: Seedream edits (and generation). Its guides: say the task first, give every reference image a one-line
+//   job, describe the scene in plain sentences, name specifically what must stay, and write limits into the prompt
+//   (there is no negative prompt). Image numbers are capitalised as in ByteDance’s examples.
+// - qwen: Qwen Image Edit. Short, identity-first instructions work best.
+// - restyle: image-to-image models with a strength (Z-Image Turbo/Base LoRA editing). They repaint the heart from a
+//   description of the whole finished photo; edit instructions mean nothing to them, and they ignore negative prompts.
+// - instruct: any other editor that follows instructions (FLUX, FLUX.2 Klein, Z-Image Edit, unknown models).
+// - zimage / seedream / natural / tags for new pictures without a heart.
+function promptFamily(model, editing) {
+  const id = String(model || "") + " " + String(modelMeta(model, editing ? "edit" : "gen")?.name || "");
+  if (editing && restyleField(model)) return "restyle";
+  if (/seedream|seededit/i.test(id)) return "seedream";
+  if (editing) return /qwen/i.test(id) ? "qwen" : "instruct";
+  if (wantsTags(model)) return "tags";
+  if (/z-?image/i.test(id)) return "zimage";
+  return "natural";
+}
+const promptFamilyNames = {
+  seedream: "Seedream style: task first, a job for each picture, the scene in plain sentences, a specific keep list and a leave-out line",
+  qwen: "Qwen Edit style: short, identity-first instructions",
+  restyle: "repaint style: one description of the whole finished photo, limits written in",
+  instruct: "edit instructions: task, a job for each picture, the scene, then what to keep",
+  zimage: "Z-Image style: a long, concrete photo description with limits written in (it ignores negative prompts)",
+  natural: "plain descriptive sentences",
+  tags: "booru tags",
+};
+// Whether the model has its own negative-prompt input; models without one get the limits written into the prompt.
+function takesNegative(model) {
+  const provider = imageProvider();
+  if (provider === "runware" || provider === "openuncensored") return Boolean((provider === "runware" ? runwareCatalog : ouCatalog).meta.get(model)?.neg);
+  if (provider === "comfyui") return true;
+  return Object.keys(catalog.schemas.get(model)?.properties || {}).some((n) => /negative/i.test(n));
+}
+const leaveOutLine = "Leave out: text, captions, watermarks, logos, borders, and anyone not described.";
+// Edit prompt for a hearted picture of one person. "roles" is the line that gives images 2 and up their jobs.
+function referenceEditPrompt(scene, traits, family = "instruct", roles = "", model = "") {
+  const sceneText = editScene(scene);
+  const img = family === "seedream" ? "Image" : "image";
+  const look = traits ? " Appearance to match: " + String(traits).trim().replace(/\.$/, "") + "." : "";
+  const leaveOut = model && takesNegative(model) ? "" : leaveOutLine;
+  if (family === "qwen") return [
+    "Use " + img + " 1 for the person’s identity: keep the same face, eyes, nose, skin, hair colour, haircut and build." + look,
+    roles,
+    sceneText && "Show this person in a new photo: " + sceneText,
+    "Take the pose, expression, clothing, background and lighting from that description, not from " + img + " 1." + (leaveOut ? " No text or watermark, no extra people." : ""),
   ].filter(Boolean).join(" ");
+  return [
+    "Create a new photo of the person in " + img + " 1, as described below.",
+    roles,
+    sceneText && "Scene: " + sceneText,
+    "Keep from " + img + " 1 only who the person is: the same face shape and proportions, eyes, nose, skin details, hair colour, haircut, body type and permanent markings." + look,
+    "Do not copy " + img + " 1’s pose, expression, clothing, jewelry, background, framing or lighting: take all of those from the scene, even where " + img + " 1 shows something different.",
+    leaveOut,
+  ].filter(Boolean).join(" ");
+}
+// Repaint models (Z-Image LoRA editing): one description of the finished photo, subject first, limits written in.
+function restylePrompt(scene, traits) {
+  return [
+    "Photo of the same person as in the source picture" + (traits ? ", " + String(traits).trim().replace(/\.$/, "") : "") + ".",
+    editScene(scene),
+    "Only the people described, each with one head, two arms and two hands; no text, watermark or logo.",
+  ].filter(Boolean).join(" ");
+}
+// What the writer is told about the picture model, so the scene comes out in the shape that model reads best.
+function familyWriterHint(family) {
+  return {
+    seedream: " Write it as short concrete sentences in this order: who is shown and what they are doing, each garment with its colour and fabric, the place, the light source and its direction, then the camera framing. Use visible details instead of mood words.",
+    zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens.",
+    qwen: " Keep it to two or three concrete sentences: pose and action, outfit, place and light.",
+    restyle: " The picture model repaints the hearted photo, so describe the whole finished photo (pose, outfit, place, light, framing) rather than changes.",
+  }[family] || "";
 }
 function costText(result) {
   return typeof result?.cost === "number" ? " ($" + result.cost.toFixed(4) + ")" : "";
@@ -1608,21 +1685,29 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
     for (const [i, o] of (pair.outfits || []).entries()) if (o?.blob && left > 0) { extras.push({ ...o, who: i ? pair.second : pair.first }); left--; }
   }
   const firstExtra = (pair ? 3 : 2) + moreHearts.length;
-  const heartNote = moreHearts.length ? "Images 1 to " + (1 + moreHearts.length) + " all show the same person from different angles: use them together for her face, hair and build, and edit image 1." : "";
+  const heartNote = moreHearts.length ? "Images 1 to " + (1 + moreHearts.length) + " all show the same person from different angles: use them together for the face, hair and build." : "";
   const outfitNote = extras.map((o, i) => "Image " + (firstExtra + i) + " shows the outfit" + (o.who ? " for " + o.who : "") + " (" + o.title + "): copy only its clothing, shoes and accessories" +
     (o.who ? " onto " + o.who : "") + "; faces, hair and builds come from " + (pair ? "images 1 and 2" : "image 1") + "." + (o.notes?.length ? " Get these right: " + o.notes.slice(0, 4).join("; ") + "." : "")).join(" ");
+  // The prompt style follows the chosen model (see promptFamily): Seedream, Qwen, repaint models and others each
+  // get the shape they read best. Image jobs (extra hearts, outfit pictures) go right after the task line.
+  const family = raw ? "" : promptFamily(model, Boolean(reference));
+  const roles = [heartNote, outfitNote].filter(Boolean).join(" ");
+  const noNegative = !takesNegative(model);
   let submitted = pair ? [
     "Create one natural photograph of two distinct people. Image 1 is " + pair.first + "; image 2 is " + pair.second + ". Keep each person's face, build and hair attached to that person.",
+    outfitNote,
     traits && pair.first + ": " + traits, pair.traits && pair.second + ": " + pair.traits,
-    "The references supply identity. Use the scene for outfits, accessories, expressions, location and lighting. Scene: " + clean,
-  ].filter(Boolean).join("\n") : reference && !raw && restyleField(model)
-    ? [traits && "The person: " + traits + ".", "Photo: " + clean].filter(Boolean).join(" ")
+    "The references supply identity" + (outfitNote ? " and the outfits pictured" : "") + " only. Take " + (outfitNote ? "" : "outfits, accessories, ") + "poses, expressions, location and lighting from the scene, not from the reference pictures. Scene: " + clean,
+    noNegative && leaveOutLine,
+  ].filter(Boolean).join("\n") : reference && !raw && family === "restyle"
+    ? restylePrompt(clean, traits)
     : reference && !raw
-    ? referenceEditPrompt(clean, traits)
+    ? referenceEditPrompt(clean, traits, family, roles, model)
+    : !raw && noNegative && (family === "zimage" || family === "seedream")
+    ? clean.replace(/[.\s]*$/, ".") + " " + leaveOutLine
     : clean;
-  if (reference && restyleField(model)) logStep(model + " repaints the hearted picture (strength " + restyleStrength + "), so the prompt describes the whole photo instead of giving edit instructions");
-  if (outfitNote) submitted = outfitNote + "\n" + submitted;
-  if (heartNote) submitted = heartNote + "\n" + submitted;
+  if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
+  if (reference && family === "restyle") logStep(model + " repaints the hearted picture (strength " + restyleStrength + "), so the prompt describes the whole photo instead of giving edit instructions");
   const tagged = !reference && !pair && wantsTags(model);
   if (!raw) submitted = (tagged ? "adults only, " : adultAnchor + " ") + submitted;
   const limit = meta?.maxPrompt || (reference ? 3000 : 4000);
@@ -1722,7 +1807,7 @@ async function pictureContext(chat, people = []) {
   const model = savedModel(hearted);
   const meta = modelMeta(model) || {};
   const maxScene = Math.max(250, Math.min(900, (meta.maxPrompt || 4000) - (hearted ? 900 : 300)));
-  return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene };
+  return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family: promptFamily(model, hearted) };
 }
 function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation") }) {
   const style = ctx.style;
@@ -1730,7 +1815,7 @@ function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation
     ' Choose "framing": "portrait" for one person or a selfie, "landscape" for a wide scene or two people, "square" when it suits.';
   const format = ctx.tags
     ? ' The picture model (' + ctx.model + ') reads booru-style tags: write "scene" as comma-separated tags (subject, outfit, pose, place, lighting, camera), no sentences.'
-    : ' Write "scene" in plain descriptive sentences under ' + (ctx.maxScene || 700) + ' characters; the picture model (' + (ctx.model || "image model") + ') reads natural language.';
+    : ' Write "scene" in plain descriptive sentences under ' + (ctx.maxScene || 700) + ' characters; the picture model (' + (ctx.model || "image model") + ') reads natural language.' + familyWriterHint(ctx.family);
   const where = ctx.arena === "conversation" ? " This is a Conversation chat: pictures are photos people send each other." : " This is a " + arenaNames[ctx.arena] + " chat: pictures illustrate the story as it happens.";
   const look = style === "phone"
     ? ' Pick the most believable phone shot for the moment from: ' + phoneShots.join("; ") + '. Put it in "shot".'
@@ -2591,6 +2676,7 @@ function modelPicker(role, title, allowNone = false) {
         facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : providerOf(role) === "openuncensored" ? "not in OpenUncensored’s image model list; it will be sent as typed" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
       }
       if (role === "edit") facts.push(capacityText(id));
+      if (imageRoles.has(role) && imageProvider() !== "comfyui") facts.push("prompts: " + promptFamilyNames[promptFamily(id, role === "edit")]);
       if (role === "gen" && wantsTags(id)) facts.push("tag-style model: scenes are written as tags automatically");
       hint.textContent = facts.join(" · ");
     },
