@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.7.0";
+const manifestVersion = "3.8.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -434,7 +434,22 @@ function modelFor(role, ignoreSaved = false) {
   );
 }
 function savedModel(reference) {
-  return modelFor(reference ? "edit" : "gen");
+  return newerSeedream(modelFor(reference ? "edit" : "gen"), reference ? "edit" : "gen");
+}
+// SpicyAPI: when the model in use is Likeness’s old default (Seedream 5.0 Pro) and SpicyAPI lists a newer Seedream
+// for the same job, use the newest. A model you picked yourself is never replaced.
+function seedreamVersion(id) {
+  const m = /seedream[-_ @]?v?(\d+(?:[.-]\d+)?)/i.exec(String(id || ""));
+  return m && !/lite/i.test(id) ? parseFloat(m[1].replace("-", ".")) : 0;
+}
+let seedreamNoted = "";
+function newerSeedream(model, role) {
+  if (imageProvider() !== "spicyapi" || role !== "edit" || model !== defaultModels.edit || !catalog.live.size) return model;
+  const best = (catalog.lists.edit || []).map(([id]) => id).filter((id) => catalog.live.has(id) && /\/edit$|edit/i.test(id))
+    .sort((a, b) => seedreamVersion(b) - seedreamVersion(a))[0];
+  if (!best || seedreamVersion(best) <= seedreamVersion(model)) return model;
+  if (seedreamNoted !== best) { seedreamNoted = best; logStep("SpicyAPI offers a newer Seedream (" + best + "); using it instead of the old default " + model); }
+  return best;
 }
 function modelMeta(model, role = "gen") {
   return catFor(role).meta.get(model);
@@ -673,6 +688,27 @@ function soloPlan(max) {
 // Image-to-image "restyle" models (Z-Image LoRA editing): they repaint the source picture from a description of the
 // whole result, with a strength setting, instead of following edit instructions. Found from the model's own inputs.
 const restyleStrength = 0.75;
+// The writer says how far each picture moves from the usual look ("change": small or big). A big change (new place,
+// outfit or pose) needs a stronger repaint, or the heart's pose and framing show through; a small one keeps more of the heart.
+const restyleStrengths = { small: 0.6, big: 0.85 };
+const sceneChanges = new Map(); // scene text (first 80 characters) → "small" | "big"
+const restyleWanted = new Map(); // prompt → strength, read by buildInput
+function rememberChange(result) {
+  for (const x of [result, ...(Array.isArray(result?.shots) ? result.shots : [])]) {
+    const change = String(x?.change || result?.change || "").toLowerCase();
+    const scene = String(x?.scene || "").trim().replace(/[.,]$/, "").slice(0, 80);
+    if (scene.length >= 12 && (change === "small" || change === "big")) sceneChanges.set(scene, change);
+  }
+  while (sceneChanges.size > 60) sceneChanges.delete(sceneChanges.keys().next().value);
+}
+function sceneChangeOf(prompt) {
+  const text = String(prompt || "");
+  for (const [scene, change] of [...sceneChanges].reverse()) if (text.includes(scene)) return change;
+  return "";
+}
+function restyleStrengthFor(prompt) {
+  return restyleStrengths[sceneChangeOf(prompt)] || restyleStrength;
+}
 function restyleField(model) {
   if (imageProvider() !== "spicyapi") return "";
   const props = catalog.schemas.get(model)?.properties || {};
@@ -680,7 +716,7 @@ function restyleField(model) {
 }
 function capacityText(model) {
   const { max, stated } = refCapacity(model);
-  if (max >= 1 && restyleField(model)) return "repaints the main heart (strength " + restyleStrength + "): the face stays close, but pose and framing also stay near the heart, so big scene changes can look odd · extra hearts and outfit pictures are not used";
+  if (max >= 1 && restyleField(model)) return "repaints the main heart (strength " + restyleStrengths.small + "–" + restyleStrengths.big + ", stronger when the writer says the place, outfit or pose changes a lot): the face stays close, but pose and framing lean towards the heart · extra hearts and outfit pictures are not used";
   if (imageProvider() === "comfyui" && comfyCatalog.meta.get(model)?.klein) return max < 1
     ? "⚠ FLUX.2 Klein can’t run yet: " + (kleinProblem() || "not ready")
     : "FLUX.2 Klein takes up to 4 reference pictures · sent for one person: main heart + 2 extra hearts + outfit picture · two people: each main heart, then outfit pictures as room allows";
@@ -746,7 +782,8 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   const strengthKey = names.find((n) => /^(strength|denoise|denoising_strength|image_strength)$/i.test(n) && /number|integer/.test(String(props[n]?.type || "number")));
   if (strengthKey && refs.length) {
     const lo = typeof props[strengthKey].minimum === "number" ? props[strengthKey].minimum : 0, hi = typeof props[strengthKey].maximum === "number" ? props[strengthKey].maximum : 1;
-    input[strengthKey] = Math.min(hi, Math.max(lo, restyleStrength));
+    input[strengthKey] = Math.min(hi, Math.max(lo, restyleWanted.get(prompt) ?? restyleStrength));
+    restyleWanted.delete(prompt);
   }
   // A fresh seed each time, so pictures of similar scenes don't come out the same (some models default to a fixed 0).
   const seedKey = names.find((n) => /^seed$/i.test(n) && /integer|number/.test(String(props[n]?.type || "")));
@@ -1693,51 +1730,61 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   const family = raw ? "" : promptFamily(model, Boolean(reference));
   const roles = [heartNote, outfitNote].filter(Boolean).join(" ");
   const noNegative = !takesNegative(model);
-  let submitted = pair ? [
-    "Create one natural photograph of two distinct people. Image 1 is " + pair.first + "; image 2 is " + pair.second + ". Keep each person's face, build and hair attached to that person.",
-    outfitNote,
-    traits && pair.first + ": " + traits, pair.traits && pair.second + ": " + pair.traits,
-    "The references supply identity" + (outfitNote ? " and the outfits pictured" : "") + " only. Take " + (outfitNote ? "" : "outfits, accessories, ") + "poses, expressions, location and lighting from the scene, not from the reference pictures. Scene: " + clean,
-    noNegative && leaveOutLine,
-  ].filter(Boolean).join("\n") : reference && !raw && family === "restyle"
-    ? restylePrompt(clean, traits)
-    : reference && !raw
-    ? referenceEditPrompt(clean, traits, family, roles, model)
-    : !raw && noNegative && (family === "zimage" || family === "seedream")
-    ? clean.replace(/[.\s]*$/, ".") + " " + leaveOutLine
-    : clean;
-  if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
-  if (reference && family === "restyle") logStep(model + " repaints the hearted picture (strength " + restyleStrength + "), so the prompt describes the whole photo instead of giving edit instructions");
   const tagged = !reference && !pair && wantsTags(model);
-  if (!raw) submitted = (tagged ? "adults only, " : adultAnchor + " ") + submitted;
+  // One builder for every prompt style, so a prompt shortened to fit the model keeps the same shape.
+  const compose = (sceneText, t1, t2) => {
+    const body = pair ? [
+      "Create one natural photograph of two distinct people. Image 1 is " + pair.first + "; image 2 is " + pair.second + ". Keep each person's face, build and hair attached to that person.",
+      outfitNote,
+      t1 && pair.first + ": " + t1, t2 && pair.second + ": " + t2,
+      "The references supply identity" + (outfitNote ? " and the outfits pictured" : "") + " only. Take " + (outfitNote ? "" : "outfits, accessories, ") + "poses, expressions, location and lighting from the scene, not from the reference pictures. Scene: " + sceneText,
+      noNegative && leaveOutLine,
+    ].filter(Boolean).join("\n") : reference && !raw && family === "restyle"
+      ? restylePrompt(sceneText, t1)
+      : reference && !raw
+      ? referenceEditPrompt(sceneText, t1, family, roles, model)
+      : !raw && noNegative && (family === "zimage" || family === "seedream")
+      ? sceneText.replace(/[.\s]*$/, ".") + " " + leaveOutLine
+      : sceneText;
+    return raw ? body : (tagged ? "adults only, " : adultAnchor + " ") + body;
+  };
+  let submitted = compose(clean, traits, pair?.traits);
+  if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
   const limit = meta?.maxPrompt || (reference ? 3000 : 4000);
   if (submitted.length > limit) {
-    // Too long: keep the instructions, the outfit-picture notes and the likeness details that ratings taught
-    // whole; shorten the scene (where long outfit descriptions sit) first, then the general appearance notes.
-    const instruction = pair
-      ? "Image 1 is " + pair.first + "; image 2 is " + pair.second + ". Keep both likenesses distinct."
-      : reference ? "Keep the reference person's face, hair and build." : "";
-    const head = [raw ? "" : adultAnchor, instruction, heartNote, outfitNote].filter(Boolean).join(" ");
-    const names = pair ? [pair.first, pair.second] : [""];
-    const parts = (pair ? [traits, pair.traits] : reference ? [traits] : []).map((t) => {
+    // Too long: keep the instructions, the image jobs and the likeness details that ratings taught whole;
+    // shorten the scene (where long outfit descriptions sit) first, then the general appearance notes.
+    const cut = (t, n) => t.length <= n ? t : n < 40 ? "" : t.slice(0, n).replace(/\s+\S*$/, "") + "…";
+    const parts = [traits, pair?.traits].map((t) => {
       t = t || "";
       const at = t.indexOf("Match these details");
       return at < 0 ? { base: t, focus: "" } : { base: t.slice(0, at).replace(/[.\s]+$/, ""), focus: t.slice(at) };
     });
-    const focus = parts.map((x, i) => x.focus && (names[i] ? names[i] + ": " : "") + x.focus).filter(Boolean).join(" ");
+    const traitsWith = (n) => parts.map((x) => [cut(x.base, n), x.focus].filter(Boolean).join(". "));
+    // A point-of-view camera note sits at the end of the scene: shorten the description before it, never the note.
+    const povAt = String(clean).search(/first-person pov\b(?![\s\S]*first-person pov\b)/i);
+    const tail = povAt > 0 ? withoutSelfieNote(clean.slice(povAt)) : "";
+    const cutScene = (t, n) => tail && t.endsWith(tail) && n - tail.length > 80 ? cut(t.slice(0, t.length - tail.length).trim(), n - tail.length - 1) + " " + tail : cut(t, n);
     let sceneText = withoutSelfieNote(clean);
-    const build = () => [head, "Scene: " + sceneText, ...parts.map((x, i) => x.base && x.cut ? (names[i] ? names[i] + ": " : "") + x.cut : ""), focus].filter(Boolean).join(" ");
-    const fixed = head.length + focus.length + 12;
-    const sceneRoom = Math.max(300, Math.floor((limit - fixed) * 0.7));
-    if (sceneText.length > sceneRoom) sceneText = sceneText.slice(0, sceneRoom).replace(/\s+\S*$/, "") + "…";
-    const withBase = parts.filter((x) => x.base).length;
-    const each = withBase ? Math.floor((limit - fixed - sceneText.length - 30 * withBase) / withBase) : 0;
-    for (const x of parts) x.cut = each > 40 ? x.base.slice(0, each) : "";
-    submitted = build();
-    if (submitted.length > limit) {
-      sceneText = sceneText.slice(0, Math.max(120, sceneText.length - (submitted.length - limit) - 2));
-      submitted = build();
+    // Scene first, down to 300 characters, with the appearance notes whole.
+    const room = limit - compose("", ...traitsWith(Infinity)).length;
+    if (room >= 300) sceneText = cutScene(sceneText, room);
+    else {
+      sceneText = cutScene(sceneText, 300);
+      const people = parts.filter((x) => x.base).length || 1;
+      const each = Math.floor((limit - compose(sceneText, ...traitsWith(0)).length) / people) - 4;
+      submitted = compose(sceneText, ...traitsWith(each));
+      if (submitted.length > limit) sceneText = cut(sceneText, Math.max(120, sceneText.length - (submitted.length - limit) - 2));
+      submitted = compose(sceneText, ...traitsWith(each));
     }
+    if (room >= 300) submitted = compose(sceneText, ...traitsWith(Infinity));
+    logStep("Prompt shortened to fit the " + limit + "-character limit of " + model + "; the " + (promptFamilyNames[family] || "prompt") + " shape was kept");
+  }
+  // Repaint models: how far to move from the heart depends on how much the scene changes.
+  if (reference && family === "restyle") {
+    const strength = restyleStrengthFor(clean);
+    restyleWanted.set(submitted, strength);
+    logStep(model + " repaints the hearted picture (strength " + strength + (sceneChangeOf(clean) ? ", " + sceneChangeOf(clean) + " change" : "") + "), so the prompt describes the whole photo instead of giving edit instructions");
   }
   const sentRefs = reference ? [reference, ...moreHearts, ...(pair ? [pair.blob] : []), ...extras.map((o) => o.blob)].slice(0, cap) : [];
   if (submitted.length > limit) throw Error("Shorten the scene to fit the " + limit + "-character prompt limit of " + model + ".");
@@ -1806,8 +1853,11 @@ async function pictureContext(chat, people = []) {
   const hearted = people.length ? Boolean(await cardReference(people[0].id).catch(() => null)) : false;
   const model = savedModel(hearted);
   const meta = modelMeta(model) || {};
-  const maxScene = Math.max(250, Math.min(900, (meta.maxPrompt || 4000) - (hearted ? 900 : 300)));
-  return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family: promptFamily(model, hearted) };
+  // How long the scene may be depends on how the model reads: Qwen Edit likes a few short sentences, Z-Image long detail.
+  const family = promptFamily(model, hearted);
+  const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, tags: 600 }[family] || 900;
+  const maxScene = Math.max(250, Math.min(styleMax, (meta.maxPrompt || 4000) - (hearted ? 900 : 300)));
+  return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family };
 }
 function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation") }) {
   const style = ctx.style;
@@ -1820,12 +1870,29 @@ function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation
   const look = style === "phone"
     ? ' Pick the most believable phone shot for the moment from: ' + phoneShots.join("; ") + '. Put it in "shot".'
     : style === "scene"
-      ? ' Frame it as a cinematic still from a natural third-person camera. Only make it a phone photo or selfie when the story itself has someone taking or sending one; then say so in "shot". Otherwise put a short camera note in "shot".'
+      ? ' Frame it as a cinematic still from ' + (config.pov ? "the user’s own eyes when they are there (see Point of view), otherwise a natural camera" : "a natural third-person camera") + '. Only make it a phone photo or selfie when the story itself has someone taking or sending one; then say so in "shot". Otherwise put a short camera note in "shot".'
       : style === "candid" ? ' Keep it candid and unposed. Put a short camera note in "shot".' : ' Make it a polished shoot. Put a short lens and lighting note in "shot".';
-  return where + look + framing + format;
+  return where + look + framing + format + povRule(ctx);
+}
+// "My point of view": moments the user is in are pictured through the user’s eyes.
+function povRule(ctx = {}) {
+  if (!config.pov) return "";
+  return " Point of view: the user wants to see every moment they are physically in through their own eyes. When the user’s character is there, write the scene as a first-person POV photo: the camera is the user’s eyes, at their eye height and facing where they face; describe the pictured people relative to the viewer (in front of you, looking up at you, sitting on your lap, lying beside you), and let the user’s own hands, arms, legs or body show at the edge of the frame where natural, never their face. Start \"shot\" with \"first-person POV\" and the camera height and direction (for example \"first-person POV, looking down at her kneeling in front of you\"). A photo a character takes of herself and sends from somewhere else stays a normal selfie or photo. When the user is not there, start \"shot\" with \"third-person\"." + (ctx.arena === "conversation" ? " In this chat most photos are sent from elsewhere, so use POV only when the user is with her in person." : "");
+}
+function isPov(shot, scene = "") {
+  return /\b(?:pov|point[- ]of[- ]view|first[- ]person)\b/i.test(String(shot || "") + " " + String(scene || ""));
 }
 function styleSuffix(shot, ctx = { style: styleFor("conversation") }) {
   const phoneShot = /selfie|phone|mirror|snapchat|facetime/i.test(String(shot || ""));
+  // Forced in Roleplay and Game (the user is usually in the scene) unless the writer said third-person or it is a
+  // phone photo; in Conversation only when the writer marked the shot as POV.
+  const pov = config.pov && !phoneShot && (isPov(shot) || (ctx.arena && ctx.arena !== "conversation" && !/third[- ]person/i.test(String(shot || ""))));
+  if (pov) {
+    const lead = isPov(shot) ? String(shot).trim().replace(/\.$/, "") : ["first-person POV", String(shot || "").trim().replace(/\.$/, "")].filter(Boolean).join(", ");
+    return ctx.tags
+      ? lead + ", pov, first-person view, viewer's perspective, looking at viewer, natural light"
+      : lead + ". First-person point-of-view photo through the viewer’s own eyes: the camera is the viewer’s head, the pictured people are placed and look as seen from there, and only the viewer’s own hands, arms or legs may show at the edges of the frame. Natural, realistic light from the scene.";
+  }
   const style = ctx.style === "scene" && phoneShot ? "phone" : ctx.style;
   const lead = shot ? String(shot).trim().replace(/\.$/, "") + (ctx.tags ? ", " : ". ") : "";
   const words = ctx.tags ? {
@@ -1877,7 +1944,7 @@ function outfitsByName(state, people) {
   for (const p of people) if (state.outfits?.[p.id]) out[p.name] = state.outfits[p.id];
   return out;
 }
-const stateContract = '"outfits":{"<person name>":"<what they are wearing right now, in detail: each garment with colour and fabric, shoes and accessories; or what is left of it>"},"mood":{"level":<0-10, how charged the exchange is>,"note":"<2-4 words>"}';
+const stateContract = '"outfits":{"<person name>":"<what they are wearing right now, in detail: each garment with colour and fabric, shoes and accessories; or what is left of it>"},"mood":{"level":<0-10, how charged the exchange is>,"note":"<2-4 words>"},"change":"<big when the picture needs a new place, outfit or a very different pose; small for a close variation>"';
 // Wardrobe requests in the chat: "add this to your wardrobe", "put on the red dress".
 const closetContract = '"wardrobeAdd":[{"name":"<person name>","title":"<2-5 word name for the outfit>","outfit":"<the whole outfit in full detail: every garment with colour, fabric, cut and fit, plus shoes, accessories and jewellery>"}],"wear":{"<person name>":"<title from that person’s wardrobe>"}';
 const closetRule = 'Fill wardrobeAdd only when the user asks a character to save, keep or add an outfit to their wardrobe or closet, or the character clearly says they are keeping one; describe it from the conversation in full detail. Fill wear only when someone asks a character to put on an outfit from their wardrobe (the roster lists each wardrobe). Leave both out otherwise.';
@@ -1889,6 +1956,7 @@ const wardrobeRule = "Light and clothing should suit localTime unless the story 
 // Take the outfits and mood a writer reported and remember them for this chat.
 async function absorbState(chat, people, result) {
   if (!chat || !result || typeof result !== "object") return null;
+  rememberChange(result);
   const outfits = {};
   for (const [name, outfit] of Object.entries(result.outfits || {})) {
     const person = people.find((p) => p.name.toLowerCase() === String(name).toLowerCase() || p.id === name);
@@ -2676,6 +2744,7 @@ function modelPicker(role, title, allowNone = false) {
         facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : providerOf(role) === "openuncensored" ? "not in OpenUncensored’s image model list; it will be sent as typed" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
       }
       if (role === "edit") facts.push(capacityText(id));
+      if (role === "edit" && newerSeedream(id, "edit") !== id) facts.push("SpicyAPI lists a newer Seedream, so " + newerSeedream(id, "edit") + " is used instead");
       if (imageRoles.has(role) && imageProvider() !== "comfyui") facts.push("prompts: " + promptFamilyNames[promptFamily(id, role === "edit")]);
       if (role === "gen" && wantsTags(id)) facts.push("tag-style model: scenes are written as tags automatically");
       hint.textContent = facts.join(" · ");
@@ -2780,6 +2849,12 @@ options(appearanceModeSelect, [
 settings.append(node("small", "Before the first heart, AI-imagined mode reads the character's card with your writing model, then saves one consistent visual description per character. The image provider receives the invented look, not the card's original appearance. Hearted photos take priority in either mode. Your original card is never changed."));
 const styleSelect = label(settings, "Photo style", node("select"));
 options(styleSelect, photoStyles);
+const povSelect = label(settings, "My point of view", node("select"));
+options(povSelect, [
+  ["off", "Off · the writer picks the camera"],
+  ["on", "On · pictures of moments you are in are seen through your eyes"],
+]);
+settings.append(node("small", "With My point of view on, a character kneeling in front of you is pictured as you would see her: first person, from your eye height, looking at you. Photos a character takes of herself and sends from somewhere else stay as she took them."));
 const initiativeSelect = label(settings, "Chat (Conversation) · photos she sends on her own", node("select"));
 options(initiativeSelect, initiativeLevels);
 const storySelect = label(settings, "Roleplay and Game · pictures of the story", node("select"));
@@ -2881,6 +2956,7 @@ function fillForm() {
   relayInput.value = config.relay || "";
   heat.value = config.heat || "flirty";
   styleSelect.value = config.style || "auto";
+  povSelect.value = config.pov ? "on" : "off";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
   storySelect.value = config.story || "moments";
@@ -2920,6 +2996,7 @@ button(controls, "Save settings", async () => {
     relay: relayAddress(relayInput.value),
     heat: heat.value,
     style: styleSelect.value,
+    pov: povSelect.value === "on",
     appearanceMode: appearanceModeSelect.value,
     initiative: initiativeSelect.value,
     story: storySelect.value,

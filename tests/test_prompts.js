@@ -21,6 +21,7 @@ catalog.schemas.set("qwenspicy", { properties: { prompt: { type: "string" }, ima
 catalog.meta.set("zrestyle", { edit: true });
 catalog.schemas.set("zrestyle", { properties: { prompt: { type: "string" }, image_url: { type: "string" }, resolution: { type: "string", enum: ["1k", "1.5k"], default: "1k" }, strength: { type: "number", minimum: 0, maximum: 1, default: 0.8 }, seed: { type: "integer" }, loras: { type: "array" } } });
 catalog.meta.set("three", { edit: true });
+catalog.live = new Set(); catalog.lists = { edit: [] };
 catalog.schemas.set("three", { properties: { prompt: { type: "string" }, image_urls: { type: "array", maxItems: 3 } } });
 const ouCatalog = { meta: new Map() };
 const env = `
@@ -36,8 +37,8 @@ async function runwareImage(...a){globalThis.RUNWARE_CALLS=(globalThis.RUNWARE_C
 async function spicyImage(prompt,model,ratio,w,h,refs){sent={prompt,refs};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 `;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + line("const restyleStrength") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
-  grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + ";globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
+eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
+  grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
 const RW = { meta: (m) => eval("runwareCatalog").meta.get(m) };
 const pic = (t) => new Blob([t]);
 const tag = (b) => b && b.size ? b.text() : "";
@@ -141,6 +142,41 @@ const tag = (b) => b && b.size ? b.text() : "";
   try { await R("Alex", pic("main"), "3:4", undefined, "runware:101@1", "", null, false, "", null, []); } catch (err) { rwRefused = err.message; }
   check("runware text-only model refuses a reference", /does not take reference pictures/.test(rwRefused), rwRefused);
   globalThis.PROV = "spicyapi";
+
+  // Repaint strength follows the writer's "change": big → 0.85, small → 0.6, unknown → 0.75.
+  RC({ scene: "Alex on a rooftop bar at sunset", change: "big" });
+  await R("Alex on a rooftop bar at sunset. Cinematic still.", pic("main"), "3:4", undefined, "zrestyle", "", null, false, "", null, []);
+  check("big change repaints harder", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: sent.prompt, refs: ["spicy://a"], ratio: "3:4" }).strength === 0.85);
+  RC({ scene: "Alex on the sofa again, smiling", change: "small" });
+  await R("Alex on the sofa again, smiling", pic("main"), "3:4", undefined, "zrestyle", "", null, false, "", null, []);
+  check("small change repaints gently", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: sent.prompt, refs: ["spicy://a"], ratio: "3:4" }).strength === 0.6);
+  check("unknown change keeps 0.75", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "something else", refs: ["spicy://a"], ratio: "3:4" }).strength === 0.75);
+
+  // Shortened Seedream prompt keeps its shape; a POV camera note at the end survives shortening.
+  const povScene = "Alex kneels on the rug in front of you in a black lace bodysuit and sheer stockings, ".repeat(16) + "first-person POV, looking down at her kneeling in front of you. First-person point-of-view photo through the viewer’s own eyes.";
+  await R(povScene, pic("main"), "3:4", undefined, "seedream", traits, null, false, "", outfit, [pic("x1")]);
+  check("shortened seedream prompt keeps its shape", sent.prompt.length <= 1500 && ["Create a new photo of the person in Image 1", "Keep from Image 1 only", "Do not copy Image 1", "Leave out:", "ash-brown wolf cut", "shows the outfit"].every((k) => sent.prompt.includes(k)), "length " + sent.prompt.length + " " + sent.prompt.slice(0, 200));
+  check("POV note survives shortening", /looking down at her kneeling in front of you\. First-person point-of-view photo/.test(sent.prompt), sent.prompt.slice(sent.prompt.indexOf("Scene:"), sent.prompt.indexOf("Keep from")).slice(-220));
+
+  // My point of view.
+  check("POV writer rule only when on", /first-person POV/.test(PR({ arena: "roleplay" })) && /in person/.test(PR({ arena: "conversation" })));
+  const pv = SS("first-person POV, looking down at her kneeling in front of you", { style: "scene" });
+  check("POV shot gets the first-person camera line", /First-person point-of-view photo through the viewer’s own eyes/.test(pv) && !/third-person/.test(pv), pv);
+  check("selfie stays a selfie with POV on", /smartphone|Real smartphone photo/i.test(SS("mirror selfie", { style: "phone" })) && !/point-of-view/.test(SS("mirror selfie", { style: "phone" })));
+  check("POV forced in Roleplay when the writer left it out", /^first-person POV, low angle\. First-person point-of-view/.test(SS("low angle", { style: "scene", arena: "roleplay" })), SS("low angle", { style: "scene", arena: "roleplay" }));
+  check("third-person shot is respected", !/point-of-view/.test(SS("third-person, she walks away down the hall", { style: "scene", arena: "roleplay" })));
+  check("Conversation needs the writer to mark POV", !/point-of-view/.test(SS("candid", { style: "candid", arena: "conversation" })));
+  check("POV tags for tag models", /pov, first-person view/.test(SS("first-person POV, from above", { style: "scene", tags: true })));
+  CONFIG.pov = false;
+  check("POV off: rule and camera line gone", PR({ arena: "roleplay" }) === "" && !/point-of-view/.test(SS("first-person POV, from above", { style: "scene" })));
+
+  // Newest Seedream replaces only the old default, only when SpicyAPI lists a newer one.
+  catalog.live = new Set(["bytedance/seedream-5.0-pro/edit", "bytedance/seedream-5.5/edit", "bytedance/seedream-6.0-lite/edit"]);
+  catalog.lists.edit = [["bytedance/seedream-5.0-pro/edit"], ["bytedance/seedream-5.5/edit"], ["bytedance/seedream-6.0-lite/edit"]];
+  check("old default upgraded to newest Seedream (lite skipped)", NS("bytedance/seedream-5.0-pro/edit", "edit") === "bytedance/seedream-5.5/edit", NS("bytedance/seedream-5.0-pro/edit", "edit"));
+  check("a model you picked is kept", NS("alibaba/qwen-image-spicy-edit/edit", "edit") === "alibaba/qwen-image-spicy-edit/edit");
+  catalog.live = new Set(["bytedance/seedream-5.0-pro/edit"]);
+  check("no newer Seedream: default kept", NS("bytedance/seedream-5.0-pro/edit", "edit") === "bytedance/seedream-5.0-pro/edit");
   console.log(fails ? fails + " FAILED" : "ALL PASSED");
   process.exit(fails ? 1 : 0);
 })().catch((err) => { console.log("ERR", err); process.exit(1); });
