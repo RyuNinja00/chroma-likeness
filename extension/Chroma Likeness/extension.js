@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.8.1";
+const manifestVersion = "3.9.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2432,7 +2432,7 @@ async function anotherShot(row, characterId) {
   note("Planning the next shot…");
   const json = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 900, messages: [
     { role: "system", content: 'Write the next ' + (ctx.arena === "conversation" ? "photo she sends" : "picture") + ' in this series. Return JSON only: {"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square",' + stateContract + '}. Same person, place and light as the previous picture; one step bolder in pose, framing or how much the outfit shows, within the tone. ' + wardrobeRule + ' Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), currentOutfits: outfitsByName(state, [c]), recentChat: await chatText(chat).catch(() => "") }) },
+    { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), currentOutfits: outfitsByName(state, [c]), marinaraTrackers: await trackerSnapshot(chat).catch(() => undefined), recentChat: await chatText(chat).catch(() => "") }) },
   ] }));
   if (typeof json?.scene !== "string" || !json.scene.trim()) throw Error("The writing model did not describe a next shot.");
   const result = await render(composeScene(json.scene, json.shot, ctx), followOn(await getPicture(path)), framingFor(json, ctx), undefined, savedModel(true), traitsForEdit(heartRef), null, false, json.scene);
@@ -2861,6 +2861,12 @@ options(appearanceModeSelect, [
   ["guess", "AI-imagined · invent an attractive adult look from the character card"],
 ]);
 settings.append(node("small", "Before the first heart, AI-imagined mode reads the character's card with your writing model, then saves one consistent visual description per character. The image provider receives the invented look, not the card's original appearance. Hearted photos take priority in either mode. Your original card is never changed."));
+const trackersSelect = label(settings, "Marinara’s trackers (Roleplay and Game)", node("select"));
+options(trackersSelect, [
+  ["on", "Use Character Tracker and World State when they’re on, and offer to turn them on"],
+  ["quiet", "Use them when they’re on, never ask"],
+  ["off", "Don’t use them"],
+]);
 const styleSelect = label(settings, "Photo style", node("select"));
 options(styleSelect, photoStyles);
 const povSelect = label(settings, "My point of view", node("select"));
@@ -2970,6 +2976,7 @@ function fillForm() {
   relayInput.value = config.relay || "";
   heat.value = config.heat || "flirty";
   styleSelect.value = config.style || "auto";
+  trackersSelect.value = config.trackers || "on";
   povSelect.value = config.pov ? "on" : "off";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
@@ -3010,6 +3017,7 @@ button(controls, "Save settings", async () => {
     relay: relayAddress(relayInput.value),
     heat: heat.value,
     style: styleSelect.value,
+    trackers: trackersSelect.value,
     pov: povSelect.value === "on",
     appearanceMode: appearanceModeSelect.value,
     initiative: initiativeSelect.value,
@@ -3210,6 +3218,116 @@ const chatSelect = label(scope, "Target chat", node("select")),
 const arenaLine = node("small");
 arenaLine.style.whiteSpace = "pre-line";
 scope.append(arenaLine);
+// ---------- Marinara’s own trackers (Character Tracker, World State) ----------
+// In Roleplay and Game chats Marinara can run Character Tracker (each present character’s outfit, mood and look) and
+// World State (date, time, weather, location) after every reply. Their latest snapshot is at GET /chats/:id/game-state.
+// When they are on, the writer gets that snapshot as the current truth, so pictures match what the story model is told.
+// config.trackers: "on" (use them, offer to turn them on), "quiet" (use them, never ask), "off".
+const trackerAgents = [["character-tracker", "Character Tracker"], ["world-state", "World State"]];
+let agentTypesCache = { at: 0, types: null };
+async function marinaraAgentTypes() {
+  if (agentTypesCache.types && Date.now() - agentTypesCache.at < 300000) return agentTypesCache.types;
+  try {
+    const list = await host("/agents");
+    const rows = Array.isArray(list) ? list : Array.isArray(list?.agents) ? list.agents : [];
+    agentTypesCache = { at: Date.now(), types: new Set(rows.map((a) => String(a?.type || a?.id || ""))), names: new Map(rows.filter((a) => a?.name).map((a) => [String(a.type || a.id), String(a.name)])) };
+  } catch { agentTypesCache = { at: Date.now(), types: null, names: new Map() }; }
+  return agentTypesCache.types;
+}
+// Which trackers this chat runs, which it could run, and which are not installed in Marinara.
+async function trackerStatus(chat) {
+  if (!chat || (await chatArena(chat)) === "conversation") return { applies: false };
+  const meta = parse((await host("/chats/" + enc(chat))).metadata, {});
+  const active = new Set(Array.isArray(meta.activeAgentIds) ? meta.activeAgentIds : []);
+  const types = await marinaraAgentTypes();
+  const on = trackerAgents.filter(([id]) => meta.enableAgents && active.has(id));
+  const off = trackerAgents.filter(([id]) => !(meta.enableAgents && active.has(id)));
+  const notInstalled = types ? off.filter(([id]) => !types.has(id)) : [];
+  // Turning agents on for the chat also starts the other agents already listed for it (Illustrator is left out).
+  const alsoStarts = meta.enableAgents ? [] : [...active].filter((id) => id !== "illustrator" && !trackerAgents.some(([t]) => t === id))
+    .map((id) => agentTypesCache.names?.get(id) || id.replace(/-/g, " ").replace(/\b\w/, (c) => c.toUpperCase()));
+  return { applies: true, enabled: Boolean(meta.enableAgents), active, on, off, notInstalled, alsoStarts };
+}
+function trackerSummary(st) {
+  if (!st?.applies) return "";
+  return "Marinara trackers: " + trackerAgents.map(([id, name]) => name + " " + (st.on.some(([x]) => x === id) ? "on" : st.notInstalled.some(([x]) => x === id) ? "not installed" : "off")).join(", ") +
+    (config.trackers === "off" ? " (not used: Settings)" : "");
+}
+async function turnOnTrackers(chat) {
+  const st = await trackerStatus(chat);
+  const add = st.off.filter(([id]) => !st.notInstalled.some(([x]) => x === id)).map(([id]) => id);
+  if (!add.length) return st;
+  const ids = [...new Set([...st.active, ...add])].filter((id) => st.enabled || id !== "illustrator");
+  await host("/chats/" + enc(chat) + "/metadata", "PATCH", { enableAgents: true, activeAgentIds: ids });
+  trackerCache.delete(chat);
+  logStep(shortChat(chat) + ": turned on " + add.map((id) => trackerAgents.find(([x]) => x === id)[1]).join(" and ") + " in Marinara" + (st.alsoStarts.length ? " (agents were off; this also starts " + st.alsoStarts.join(", ") + ")" : ""));
+  return trackerStatus(chat);
+}
+// The latest tracker snapshot, shaped for the writer. Character Tracker runs after the reply, so when the snapshot is
+// still for an earlier message, wait a little for it (up to about 6 seconds).
+const trackerCache = new Map();
+const trackerUsed = new Set();
+async function trackerSnapshot(chat, latestId = "") {
+  if (!chat || config.trackers === "off" || (await chatArena(chat)) === "conversation") return undefined;
+  const hit = trackerCache.get(chat);
+  if (hit && Date.now() - hit.at < 15000 && (!latestId || hit.messageId === latestId)) return hit.value;
+  let gs = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try { gs = await host("/chats/" + enc(chat) + "/game-state"); } catch { gs = null; }
+    gs = gs?.data && !gs.presentCharacters ? gs.data : gs;
+    if (!gs || !latestId || gs.messageId === latestId || attempt === 2) break;
+    await sleep(3000);
+  }
+  const people = (Array.isArray(gs?.presentCharacters) ? gs.presentCharacters : []).filter((p) => p?.name).slice(0, 8)
+    .map((p) => ({ name: String(p.name), outfit: p.outfit ? String(p.outfit).slice(0, 500) : undefined, mood: p.mood ? String(p.mood).slice(0, 60) : undefined }))
+    .filter((p) => p.outfit || p.mood);
+  const place = Object.fromEntries(["location", "time", "date", "weather"].map((k) => [k, gs?.[k] ? String(gs[k]).slice(0, 200) : undefined]).filter(([, v]) => v));
+  const value = people.length || Object.keys(place).length ? {
+    note: "From Marinara’s own Character Tracker and World State. Treat these outfits, the place, time and weather as the current truth unless the latest messages change them; match the light to the time and weather.",
+    ...place, presentCharacters: people.length ? people : undefined,
+  } : undefined;
+  trackerCache.set(chat, { at: Date.now(), messageId: gs?.messageId || "", value });
+  if (value && !trackerUsed.has(chat)) { trackerUsed.add(chat); logStep(shortChat(chat) + ": using Marinara’s trackers for outfits, place, time and weather"); }
+  return value;
+}
+async function setConfig(patch) {
+  config = { ...config, ...patch };
+  await store("settings", "put", "config", config);
+}
+// Ask once per chat (per page load) to turn the trackers on, with a bar above the message box.
+const trackerAsked = new Set();
+let askEl = null;
+function askBar(text, actions) {
+  askEl?.remove();
+  askEl = node("div", undefined, "chroma-likeness-ask");
+  askEl.setAttribute("role", "dialog");
+  askEl.append(node("span", text));
+  for (const [label, act] of actions) {
+    const b = node("button", label);
+    b.type = "button";
+    b.onclick = async () => { askEl?.remove(); askEl = null; try { await act(); } catch (e) { note(e.message); logStep("Marinara trackers: " + e.message, "error"); } };
+    askEl.append(b);
+  }
+  document.body.append(askEl);
+  const composer = document.querySelector("[data-chat-composer]")?.getBoundingClientRect();
+  askEl.style.bottom = (composer?.height ? Math.max(8, innerHeight - composer.top + 8) : 96) + "px";
+}
+async function maybeAskTrackers(chat) {
+  if (!chat || config.trackers === "off" || config.trackers === "quiet" || trackerAsked.has(chat) || (config.trackerSkip || []).includes(chat)) return;
+  trackerAsked.add(chat);
+  const st = await trackerStatus(chat).catch(() => null);
+  if (!st?.applies || !st.off.length) return;
+  const names = st.off.map(([, n]) => n).join(" and ");
+  const never = ["Never ask", async () => { await setConfig({ trackers: "quiet" }); if (typeof trackersSelect !== "undefined") trackersSelect.value = "quiet"; note("Likeness won’t ask about Marinara’s trackers again (Settings → Marinara’s trackers)."); }];
+  const later = ["Not for this chat", async () => { await setConfig({ trackerSkip: [...(config.trackerSkip || []), chat].slice(-50) }); }];
+  if (st.notInstalled.length === st.off.length) {
+    askBar("📷 Likeness: pictures keep outfits, place and light more consistent with Marinara’s " + names + ". Install " + (st.off.length > 1 ? "them" : "it") + " in Marinara: Agents → Download Agents.", [["OK", async () => {}], never]);
+    return;
+  }
+  askBar("📷 Likeness: " + names + " " + (st.off.length > 1 ? "are" : "is") + " off in this chat. Turn on for more consistent outfits, place and light? They run your chat model after each reply." +
+    (st.alsoStarts.length ? " Agents are off here, so this also starts: " + st.alsoStarts.join(", ") + "." : ""),
+    [["Turn on", async () => { const after = await turnOnTrackers(chat); note(trackerSummary(after) + "."); paintArena().catch(() => {}); }], later, never]);
+}
 async function paintArena() {
   if (!chatId) { arenaLine.textContent = ""; return; }
   const arena = await chatArena(chatId), style = styleFor(arena);
@@ -3221,6 +3339,7 @@ async function paintArena() {
   const where = serverData ? "settings stored in Marinara" : "settings stored in this browser only" + (serverError ? " (" + serverError + ")" : serverStore ? "" : "; this Marinara offers extensions no storage");
   const link = await store("settings", "get", "link/" + chatId).catch(() => null);
   const last = chatStatus.get(chatId);
+  const trackers = arena === "conversation" ? "" : trackerSummary(await trackerStatus(chatId).catch(() => null));
   arenaLine.textContent = [
     "Detected: " + arenaNames[arena] + " chat · " + {
       phone: "phone-photo style", scene: "story-scene style (phone shots only when the story has one)",
@@ -3229,6 +3348,7 @@ async function paintArena() {
     "Status: " + watching + " · " + pictures + ".",
     keys + " · " + where + ".",
     link ? "Scene from a Chat: outfits and mood carried over; they go back when the scene ends." : "",
+    trackers ? trackers + "." : "",
     charGalleryProblem ? "Character Gallery: Marinara refused the last upload (" + charGalleryProblem + ")." : "",
     last ? "Last reply (" + new Date(last.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "): " + last.text : "",
   ].filter(Boolean).join("\n");
@@ -3418,7 +3538,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     model:modelFor("writer"),max_tokens:photosSeen>1 ? 2400 : 1100,temperature:0.3,
     messages:[{role:"system",content:
       opener + ' Return JSON only: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood.' + multiRule + ' If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
-    {role:"user",content:JSON.stringify({localTime:localTime(),roster,conversation})}]
+    {role:"user",content:JSON.stringify({localTime:localTime(),roster,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
   });
   let plan=replyJson(response,"pictured");
   if (!Array.isArray(plan?.pictured)) {
@@ -3565,6 +3685,7 @@ async function pollContext(w, chat = w?.chat, force = false) {
   const photosSeen=Math.max(replyCount,userCount);
   const roster=await chatCast(chat);
   const state=await sceneState(chat);
+  maybeAskTrackers(chat).catch(()=>{});
   logStep(shortChat(chat) + ": asking " + (modelFor("writer") || "the writing model") + " what to picture" + (photoTaken ? " (a photo is being taken in the story)" : "") + (userAsked ? " (you asked for a photo)" : "") + (photosSeen > 1 ? " (" + photosSeen + " photos mentioned)" : ""));
   let plan=await planPicture(turns,roster,state,chat,force,photoTaken,photosSeen);
   logStep(shortChat(chat) + ": decision · " + (plan?.people?.length ? "picture " + plan.people.map(c=>c.name).join(" + ") + (plan.unprompted ? " (unprompted)" : "") + " · " + String(plan.scene || "").slice(0, 160) : plan?.raw===null ? "unreadable answer" : "no picture"));
@@ -4035,6 +4156,7 @@ button(create, "Draft from recent chat (1 text call)", async () => {
             pictured: people.map((p) => p.name),
             localTime: localTime(),
             currentOutfits: outfitsByName(state, people),
+            marinaraTrackers: await trackerSnapshot(chatId).catch(() => undefined),
             previousPictureScene:previousScene||"",
             appearance: config.appearanceMode === "guess" ? "" : c.appearance,
             recentChat: turns,
@@ -4213,7 +4335,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
   note("Planning a " + count + "-photo set…");
   const plan = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'Plan a set of ' + count + (ctx.arena === "conversation" ? ' photos sent one after another in this moment.' : ' pictures that follow this story moment as it unfolds, like frames of one scene.') + (dare ? ' The set answers this dare, playfully and fully within the tone: "' + dare.slice(0, 300) + '". Add "caption": one short line she sends with the set, in her voice.' : '') + ' Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>"}],"framing":"portrait|landscape|square",' + stateContract + '}. Same people, same place and lighting throughout. The set builds: each photo is a little bolder than the last (pose, framing, how much the outfit reveals), ending on the strongest image the tone allows. Repeat the location and outfit details in every scene so each stands alone. ' + wardrobeRule + ' Report the outfits as they are after the last photo. Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, currentOutfits: outfitsByName(state, people), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
+    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, currentOutfits: outfitsByName(state, people), marinaraTrackers: await trackerSnapshot(id).catch(() => undefined), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
   ] }));
   const shots = (Array.isArray(plan?.shots) ? plan.shots : []).filter((s) => typeof s?.scene === "string" && s.scene.trim()).slice(0, count);
   if (shots.length < 2) throw Error("The writing model did not return a usable photo set. Try again or choose another writer.");
@@ -5195,7 +5317,7 @@ marinara.onCleanup(() => {
   document.removeEventListener("pointerover", hover, true);
   window.removeEventListener("scroll", hide, true);
   if (previewUrl) URL.revokeObjectURL(previewUrl);
-  feedbackToast.remove();inline.remove();
+  feedbackToast.remove();inline.remove();askEl?.remove();
   panel.remove();
   document.getElementById("chroma-likeness-wardrobe")?.remove();
   launcher.remove();
