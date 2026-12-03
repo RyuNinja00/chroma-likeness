@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.8.0";
+const manifestVersion = "3.8.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -1521,7 +1521,7 @@ function withoutSelfieNote(text) {
 const hairWear = /\b(?:clips?|pins?|barrettes?|scrunchies?|ribbons?|bows?|headbands?|hair ?bands?|hair ?ties?|combs?|tiaras?|crowns?|flowers?|veils?|nets?|wraps?|scarf|scarves|bandanas?|hats?|beads?|jewel(?:s|ry|led)?|ornaments?|accessor(?:y|ies))\b/i;
 const identityWords = /\b(?:blond(?:e)?|brunette|redhead|freckles?|beauty marks?|birthmarks?|babyface|wolf[ -]?cut|bangs|hairstyle|haircut|button nose|(?:round|oval|square|heart-shaped) face|(?:blue|green|hazel|brown|doe) eyes)\b/gi;
 // Colour and length words just before "hair" or "eyes" ("long ash-brown hair", "grey eyes"): the heart decides those.
-const lookBeforeHair = /\b(?:(?:long|short|shoulder-length|waist-length|wavy|curly|straight|silky|thick|messy|dark|light|ash|ashy|jet|raven|chestnut|auburn|ginger|copper|strawberry|platinum|silver|grey|gray|white|golden|honey|sandy|dirty|black|brown|red|pink|blue|purple|green|teal|lavender|dyed|ombre|highlighted|blond(?:e)?)[- ,]*)+(?=(?:hair|eyes)\b)/gi;
+const lookBeforeHair = /\b(?:(?:long|short|shoulder-length|waist-length|wavy|curly|straight|silky|thick|messy|dark|light|ash|ashy|jet|raven|chestnut|auburn|ginger|copper|strawberry|platinum|silver|grey|gray|white|golden|honey|sandy|dirty|black|brown|red|pink|blue|purple|green|teal|lavender|dyed|ombre|highlighted|blond(?:e)?)[- ,]*)+(?=(?:hair|eyes)\b(?![- ]?(?:ties?|clips?|pins?|bands?|bows?|ribbons?|scrunchies?|accessor)))/gi;
 // The scene for an edit: every clause stays (poses that touch the hair included); only the words that would
 // contradict the hearted look (hair colour, haircut, eye colour, face shape) come out, and commas are kept.
 function editScene(scene) {
@@ -1533,7 +1533,7 @@ function editScene(scene) {
       .filter((part) => part && !leftover.test(part.replace(/[.!?;]+$/, ""))).join(", "))
     .filter((sentence) => sentence && !/^[.!?;]+$/.test(sentence))
     .map((sentence) => sentence.replace(/^([a-z])/, (c) => c.toUpperCase()).replace(/[,;\s]+$/, ""))
-    .join(" ").replace(/([^.!?])$/, "$1.").replace(/^\.$/, "");
+    .join(" ").replace(/([^.!?…])$/, "$1.").replace(/^\.$/, "");
 }
 // ---------- Model-aware prompting ----------
 // Picture models read prompts differently, so Likeness picks a prompt style from the chosen model:
@@ -1571,12 +1571,26 @@ function takesNegative(model) {
   return Object.keys(catalog.schemas.get(model)?.properties || {}).some((n) => /negative/i.test(n));
 }
 const leaveOutLine = "Leave out: text, captions, watermarks, logos, borders, and anyone not described.";
+// Pictures that continue from an earlier picture ("Another", "More!", the next photo of a set) send that picture as
+// image 1 so its place, light and outfit carry over. Their edit prompt keeps those instead of discarding them.
+const followOnRefs = new WeakSet();
+function followOn(blob) {
+  if (blob) followOnRefs.add(blob);
+  return blob;
+}
 // Edit prompt for a hearted picture of one person. "roles" is the line that gives images 2 and up their jobs.
-function referenceEditPrompt(scene, traits, family = "instruct", roles = "", model = "") {
+function referenceEditPrompt(scene, traits, family = "instruct", roles = "", model = "", continuing = false) {
   const sceneText = editScene(scene);
   const img = family === "seedream" ? "Image" : "image";
   const look = traits ? " Appearance to match: " + String(traits).trim().replace(/\.$/, "") + "." : "";
   const leaveOut = model && takesNegative(model) ? "" : leaveOutLine;
+  if (continuing) return [
+    "Create the next photo of the same moment as " + img + " 1, as described below.",
+    roles,
+    sceneText && "Scene: " + sceneText,
+    "Keep the same person as in " + img + " 1 (face, eyes, hair colour, haircut, body type and permanent markings), and keep " + img + " 1’s place, lighting and outfit wherever the scene does not change them. Take the new pose, expression and camera framing from the scene." + look,
+    leaveOut,
+  ].filter(Boolean).join(" ");
   if (family === "qwen") return [
     "Use " + img + " 1 for the person’s identity: keep the same face, eyes, nose, skin, hair colour, haircut and build." + look,
     roles,
@@ -1722,7 +1736,7 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
     for (const [i, o] of (pair.outfits || []).entries()) if (o?.blob && left > 0) { extras.push({ ...o, who: i ? pair.second : pair.first }); left--; }
   }
   const firstExtra = (pair ? 3 : 2) + moreHearts.length;
-  const heartNote = moreHearts.length ? "Images 1 to " + (1 + moreHearts.length) + " all show the same person from different angles: use them together for the face, hair and build." : "";
+  const heartNote = moreHearts.length ? "Images 1 " + (moreHearts.length > 1 ? "to " : "and ") + (1 + moreHearts.length) + " all show the same person from different angles: use them together for the face, hair and build." : "";
   const outfitNote = extras.map((o, i) => "Image " + (firstExtra + i) + " shows the outfit" + (o.who ? " for " + o.who : "") + " (" + o.title + "): copy only its clothing, shoes and accessories" +
     (o.who ? " onto " + o.who : "") + "; faces, hair and builds come from " + (pair ? "images 1 and 2" : "image 1") + "." + (o.notes?.length ? " Get these right: " + o.notes.slice(0, 4).join("; ") + "." : "")).join(" ");
   // The prompt style follows the chosen model (see promptFamily): Seedream, Qwen, repaint models and others each
@@ -1742,7 +1756,7 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
     ].filter(Boolean).join("\n") : reference && !raw && family === "restyle"
       ? restylePrompt(sceneText, t1)
       : reference && !raw
-      ? referenceEditPrompt(sceneText, t1, family, roles, model)
+      ? referenceEditPrompt(sceneText, t1, family, roles, model, followOnRefs.has(reference))
       : !raw && noNegative && (family === "zimage" || family === "seedream")
       ? sceneText.replace(/[.\s]*$/, ".") + " " + leaveOutLine
       : sceneText;
@@ -2421,7 +2435,7 @@ async function anotherShot(row, characterId) {
     { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), currentOutfits: outfitsByName(state, [c]), recentChat: await chatText(chat).catch(() => "") }) },
   ] }));
   if (typeof json?.scene !== "string" || !json.scene.trim()) throw Error("The writing model did not describe a next shot.");
-  const result = await render(composeScene(json.scene, json.shot, ctx), await getPicture(path), framingFor(json, ctx), undefined, savedModel(true), traitsForEdit(heartRef), null, false, json.scene);
+  const result = await render(composeScene(json.scene, json.shot, ctx), followOn(await getPicture(path)), framingFor(json, ctx), undefined, savedModel(true), traitsForEdit(heartRef), null, false, json.scene);
   const next = await absorbState(chat, [c], json);
   const locked = shouldLock(next?.mood || state.mood);
   await deliver(chat, c.owner || c.id, [result], [c.id], [locked]);
@@ -3497,7 +3511,7 @@ async function pictureSeveral(chat, turns, plan, wanted, { first, second, refs, 
     try {
       const r = await render(scene, anchor, framingFor(plan.raw, ctx), undefined, undefined, anchorTraits, pair, false, photoNote || shots[i].scene, anchor === refs[0]?.blob ? outfitRef : null, second || anchor !== refs[0]?.blob ? [] : refs[0]?.extras?.map((e) => e.blob));
       results.push(r);
-      if (!anchor) { anchor = r.blob; anchorTraits = ""; }
+      if (!anchor) { anchor = followOn(r.blob); anchorTraits = ""; }
     } catch (e) {
       logStep(shortChat(chat) + ": photo " + (i + 1) + " of " + shots.length + " failed: " + e.message, "warn");
       if (!results.length && i === shots.length - 1) throw e;
@@ -3603,7 +3617,7 @@ async function pollContext(w, chat = w?.chat, force = false) {
   const previous = plan.continues && !second ? await lastLikenessPicture(turns) : null;
   if (previous?.path) {
     const ctx={...plan.ctx,tags:false};
-    const result=await render(composeScene(plan.scene,plan.shot,ctx),await getPicture(previous.path),framingFor(plan.raw,ctx),undefined,savedModel(true),traitsForEdit(refs[0]),null,false,plan.scene);
+    const result=await render(composeScene(plan.scene,plan.shot,ctx),followOn(await getPicture(previous.path)),framingFor(plan.raw,ctx),undefined,savedModel(true),traitsForEdit(refs[0]),null,false,plan.scene);
     if (!await stillCurrent()) { await upload(chat,result); return; }
     const locked=shouldLock(next?.mood || state.mood);
     await deliver(chat,latest.characterId || first.owner || first.id,[result],[first.id],[locked]);
@@ -4211,7 +4225,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
     const scene = composeScene(shots[i].scene, shots[i].shot, anchor ? { ...ctx, tags: false } : ctx);
     const r = await render(anchor ? scene : await withIdentity(c, ref, scene), anchor, framingFor(plan, ctx), undefined, undefined, anchorTraits, pair, false, shots[i].scene);
     results.push(r);
-    if (!anchor) { anchor = r.blob; anchorTraits = ""; }
+    if (!anchor) { anchor = followOn(r.blob); anchorTraits = ""; }
   }
   const next = await absorbState(id, people, plan);
   const lockLast = shouldLock(next?.mood || state.mood);
