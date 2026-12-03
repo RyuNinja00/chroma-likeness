@@ -219,7 +219,7 @@ async def main():
         prompt = g["4"]["inputs"]["text"]
         print("  graph:", kinds.count("LoadImage"), "refs ·", sampler, "· cfg", guider["cfg"], "·", prompt[:160])
         check("hearted picture: main + extra heart as references 1-2, Klein edit settings", kinds.count("LoadImage") == 2 and kinds.count("ReferenceLatent") == 4 and sampler["steps"] == 4 and guider["cfg"] == 2 and "IPAdapterAdvanced" not in kinds and not validate(g))
-        check("Klein prompt: adult anchor, reference instructions, anatomy line", prompt.startswith("All people shown are adults.") and "Images 1 to 2 all show the same person" in prompt and prompt.endswith("two hands with five fingers each, in natural proportions."), prompt[:200])
+        check("Klein prompt: adult anchor, reference instructions, anatomy line", prompt.startswith("All people shown are adults.") and "Images 1 and 2 all show the same person" in prompt and prompt.endswith("two hands with five fingers each, in natural proportions."), prompt[:200])
         neg = g["5"]["inputs"].get("text", "")
         check("Klein negative prompt sent (anatomy + minors)", g["5"]["class_type"] == "CLIPTextEncode" and "extra heads" in neg and "duplicate body" in neg and "underage" in neg, neg)
         await sel("FLUX.2 Klein · quality").select_option("detailed"); await click("Save settings", 1200)

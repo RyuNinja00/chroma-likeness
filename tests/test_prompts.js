@@ -37,8 +37,8 @@ async function runwareImage(...a){globalThis.RUNWARE_CALLS=(globalThis.RUNWARE_C
 async function spicyImage(prompt,model,ratio,w,h,refs){sent={prompt,refs};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 `;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
-  grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
+eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + line("const followOnRefs") + grab("function followOn") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
+  grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.FO=followOn;globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
 const RW = { meta: (m) => eval("runwareCatalog").meta.get(m) };
 const pic = (t) => new Blob([t]);
 const tag = (b) => b && b.size ? b.text() : "";
@@ -50,6 +50,8 @@ const tag = (b) => b && b.size ? b.text() : "";
   const pose = S("Mia sits on the edge of the bed, running her fingers through her long ash-brown hair, wearing a red silk slip dress with lace trim, warm lamp light from the left");
   check("pose that touches the hair is kept", /running her fingers through her hair/.test(pose) && !/ash-brown|long/.test(pose), pose);
   check("scene keeps its commas, not fragments", /edge of the bed, running/.test(pose) && /slip dress with lace trim, warm lamp/.test(pose), pose);
+  check("colour of a hair accessory kept", /a black hair tie/.test(S("She wears a black hair tie and long red hair")) && !/red hair/.test(S("She wears a black hair tie and long red hair")), S("She wears a black hair tie and long red hair"));
+  check("no stray full stop after …", !/…\./.test(S("She walks along the beach…")), S("She walks along the beach…"));
   check("colour-only clause dropped", S("A red dress, grey eyes, soft light") === "A red dress, soft light.", S("A red dress, grey eyes, soft light"));
   // Prompt style follows the chosen model.
   catalog.meta.set("bytedance/seedream-5.5/edit", { edit: true, maxInputs: 10, name: "Seedream 5.5 Edit" });
@@ -158,6 +160,11 @@ const tag = (b) => b && b.size ? b.text() : "";
   check("shortened seedream prompt keeps its shape", sent.prompt.length <= 1500 && ["Create a new photo of the person in Image 1", "Keep from Image 1 only", "Do not copy Image 1", "Leave out:", "ash-brown wolf cut", "shows the outfit"].every((k) => sent.prompt.includes(k)), "length " + sent.prompt.length + " " + sent.prompt.slice(0, 200));
   check("POV note survives shortening", /looking down at her kneeling in front of you\. First-person point-of-view photo/.test(sent.prompt), sent.prompt.slice(sent.prompt.indexOf("Scene:"), sent.prompt.indexOf("Keep from")).slice(-220));
 
+  // Continuing from an earlier picture keeps its place, light and outfit instead of discarding them.
+  await R("Alex leans closer on the same sofa, smiling", FO(pic("previous")), "3:4", undefined, "seedream", "", null, false, "", null, []);
+  check("follow-on picture keeps place, light and outfit", /next photo of the same moment as Image 1/.test(sent.prompt) && /keep Image 1’s place, lighting and outfit/.test(sent.prompt) && !/Do not copy/.test(sent.prompt), sent.prompt);
+  await R("Alex at the gala", pic("main"), "3:4", undefined, "seedream", "", null, false, "", null, [pic("x1")]);
+  check("heart picture still discards the heart's setting", /Do not copy Image 1/.test(sent.prompt) && /Images 1 and 2 all show/.test(sent.prompt), sent.prompt.slice(0, 200));
   // My point of view.
   check("POV writer rule only when on", /first-person POV/.test(PR({ arena: "roleplay" })) && /in person/.test(PR({ arena: "conversation" })));
   const pv = SS("first-person POV, looking down at her kneeling in front of you", { style: "scene" });
