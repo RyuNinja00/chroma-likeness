@@ -22,6 +22,7 @@ catalog.meta.set("zrestyle", { edit: true });
 catalog.schemas.set("zrestyle", { properties: { prompt: { type: "string" }, image_url: { type: "string" }, resolution: { type: "string", enum: ["1k", "1.5k"], default: "1k" }, strength: { type: "number", minimum: 0, maximum: 1, default: 0.8 }, seed: { type: "integer" }, loras: { type: "array" } } });
 catalog.meta.set("three", { edit: true });
 catalog.schemas.set("three", { properties: { prompt: { type: "string" }, image_urls: { type: "array", maxItems: 3 } } });
+const ouCatalog = { meta: new Map() };
 const env = `
 const adultAnchor="All people shown are adults.";
 function modelMeta(m){return catalog.meta.get(m)} function savedModel(){return "seedream"} function imageKey(){return "k"} function wantsTags(){return false}
@@ -35,15 +36,26 @@ async function runwareImage(...a){globalThis.RUNWARE_CALLS=(globalThis.RUNWARE_C
 async function spicyImage(prompt,model,ratio,w,h,refs){sent={prompt,refs};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 `;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + grab("function referenceEditPrompt") + grab("function refCapacity") + grab("function soloPlan") + line("const restyleStrength") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
-  grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + ";globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
+eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + line("const restyleStrength") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
+  grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + ";globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
 const RW = { meta: (m) => eval("runwareCatalog").meta.get(m) };
 const pic = (t) => new Blob([t]);
 const tag = (b) => b && b.size ? b.text() : "";
 (async () => {
   // Hair accessories survive, hair colour and haircut words do not.
   const e = E("She wears a red silk gown, a gold clip in her blonde hair, a wolf cut, green eyes, a ribbon in her hair", "");
-  check("hair accessories kept", e.includes("gold clip in her hair") && e.includes("ribbon in her hair") && !/blonde|wolf cut|green eyes/.test(e.slice(e.indexOf("Scene changes"))));
+  check("hair accessories kept", e.includes("gold clip in her hair") && e.includes("ribbon in her hair") && !/blonde|wolf cut|green eyes/.test(e.slice(e.indexOf("Scene:"), e.indexOf("Keep from"))), e);
+  // Regression: a clause that only mentions the hair used to be dropped whole, losing the pose.
+  const pose = S("Mia sits on the edge of the bed, running her fingers through her long ash-brown hair, wearing a red silk slip dress with lace trim, warm lamp light from the left");
+  check("pose that touches the hair is kept", /running her fingers through her hair/.test(pose) && !/ash-brown|long/.test(pose), pose);
+  check("scene keeps its commas, not fragments", /edge of the bed, running/.test(pose) && /slip dress with lace trim, warm lamp/.test(pose), pose);
+  check("colour-only clause dropped", S("A red dress, grey eyes, soft light") === "A red dress, soft light.", S("A red dress, grey eyes, soft light"));
+  // Prompt style follows the chosen model.
+  catalog.meta.set("bytedance/seedream-5.5/edit", { edit: true, maxInputs: 10, name: "Seedream 5.5 Edit" });
+  catalog.meta.set("alibaba/z-image-spicy-pro/text-to-image", { gen: true });
+  check("styles by model", F("bytedance/seedream-5.5/edit", true) === "seedream" && F("qwenspicy", true) === "qwen" && F("zrestyle", true) === "restyle" && F("single", true) === "instruct" && F("alibaba/z-image-spicy-pro/text-to-image", false) === "zimage",
+    [F("bytedance/seedream-5.5/edit", true), F("qwenspicy", true), F("zrestyle", true), F("single", true), F("alibaba/z-image-spicy-pro/text-to-image", false)].join());
+  check("writer told how each model reads", /light source and its direction/.test(H("seedream")) && /repaints/.test(H("restyle")) && H("natural") === "");
 
   // Model limits, as shown in Settings.
   check("seedream limit", K("seedream").max === 10 && K("seedream").stated, C("seedream"));
@@ -57,6 +69,8 @@ const tag = (b) => b && b.size ? b.text() : "";
   const order = await Promise.all(sent.refs.map(tag));
   check("10-picture model sends main, extra, extra, outfit", JSON.stringify(order) === JSON.stringify(["main", "x1", "x2", "outfit"]) && r.refsSent === 4, order.join(","));
   check("prompt names the extra hearts and the outfit image", sent.prompt.includes("Images 1 to 3 all show the same person") && sent.prompt.includes("Image 4 shows the outfit"));
+  const p = sent.prompt;
+  check("seedream: task first, then image jobs, scene, keep list, leave-out", p.indexOf("Create a new photo of the person in Image 1") < p.indexOf("Images 1 to 3") && p.indexOf("Image 4 shows") < p.indexOf("Scene: Alex at the gala") && p.indexOf("Scene:") < p.indexOf("Keep from Image 1 only") && p.indexOf("Do not copy Image 1") < p.indexOf("Leave out:"), p);
 
   // A 3-picture model: main + 1 extra + outfit (2nd extra skipped).
   await R("Alex at the gala", pic("main"), "3:4", undefined, "three", "", null, false, "", outfit, [pic("x1"), pic("x2")]);
@@ -72,13 +86,21 @@ const tag = (b) => b && b.size ? b.text() : "";
   const q2 = B("qwenspicy", catalog.schemas.get("qwenspicy"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("seed changes between pictures", q.seed !== q2.seed);
   await R("Alex in a hotel bed at night, lying on her side", pic("main"), "3:4", undefined, "qwenspicy", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
-  check("qwen edit spicy gets the edit instructions and one picture", sent.refs.length === 1 && /Edit the supplied reference photo/.test(sent.prompt), sent.prompt.slice(0, 120));
+  check("qwen edit spicy gets short identity-first instructions and one picture", sent.refs.length === 1 && /^All people shown are adults\. Use image 1 for the person’s identity/.test(sent.prompt) && /Appearance to match: blonde hair, green eyes/.test(sent.prompt) && /lying on her side/.test(sent.prompt), sent.prompt);
   // Z-Image restyle: strength set, prompt describes the photo instead of edit instructions.
   const z = B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("restyle strength sent", z.strength === 0.75 && !("loras" in z) && !("width" in z), JSON.stringify(z));
   await R("Alex in a hotel bed at night", pic("main"), "3:4", undefined, "zrestyle", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
-  check("restyle prompt describes the photo", sent.refs.length === 1 && !/Edit the supplied/.test(sent.prompt) && /The person: blonde hair/.test(sent.prompt) && /Photo: Alex in a hotel bed/.test(sent.prompt), sent.prompt);
+  check("restyle prompt describes the photo", sent.refs.length === 1 && !/Create a new photo|Keep from/.test(sent.prompt) && /same person as in the source picture, blonde hair, green eyes\. Alex in a hotel bed at night\./.test(sent.prompt) && /no text, watermark/.test(sent.prompt), sent.prompt);
   check("restyle note under the model", /repaints the main heart/.test(C("zrestyle")), C("zrestyle"));
+  // A model with a negative prompt input gets no leave-out line; a Seedream generation without one does.
+  catalog.schemas.set("negmodel", { properties: { prompt: { type: "string" }, negative_prompt: { type: "string" }, image_url: { type: "string" } } });
+  catalog.meta.set("negmodel", { edit: true });
+  await R("Alex at the gala", pic("main"), "3:4", undefined, "negmodel", "", null, false, "", null, []);
+  check("negative-prompt model: no leave-out line", !/Leave out:/.test(sent.prompt) && /Create a new photo of the person in image 1/.test(sent.prompt), sent.prompt);
+  catalog.meta.set("bytedance/seedream-5.0-pro/text-to-image", { gen: true });
+  await R("Alex at the gala", null, "3:4", undefined, "bytedance/seedream-5.0-pro/text-to-image", "", null, false, "", null, []);
+  check("seedream generation gets a leave-out line", /Alex at the gala\. Leave out: text/.test(sent.prompt), sent.prompt);
   // A single-picture model never gets more than the main heart, and two-person pictures are refused.
   await R("Alex at the gala", pic("main"), "3:4", undefined, "single", "", null, false, "", outfit, [pic("x1"), pic("x2")]);
   check("single-picture model sends only the main heart", sent.refs.length === 1 && !sent.prompt.includes("Image 2"));
@@ -89,6 +111,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   // Two people on a 3-picture model: both hearts, one outfit picture.
   await R("Alex and Sam at the gala", pic("a"), "4:3", undefined, "three", "", { first: "Alex", second: "Sam", blob: pic("b"), traits: "", outfits: [{ blob: pic("o1"), title: "Gown" }, { blob: pic("o2"), title: "Tux" }] });
   check("pair on 3-picture model", JSON.stringify(await Promise.all(sent.refs.map(tag))) === JSON.stringify(["a", "b", "o1"]));
+  check("pair prompt: who is who first, outfit job, then scene and limits", sent.prompt.indexOf("Image 1 is Alex") < sent.prompt.indexOf("Image 3 shows the outfit") && /not from the reference pictures/.test(sent.prompt) && /Leave out:/.test(sent.prompt), sent.prompt);
 
   // Over the prompt limit: learned likeness details and outfit notes survive, the scene is shortened.
   const traits = "Long base appearance notes about her face and body. ".repeat(10) + "Match these details of the reference especially closely: hair: ash-brown wolf cut; eyes: brown";
@@ -104,6 +127,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   check("outfit reference chosen with ♡ stays", (await O("ch1", { key: "k", picture: "/p/a", pictureChosen: true, pictures: ["/p/a", "/p/b"] }, likes)) === "/p/a");
   // Runware: limits come from Likeness’s list of Runware models; unknown ids get 1 to be safe.
   globalThis.PROV = "runware";
+  check("runware seedream 5.5 listed", K("bytedance:seedream@5.5").max === 10 && K("bytedance:seedream@5.5").stated);
   check("runware seedream 5.0 pro limit", K("bytedance:seedream@5.0-pro").max === 10 && K("bytedance:seedream@5.0-pro").stated);
   check("runware qwen edit takes 1", K("runware:108@20").max === 1);
   check("runware text-only model takes none", K("runware:101@1").max === 0, C("runware:101@1"));
