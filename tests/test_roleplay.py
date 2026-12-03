@@ -45,6 +45,7 @@ MODELS = [
 ]
 state = {"char": {"name": "Alex", "extensions": {"imageAppearance": "Original look from the card", "imageAppearanceEnabled": True}},
          "gallery": [], "tasks": {}, "log": [], "inputs": [], "puts": [], "planner": "photo",
+         "meta2": {"activeAgentIds": ["illustrator", "prose-guardian"]}, "metaPatches": [],
          "messages": [
                 {"id": "m3", "role": "assistant", "characterId": "ch1", "content": "*laughs* Fine, here's one from the bar. Black lace, just for you.", "createdAt": "2026-11-18T10:03"},
                 {"id": "m1", "role": "user", "content": "How's the party?", "createdAt": "2026-11-18T10:01"},
@@ -64,7 +65,13 @@ async def handle(route):
         path = url[len("http://localhost:7860/api"):]
         if path == "/chats": return await j(route, [{"id": "c1", "name": "DM chat", "characterIds": '["ch1"]', "mode": "conversation"}, {"id": "c2", "name": "Story", "characterIds": '["ch1"]', "mode": "roleplay"}])
         m = re.match(r"^/chats/(c\d)$", path)
-        if m: return await j(route, {"id": m.group(1), "characterIds": '["ch1"]', "mode": "conversation" if m.group(1) == "c1" else "roleplay", "connectionId": "n1", "metadata": "{}"})
+        if m: return await j(route, {"id": m.group(1), "characterIds": '["ch1"]', "mode": "conversation" if m.group(1) == "c1" else "roleplay", "connectionId": "n1", "metadata": json.dumps(state["meta2"]) if m.group(1) == "c2" else "{}"})
+        if path == "/agents": return await j(route, [{"id": "a1", "type": "character-tracker"}, {"id": "a2", "type": "world-state"}, {"id": "a3", "type": "prose-guardian", "name": "Prose Guardian"}])
+        if path == "/chats/c2/metadata" and req.method == "PATCH":
+            body = json.loads(req.post_data); state["metaPatches"].append(body); state["meta2"].update(body); return await j(route, {"ok": True})
+        if path == "/chats/c2/game-state":
+            return await j(route, {"messageId": "old", "location": "Rooftop bar", "time": "23:40", "weather": "light rain",
+                                   "presentCharacters": [{"characterId": "ch1", "name": "Alex", "outfit": "emerald silk dress, gold heels", "mood": "playful", "appearance": "x"}]})
         path = re.sub(r"/(chats|gallery)/c2", r"/\1/c1", path)
         if path == "/connections": return await j(route, [
             {"id": "s1", "name": "SpicyAPI images", "provider": "image_generation", "model": "bytedance/seedream-5.0-pro/edit", "baseUrl": "https://api.spicyapi.ai/api/v1"},
@@ -184,6 +191,7 @@ async def chat_reply(route, req):
                 reply = "She sways slowly toward the camera, biting her lip; the camera pushes in."
             elif "Decide if a new photo" in sysmsg or "Decide if the latest story beat" in sysmsg:
                 conv = json.loads(b["messages"][1]["content"])["conversation"]
+                state["log"].append("PLANNER trackers: %s" % json.dumps(json.loads(b["messages"][1]["content"]).get("marinaraTrackers")))
                 state["log"].append("planner last turn: " + conv[-1]["text"][:30] + " | tone: " + sysmsg.split("Scene tone: ")[-1][:40])
                 state["log"].append("planner roster outfit: %s | initiative rule: %s" % (json.loads(b["messages"][1]["content"])["roster"][0].get("currentOutfit"), "on her own" in sysmsg))
                 mode = state["planner"]
@@ -246,6 +254,20 @@ async def main():
         print("OUTPUT:", await page.evaluate("document.querySelector('#chroma-likeness-panel output').textContent"))
         print("LOG:", state["log"][-8:])
         print("ERRORS so far:", await page.evaluate("__errors"))
+        # Marinara's trackers are off in this Roleplay chat: Likeness asks once, and Turn on switches them on
+        # (Illustrator, listed for the chat, stays off).
+        ask = page.locator(".chroma-likeness-ask")
+        ask_text = await ask.inner_text() if await ask.count() else ""
+        print("TRACKER ASK:", ask_text)
+        assert "Character Tracker and World State are off" in ask_text and "this also starts: Prose Guardian" in ask_text, "tracker question missing"
+        await ask.locator("button", has_text="Turn on").click(); await page.wait_for_timeout(1000)
+        print("META PATCH:", state["metaPatches"])
+        last_patch = state["metaPatches"][-1] if state["metaPatches"] else {}
+        assert last_patch.get("enableAgents") is True and {"character-tracker", "world-state"} <= set(last_patch.get("activeAgentIds", [])) and "illustrator" not in last_patch.get("activeAgentIds", []), "trackers not turned on correctly"
+        assert await page.locator(".chroma-likeness-ask").count() == 0, "question bar still showing"
+        seen = [l for l in state["log"] if l.startswith("PLANNER trackers:")]
+        print("PLANNER TRACKERS:", seen[-1] if seen else "none")
+        assert seen and "emerald silk dress" in seen[-1] and "light rain" in seen[-1], "writer did not get the tracker snapshot"
         toast = page.locator(".chroma-likeness-toast")
         print("TOAST:", await toast.inner_text() if await toast.is_visible() else "(none visible)")
         posted = [l for l in state["log"] if l.startswith("POSTED")]
