@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.1.1";
+const manifestVersion = "4.1.2";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -510,14 +510,23 @@ function modelMeta(model, role = "gen") {
   const learned = learnedLimit(model);
   return meta && learned ? { ...meta, maxPrompt: Math.min(meta.maxPrompt || Infinity, learned) } : meta;
 }
-// Prompt limits. Providers don’t always publish them: Qwen editors are assumed to take 1500 characters (any model
-// without a known limit and named Qwen, too), and a limit a provider states in an error (“prompt must be at most 1500
+// Prompt limits. Providers don’t always publish them. Qwen editors read about 800 tokens and quietly drop the rest
+// (Alibaba’s docs; some hosts cap them at 800 characters), so a Qwen editor with no published limit (SpicyAPI’s
+// Qwen Image Spicy Edit) is kept to 800 characters; Venice and OpenUncensored list 1500 for theirs. and a limit a provider states in an error (“prompt must be at most 1500
 // characters”) is remembered per provider and model in config.promptLimits, then the picture is made again, shorter.
+// Shorten at a whole word: “…” for text people read, nothing for prompts (a cut word confuses the model).
+function clipWords(text, n, mark = "…") {
+  text = String(text || "");
+  if (text.length <= n) return text;
+  const room = n - mark.length;
+  const cut = text.slice(0, room + 1).replace(/\s+\S*$/, "").replace(/[\s,;:–—-]+$/, "");
+  return (cut.length >= room * 0.6 ? cut : text.slice(0, room)) + mark;
+}
 function learnedLimit(model, kind = "prompt") {
   return Number(config.promptLimits?.[imageProvider() + "|" + model]?.[kind]) || 0;
 }
 function promptLimit(model, published) {
-  const guess = !published && /qwen/i.test(model) && /edit/i.test(model) ? 1500 : 0;
+  const guess = !published && /qwen/i.test(model) && /edit/i.test(model) ? 800 : 0;
   const known = [published, guess, learnedLimit(model)].filter((n) => n > 0);
   return known.length ? Math.min(...known) : 0;
 }
@@ -832,7 +841,7 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   }
   const input = {};
   const promptKey = names.find((n) => /^prompt$/i.test(n)) || names.find((n) => /prompt/i.test(n) && !/negative/i.test(n)) || "prompt";
-  input[promptKey] = String(prompt).slice(0, promptLimit(model, props[promptKey]?.maxLength) || Infinity);
+  input[promptKey] = clipWords(prompt, promptLimit(model, props[promptKey]?.maxLength) || Infinity, "");
   const negKey = names.find((n) => /negative/i.test(n) && props[n]?.type !== "boolean");
   const negative = negativePrompt();
   if (negKey && negative && !isVideo) input[negKey] = negativeFor(model, negative, props[negKey].maxLength || 2000);
@@ -952,7 +961,7 @@ async function runwareImage(prompt, model, ratio, width, height, references, key
   if (!key) throw Error("Enter your Runware key in Settings.");
   const meta = runwareCatalog.meta.get(model) || {};
   const task = {
-    taskType: "imageInference", taskUUID: uuid4(), model, positivePrompt: String(prompt).slice(0, promptLimit(model, 2900)),
+    taskType: "imageInference", taskUUID: uuid4(), model, positivePrompt: clipWords(prompt, promptLimit(model, 2900), ""),
     width, height, numberResults: 1, outputType: "dataURI", outputFormat: "JPG", includeCost: true,
   };
   if (meta.neg) task.negativePrompt = negativeFor(model, (config.negative === undefined ? defaultNegative : config.negative) || undefined);
@@ -1372,7 +1381,7 @@ async function comfyRender({ scene, reference, hearts, pair, traits, raw, model,
   const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
   const type = head[0] === 137 && head[1] === 80 ? "png" : head[0] === 255 && head[1] === 216 ? "jpeg" : String.fromCharCode(...head.slice(8)) === "WEBP" ? "webp" : "";
   if (!type || blob.size > 30 * 1024 * 1024) throw Error("ComfyUI returned an unsupported image.");
-  const shortCaption = withoutSelfieNote(caption || scene).replace(/\s+/g, " ").slice(0, 400);
+  const shortCaption = clipWords(withoutSelfieNote(caption || scene).replace(/\s+/g, " "), 400);
   return { blob: blob.slice(0, blob.size, "image/" + type), type, model, submitted: positive, cost, caption: shortCaption, refsSent: faces.length + (sides ? 2 : 0) };
 }
 // OpenUncensored: POST /v1/images/generations (text only) or /v1/images/edits (reference pictures as data URLs in
@@ -1529,7 +1538,7 @@ async function veniceImage(prompt, model, ratio, width, height, references, key)
   if (/wai-|illustrious/i.test(model) && !/masterpiece/.test(text)) text = "masterpiece, best quality, " + text;
   const max = promptLimit(model, meta.maxPrompt) || 7500;
   if (!meta.neg && !/five fingers|two hands/.test(text) && text.length + anatomyHint.length <= max) text += anatomyHint;
-  text = text.slice(0, max);
+  text = clipWords(text, max, "");
   const started = Date.now();
   const resolution = veniceResolution(model, meta);
   let blob, json;
@@ -1583,7 +1592,7 @@ async function ouImage(prompt, model, ratio, width, height, references, key) {
   if (/illustrious|wai-/i.test(model) && !/masterpiece/.test(text)) text = "masterpiece, best quality, " + text;
   const max = promptLimit(model, meta.maxPrompt) || 8000;
   if (!meta.neg && !/two hands/.test(text) && text.length + anatomyHint.length <= max) text += anatomyHint;
-  const body = { model, prompt: text.slice(0, max), n: 1, size: ouSize(width, height), response_format: "b64_json" };
+  const body = { model, prompt: clipWords(text, max, ""), n: 1, size: ouSize(width, height), response_format: "b64_json" };
   if (meta.neg) body.negative_prompt = negativeFor(model, (config.negative === undefined ? defaultNegative : config.negative) || undefined);
   const editing = Boolean(references?.length);
   if (editing) body.images = await Promise.all(references.map(async (r) => { const x = await portableImage(r); return "data:" + x.mime + ";base64," + x.bytes; }));
@@ -2184,6 +2193,19 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       submitted = compose(sceneText, ...traitsWith(each));
     }
     if (room >= 300) submitted = compose(sceneText, ...traitsWith(Infinity));
+    // Some styles add words only when there is a scene (Qwen’s “Edit image 1: …” lead-in), so the room measured
+    // above can be short: trim the scene by what is still over until it really fits, then the appearance notes.
+    for (let i = 0; submitted.length > limit && i < 6; i++) {
+      const over = submitted.length - limit + 2;
+      if (sceneText.length - over >= 120) sceneText = cutScene(sceneText, sceneText.length - over);
+      else {
+        sceneText = cutScene(sceneText, 120);
+        const people = parts.filter((x) => x.base).length || 1;
+        submitted = compose(sceneText, ...traitsWith(Math.max(0, Math.floor((limit - compose(sceneText, ...traitsWith(0)).length) / people) - 4)));
+        continue;
+      }
+      submitted = compose(sceneText, ...traitsWith(room >= 300 ? Infinity : Math.max(0, Math.floor((limit - compose(sceneText, ...traitsWith(0)).length) / (parts.filter((x) => x.base).length || 1)) - 4)));
+    }
     logStep("Prompt shortened to fit the " + limit + "-character limit of " + model + "; the " + (promptFamilyNames[family] || "prompt") + " shape was kept");
   }
   // Repaint models: how far to move from the heart depends on how much the scene changes.
@@ -2210,7 +2232,7 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
         : String.fromCharCode(...head.slice(8)) === "WEBP" ? "webp" : "";
   if (!type || blob.size > 30 * 1024 * 1024) throw Error(imageProviderNames[imageProvider()] + " returned an unsupported image.");
   // The short caption is what the chat sees as the picture's description; the full prompt stays in the Gallery.
-  const shortCaption = withoutSelfieNote(caption || clean).replace(/\s+/g, " ").slice(0, 400);
+  const shortCaption = clipWords(withoutSelfieNote(caption || clean).replace(/\s+/g, " "), 400);
   return { blob: blob.slice(0, blob.size, "image/" + type), type, model, submitted, cost, caption: shortCaption, refsSent: sentRefs.length };
 }
 
@@ -2772,7 +2794,7 @@ async function maybeDaily(w, chat = w.chat) {
   const scene = composeScene(json.scene, json.shot, ref ? { ...ctx, tags: false } : ctx);
   const result = await render(ref ? scene : await withIdentity(c, ref, scene), ref?.blob, framingFor(json, ctx), undefined, undefined, traitsForEdit(ref), null, false, json.scene, await outfitPicture(w.chat, c.id).catch(() => null), ref?.extras?.map((e) => e.blob));
   const next = await absorbState(w.chat, [c], json);
-  await deliver(w.chat, c.id, [result], [c.id], [shouldLock(next?.mood || state.mood)], typeof json.caption === "string" ? json.caption.trim().slice(0, 300) : "");
+  await deliver(w.chat, c.id, [result], [c.id], [shouldLock(next?.mood || state.mood)], typeof json.caption === "string" ? clipWords(json.caption.trim(), 300) : "");
   note("Sent her " + slot + " photo.");
   return true;
 }
@@ -4078,7 +4100,7 @@ async function pictureSeveral(chat, turns, plan, wanted, { first, second, refs, 
     const ctx = { ...plan.ctx, tags: plan.ctx.tags && !anchor };
     const styled = composeScene(shots[i].scene, shots[i].shot || plan.shot, ctx);
     const scene = anchor ? styled : await withIdentity(first, null, styled);
-    const photoNote = [shots[i].caption, why].filter(Boolean).join(" — ").slice(0, 380);
+    const photoNote = clipWords([shots[i].caption, why].filter(Boolean).join(" — "), 380);
     try {
       const r = await render(scene, anchor, framingFor(plan.raw, ctx), undefined, undefined, anchorTraits, pair, false, photoNote || shots[i].scene, anchor === refs[0]?.blob ? outfitRef : null, second || anchor !== refs[0]?.blob ? [] : refs[0]?.extras?.map((e) => e.blob));
       results.push(r);
@@ -4275,7 +4297,7 @@ async function pollContext(w, chat = w?.chat, force = false) {
   // A saved outfit with a picture of it: that picture shows the edit model the clothes.
   const outfitRef=!second && refs[0] ? await outfitPicture(chat, first.id) : null;
   // What the photo shows and why travels with it, so the character knows what was sent.
-  const photoNote=[typeof plan.raw?.caption==="string" ? plan.raw.caption.trim() : "", typeof plan.raw?.why==="string" && plan.raw.why.trim() ? "why: "+plan.raw.why.trim() : ""].filter(Boolean).join(" — ").slice(0,380);
+  const photoNote=clipWords([typeof plan.raw?.caption==="string" ? plan.raw.caption.trim() : "", typeof plan.raw?.why==="string" && plan.raw.why.trim() ? "why: "+plan.raw.why.trim() : ""].filter(Boolean).join(" — "),380);
   const say=ctx.arena==="conversation" && config.photoText!=="off" && typeof plan.raw?.text==="string" ? plan.raw.text.trim().slice(0,300) : "";
   const rendered=await render(scene,refs[0]?.blob,framingFor(plan.raw,ctx),undefined,undefined,traitsForEdit(refs[0]),pair,false,photoNote || plan.scene,outfitRef,second ? [] : refs[0]?.extras?.map((e)=>e.blob));
   const late=!await stillCurrent();
@@ -4872,7 +4894,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
   }
   const next = await absorbState(id, people, plan);
   const lockLast = shouldLock(next?.mood || state.mood);
-  const caption = dare && typeof plan?.caption === "string" ? plan.caption.trim().slice(0, 300) : "";
+  const caption = dare && typeof plan?.caption === "string" ? clipWords(plan.caption.trim(), 300) : "";
   await deliver(id, c.owner || c.id, results, people.map((p) => p.id), results.map((_, i) => config.lock === "all" || (lockLast && i === results.length - 1)), caption);
   const total = results.reduce((t, r) => t + (r.cost || 0), 0);
   note((dare ? "Dare answered with a " : "Posted a ") + results.length + "-photo set" + (lockLast ? " with the last photo locked" : "") + (total ? " · $" + total.toFixed(4) : "") + ".");
