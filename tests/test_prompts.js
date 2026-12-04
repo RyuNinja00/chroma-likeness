@@ -37,8 +37,8 @@ async function runwareImage(...a){globalThis.RUNWARE_CALLS=(globalThis.RUNWARE_C
 async function spicyImage(prompt,model,ratio,w,h,refs){(globalThis.CALLS||(globalThis.CALLS=[])).push(model);if(globalThis.REFUSE&&globalThis.REFUSE.has(model))throw Error("SpicyAPI task failed (CONTENT_POLICY): The request was flagged by the content moderation system.");sent={prompt,refs,model};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 `;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("const runwareKnown", "// Venice (venice.ai): the default picture provider") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + line("const seedreamSkin") + line("const explicitWords") + grab("function explicitScene") + line("const seedreamUndressed") + line("const h3Limits") + line("const followOnRefs") + grab("function followOn") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
-  grab("function offered") + line("const qwenSpicyEdit") + grab("function handOffEditor") + line("const refusalWords") + grab("function isRefusal") + grab("function fallbackModel") + grab("function refusesExplicit") + grab("async function noteExplicitRefusal") + "async function setConfig(p){Object.assign(config,p)}" + grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.FO=followOn;globalThis.R=render;globalThis.HO=handOffEditor;globalThis.IR=isRefusal;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
+eval(env + span("const runwareKnown", "// Venice (venice.ai): the default picture provider") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + line("const seedreamSkin") + line("const explicitWords") + grab("function explicitScene") + line("const h3Limits") + line("const followOnRefs") + grab("function followOn") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
+  grab("function offered") + line("const qwenSpicyEdit") + grab("function handOffEditor") + line("const refusalWords") + grab("function isRefusal") + grab("function uncensoredModel") + grab("function fallbackModel") + grab("function filtersExplicit") + grab("function adultWording") + line("const plainWords") + line("const minorWords") + grab("function mentionsMinor") + grab("function refusesExplicit") + grab("async function noteExplicitRefusal") + "async function setConfig(p){Object.assign(config,p)}" + grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.PW=plainWords;globalThis.FO=followOn;globalThis.R=render;globalThis.HO=handOffEditor;globalThis.IR=isRefusal;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
 const RW = { meta: (m) => eval("runwareCatalog").meta.get(m) };
 const pic = (t) => new Blob([t]);
 const tag = (b) => b && b.size ? b.text() : "";
@@ -58,7 +58,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   catalog.meta.set("alibaba/z-image-spicy-pro/text-to-image", { gen: true });
   check("styles by model", F("bytedance/seedream-5.5/edit", true) === "seedream" && F("qwenspicy", true) === "qwen" && F("zrestyle", true) === "restyle" && F("single", true) === "instruct" && F("alibaba/z-image-spicy-pro/text-to-image", false) === "zimage",
     [F("bytedance/seedream-5.5/edit", true), F("qwenspicy", true), F("zrestyle", true), F("single", true), F("alibaba/z-image-spicy-pro/text-to-image", false)].join());
-  check("writer told how each model reads", /light source with its direction/.test(H("seedream")) && /never write instructions such as remove her clothes/.test(H("seedream")) && /near eye level/.test(H("seedream", true)) && !/near eye level/.test(H("seedream")) && /repaints/.test(H("restyle")) && H("natural") === "");
+  check("writer told how each model reads", /light source with its direction/.test(H("seedream")) && !/uncovered/.test(H("seedream")) && /name what is different/.test(H("qwen")) && /near eye level/.test(H("seedream", true)) && !/near eye level/.test(H("seedream")) && /repaints/.test(H("restyle")) && H("natural") === "");
 
   // Model limits, as shown in Settings.
   check("seedream limit", K("seedream").max === 10 && K("seedream").stated, C("seedream"));
@@ -89,7 +89,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   const q2 = B("qwenspicy", catalog.schemas.get("qwenspicy"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("seed changes between pictures", q.seed !== q2.seed);
   await R("Alex in a hotel bed at night, lying on her side", pic("main"), "3:4", undefined, "qwenspicy", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
-  check("qwen edit spicy gets short identity-first instructions and one picture", sent.refs.length === 1 && /^All people shown are adults\. Use image 1 for the person’s identity/.test(sent.prompt) && /Appearance to match: blonde hair, green eyes/.test(sent.prompt) && /lying on her side/.test(sent.prompt), sent.prompt);
+  check("qwen edit: change verbs first, then keep the face", sent.refs.length === 1 && /^All people shown are adults\. Edit image 1: change the pose, expression, clothing, background and lighting to show this: Alex in a hotel bed/.test(sent.prompt) && /Keep the face, eyes, hair colour, haircut and body of the person in image 1 unchanged\. Appearance to match: blonde hair, green eyes/.test(sent.prompt), sent.prompt);
   // Z-Image restyle: strength set, prompt describes the photo instead of edit instructions.
   const z = B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("restyle strength sent", z.strength === 0.6 && !("loras" in z) && !("width" in z), JSON.stringify(z));
@@ -203,10 +203,12 @@ const tag = (b) => b && b.size ? b.text() : "";
   check("only one retry, then the refusal is reported", /content moderation/.test(refusedTwice));
   globalThis.REFUSE = null;
   // Seedream 5.5: nude scenes state what she wears; 1.5K when offered; models that refuse explicit scenes are skipped next time.
+  CONFIG.explicitRoute = "chosen";
   await R("Alex lies on the bed, nude, propped on one elbow, warm lamp light from the left", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
-  check("seedream nude scene: clothing stated, not ordered off", /wears only what the scene describes/.test(sent.prompt) && !/remove/i.test(sent.prompt), sent.prompt);
+  check("seedream nude scene: no extra explicit sentence (4.0.1)", !/uncovered|wears only what/.test(sent.prompt) && !/remove/i.test(sent.prompt), sent.prompt);
   await R("Alex at the gala in a red silk gown", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
   check("clothed scene: no nudity sentence", !/wears only what the scene describes/.test(sent.prompt));
+  check("writer: adult wording only, no anatomical push", /never as a girl, a boy/.test(PW) && !/anatomical/.test(PW), PW);
   check("1.5K for Seedream 5.5 only", B("bytedance/seedream-5.5/edit", { properties: { prompt: { type: "string" }, resolution: { type: "string", enum: ["1K", "1.5K", "2K"] } } }, { prompt: "x", refs: [], ratio: "3:4" }).resolution === "1.5K" && B("bytedance/seedream-5.0-pro/edit", { properties: { prompt: { type: "string" }, resolution: { type: "string", enum: ["1K", "2K"] } } }, { prompt: "x", refs: [], ratio: "3:4" }).resolution === "1K");
   CONFIG.refusesExplicit = []; globalThis.REFUSE = new Set(["bytedance/seedream-5.0-pro/edit"]); globalThis.CALLS = [];
   await R("Alex naked in the shower, water on her skin", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
@@ -216,7 +218,27 @@ const tag = (b) => b && b.size ? b.text() : "";
   globalThis.REFUSE = null; globalThis.CALLS = [];
   await R("Alex at the gala in a red silk gown", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
   check("clothed scenes still use that model", JSON.stringify(CALLS) === JSON.stringify(["bytedance/seedream-5.0-pro/edit"]));
-  CONFIG.refusesExplicit = [];
+  CONFIG.refusesExplicit = []; CONFIG.explicitRoute = undefined;
+  // 4.0.1: explicit scenes go straight to the uncensored editor; a refused filtered model never falls back to another
+  // filtered one; "girl" becomes "woman"; an explicit scene that mentions a minor is never made.
+  globalThis.CALLS = [];
+  await R("Alex naked on the bed, lamp light from the left", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
+  check("explicit scene goes straight to Qwen Edit Spicy", JSON.stringify(CALLS) === JSON.stringify(["alibaba/qwen-image-spicy-edit/edit"]), JSON.stringify(CALLS));
+  globalThis.CALLS = [];
+  await R("Alex at the gala in a red silk gown", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
+  check("clothed scene stays on Seedream", JSON.stringify(CALLS) === JSON.stringify(["bytedance/seedream-5.0-pro/edit"]));
+  catalog.live.add("bytedance/seedream-5.5/edit"); catalog.lists.edit.push(["bytedance/seedream-5.5/edit"]);
+  globalThis.REFUSE = new Set(["bytedance/seedream-5.5/edit"]); globalThis.CALLS = [];
+  await R("Alex at the gala in a red silk gown", pic("main"), "3:4", undefined, "bytedance/seedream-5.5/edit", "", null, false, "", null, []);
+  check("refused Seedream 5.5 falls back to Qwen, not Seedream 5.0", JSON.stringify(CALLS) === JSON.stringify(["bytedance/seedream-5.5/edit", "alibaba/qwen-image-spicy-edit/edit"]), JSON.stringify(CALLS));
+  globalThis.REFUSE = null;
+  await R("The girl smiles at the bar", null, "3:4", undefined, "alibaba/z-image-spicy-pro/text-to-image", "", null, false, "", null, []);
+  check("girl → woman in picture prompts", /The woman smiles at the bar/.test(sent.prompt) && !/girl/.test(sent.prompt), sent.prompt);
+  let blocked = ""; globalThis.CALLS = [];
+  try { await R("A nude teen on the bed", pic("main"), "3:4", undefined, "alibaba/qwen-image-spicy-edit/edit", "", null, false, "", null, []); } catch (e) { blocked = e.message; }
+  check("explicit scene with a minor is never made", /not made/.test(blocked) && CALLS.length === 0, blocked);
+  await R("Alex walks past kids playing in the park", null, "3:4", undefined, "alibaba/z-image-spicy-pro/text-to-image", "", null, false, "", null, []);
+  check("non-explicit scene with children is fine", /kids playing/.test(sent.prompt));
   // My point of view.
   check("POV writer rule only when on", /first-person POV/.test(PR({ arena: "roleplay" })) && /in person/.test(PR({ arena: "conversation" })));
   const pv = SS("first-person POV, looking down at her kneeling in front of you", { style: "scene" });
