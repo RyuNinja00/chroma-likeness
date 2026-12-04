@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.9.0";
+const manifestVersion = "3.9.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -743,7 +743,7 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   const negKey = names.find((n) => /negative/i.test(n) && props[n]?.type !== "boolean");
   const negative = negativePrompt();
   if (negKey && negative && !isVideo) input[negKey] = negative.slice(0, props[negKey].maxLength || 2000);
-  else if (!negKey && negative && !isVideo && prompt.length + anatomyHint.length <= (props[promptKey]?.maxLength || Infinity))
+  else if (!negKey && negative && !isVideo && !/five fingers/.test(prompt) && prompt.length + anatomyHint.length <= (props[promptKey]?.maxLength || Infinity))
     input[promptKey] = prompt + anatomyHint;
   if (refs.length) {
     const many = names.find((n) => props[n]?.type === "array" && /image|ref/i.test(n) && !/mask/i.test(n));
@@ -1544,11 +1544,15 @@ function editScene(scene) {
 // - restyle: image-to-image models with a strength (Z-Image Turbo/Base LoRA editing). They repaint the heart from a
 //   description of the whole finished photo; edit instructions mean nothing to them, and they ignore negative prompts.
 // - instruct: any other editor that follows instructions (FLUX, FLUX.2 Klein, Z-Image Edit, unknown models).
+// - minimax: MiniMax H3 Image (and its LoRA versions), new pictures and edits. Its guides (MiniMax, OpenArt, Runware):
+//   full sentences in a fixed order (subject and action, camera, layout, focus, light), exact counts, and a short
+//   do-not-include list at the end, since it has no negative prompt. References are "image 1", "image 2" in order.
 // - zimage / seedream / natural / tags for new pictures without a heart.
 function promptFamily(model, editing) {
   const id = String(model || "") + " " + String(modelMeta(model, editing ? "edit" : "gen")?.name || "");
   if (editing && restyleField(model)) return "restyle";
   if (/seedream|seededit/i.test(id)) return "seedream";
+  if (/minimax|hailuo|(?:^|[\/_ -])h3(?:[\/_ -]|$)/i.test(id)) return "minimax";
   if (editing) return /qwen/i.test(id) ? "qwen" : "instruct";
   if (wantsTags(model)) return "tags";
   if (/z-?image/i.test(id)) return "zimage";
@@ -1559,6 +1563,7 @@ const promptFamilyNames = {
   qwen: "Qwen Edit style: short, identity-first instructions",
   restyle: "repaint style: one description of the whole finished photo, limits written in",
   instruct: "edit instructions: task, a job for each picture, the scene, then what to keep",
+  minimax: "MiniMax H3 style: subject and action, then camera, layout, focus and light in full sentences, with a limits list at the end",
   zimage: "Z-Image style: a long, concrete photo description with limits written in (it ignores negative prompts)",
   natural: "plain descriptive sentences",
   tags: "booru tags",
@@ -1571,6 +1576,8 @@ function takesNegative(model) {
   return Object.keys(catalog.schemas.get(model)?.properties || {}).some((n) => /negative/i.test(n));
 }
 const leaveOutLine = "Leave out: text, captions, watermarks, logos, borders, and anyone not described.";
+// MiniMax H3 reads limits as a short list at the end; anatomy is asked for there too (its guide: five fingers per hand).
+const h3Limits = "Correct anatomy: natural proportions and exactly five fingers on each visible hand. No text, captions, logos, readable signs, borders or watermark, and nobody who is not described.";
 // Pictures that continue from an earlier picture ("Another", "More!", the next photo of a set) send that picture as
 // image 1 so its place, light and outfit carry over. Their edit prompt keeps those instead of discarding them.
 const followOnRefs = new WeakSet();
@@ -1583,7 +1590,7 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
   const sceneText = editScene(scene);
   const img = family === "seedream" ? "Image" : "image";
   const look = traits ? " Appearance to match: " + String(traits).trim().replace(/\.$/, "") + "." : "";
-  const leaveOut = model && takesNegative(model) ? "" : leaveOutLine;
+  const leaveOut = family === "minimax" ? h3Limits : model && takesNegative(model) ? "" : leaveOutLine;
   if (continuing) return [
     "Create the next photo of the same moment as " + img + " 1, as described below.",
     roles,
@@ -1601,6 +1608,7 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
     "Create a new photo of the person in " + img + " 1, as described below.",
     roles,
     sceneText && "Scene: " + sceneText,
+    family === "minimax" && "Keep the person’s face unchanged.",
     "Keep from " + img + " 1 only who the person is: the same face shape and proportions, eyes, nose, skin details, hair colour, haircut, body type and permanent markings." + look,
     "Do not copy " + img + " 1’s pose, expression, clothing, jewelry, background, framing or lighting: take all of those from the scene, even where " + img + " 1 shows something different.",
     leaveOut,
@@ -1619,6 +1627,7 @@ function familyWriterHint(family) {
   return {
     seedream: " Write it as short concrete sentences in this order: who is shown and what they are doing, each garment with its colour and fabric, the place, the light source and its direction, then the camera framing. Use visible details instead of mood words.",
     zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens.",
+    minimax: " Write full sentences in this order: who is shown (rough age and build, clothing with colours and fabrics, expression, what each hand holds) and what they are doing; where the camera is (height, side, distance, and whether it looks up, level or down); what is in the foreground, midground and background; which one subject is sharp and what is soft; then one sentence for the light (source, direction, hardness, time of day) and what it falls on. Turn mood words into camera, light and texture, and give exact counts of people and key props.",
     qwen: " Keep it to two or three concrete sentences: pose and action, outfit, place and light.",
     restyle: " The picture model repaints the hearted photo, so describe the whole finished photo (pose, outfit, place, light, framing) rather than changes.",
   }[family] || "";
@@ -1752,11 +1761,13 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
       outfitNote,
       t1 && pair.first + ": " + t1, t2 && pair.second + ": " + t2,
       "The references supply identity" + (outfitNote ? " and the outfits pictured" : "") + " only. Take " + (outfitNote ? "" : "outfits, accessories, ") + "poses, expressions, location and lighting from the scene, not from the reference pictures. Scene: " + sceneText,
-      noNegative && leaveOutLine,
+      family === "minimax" ? h3Limits : noNegative && leaveOutLine,
     ].filter(Boolean).join("\n") : reference && !raw && family === "restyle"
       ? restylePrompt(sceneText, t1)
       : reference && !raw
       ? referenceEditPrompt(sceneText, t1, family, roles, model, followOnRefs.has(reference))
+      : !raw && family === "minimax"
+      ? sceneText.replace(/[.\s]*$/, ".") + " " + h3Limits
       : !raw && noNegative && (family === "zimage" || family === "seedream")
       ? sceneText.replace(/[.\s]*$/, ".") + " " + leaveOutLine
       : sceneText;
@@ -1869,7 +1880,7 @@ async function pictureContext(chat, people = []) {
   const meta = modelMeta(model) || {};
   // How long the scene may be depends on how the model reads: Qwen Edit likes a few short sentences, Z-Image long detail.
   const family = promptFamily(model, hearted);
-  const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, tags: 600 }[family] || 900;
+  const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
   const maxScene = Math.max(250, Math.min(styleMax, (meta.maxPrompt || 4000) - (hearted ? 900 : 300)));
   return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family };
 }
