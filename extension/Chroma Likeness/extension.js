@@ -2218,7 +2218,7 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       ? sceneText.replace(/[.\s]*$/, ".") + " " + leaveOutLine
       : sceneText;
     if (raw) return body;
-    return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : adultAnchor + " " + ageHead(who) + " ") + body + (tagged ? "" : " " + ageTail(who));
+    return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : ageHead(who) + " ") + body + (tagged ? "" : " " + ageTail(who));
   };
   let submitted = compose(clean, traits, pair?.traits);
   if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
