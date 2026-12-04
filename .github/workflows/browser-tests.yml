@@ -38,3 +38,18 @@ jobs:
           if [[ "$TEST_SUITE" == comfyui ]]; then
             grep -Fx 'FAILS: []' "$log"
           fi
+
+  unit:
+    name: Node unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prompt, model, ComfyUI and Venice rules
+        run: |
+          for t in prompts models comfy venice; do
+            node "tests/test_$t.js" "extension/Chroma Likeness/extension.js" | tail -1
+            node "tests/test_$t.js" "extension/Chroma Likeness/extension.js" > /dev/null
+          done

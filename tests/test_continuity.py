@@ -63,6 +63,21 @@ async def handle(route):
     if ".r2.cloudflarestorage.com/" in route.request.url:
         state["log"].append("R2 DOWNLOAD BLOCKED")
         return await route.abort()
+    if route.request.url.startswith("https://api.venice.ai/api/v1"):
+        state["venice_auth"] = route.request.headers.get("authorization", "")
+        path = route.request.url.split("/api/v1", 1)[1]
+        if path.startswith("/models"):
+            kind = path.split("type=")[1] if "type=" in path else ""
+            data = {"image": [{"id": "z-image-turbo", "model_spec": {"name": "Z-Image Turbo"}}, {"id": "seedream-v5-5", "model_spec": {"name": "Seedream V5.5", "constraints": {"resolutions": ["1K", "1.5K", "2K"]}}}],
+                    "inpaint": [{"id": "seedream-v5-5-edit", "model_spec": {"name": "Seedream V5.5 Edit", "constraints": {"promptCharacterLimit": 3000, "resolutions": ["1K", "1.5K", "2K"]}, "capabilities": {"maxInputImages": 3}}},
+                                {"id": "qwen-edit-uncensored", "model_spec": {"name": "Qwen Edit Uncensored"}}],
+                    "text": [{"id": "venice-uncensored", "model_spec": {"name": "Venice Uncensored", "capabilities": {"supportsVision": False}}}]}.get(kind, [])
+            return await j(route, {"object": "list", "data": data})
+        body = json.loads(route.request.post_data or "{}")
+        state["log"].append("VENICE %s model=%s refs=%d safe=%s ratio=%s res=%s" % (path, body.get("model") or body.get("modelId"), len(body.get("images") or []), body.get("safe_mode"), body.get("aspect_ratio"), body.get("resolution")))
+        if path == "/image/multi-edit":
+            return await route.fulfill(status=200, content_type="image/png", body=RESULT, headers={"access-control-allow-origin": "*", "x-venice-is-blurred": "false"})
+        return await j(route, {"id": "g1", "images": [base64.b64encode(RESULT).decode()], "timing": {"total": 900}})
     if route.request.url.startswith("https://api.openuncensored.com/v1"):
         if state.get("ou_block"):
             state["log"].append("OU BLOCKED " + route.request.url.split("/v1")[1])
@@ -293,7 +308,7 @@ async def main():
         ctx, page = await open_page(b)
         L = lambda sel, t: page.locator("#chroma-likeness-panel " + sel, has_text=t)
         await page.click("#chroma-likeness-launch"); await page.wait_for_timeout(800)
-        await L("label", "API key for the picture provider").locator("input").fill("spicy-test-key"); await L("label", "NanoGPT key").locator("input").fill("nano-test-key")
+        await page.locator("#chroma-likeness-panel label", has_text="Picture provider").locator("select").select_option("spicyapi"); await page.wait_for_timeout(300); await L("label", "API key for the picture provider").locator("input").fill("spicy-test-key"); await L("label", "NanoGPT key").locator("input").fill("nano-test-key")
         await L("button", "Save settings").first.click(); await page.wait_for_timeout(3000)
         cfg = state["storage"].get("config", {})
         print("1 STORED IN MARINARA:", {k: cfg.get(k) for k in ("spicyKey", "nanoKey")}, "| auto-watch button:", await L("button", "contextual photos").first.inner_text())
@@ -476,6 +491,29 @@ async def main():
         await prov.select_option("spicyapi"); await page.wait_for_timeout(300)
         await page.locator("#chroma-likeness-panel button", has_text="Save settings").first.click(); await page.wait_for_timeout(1200)
         print("10 BACK ON SPICYAPI:", state["storage"]["config"].get("imageProvider"), "| ou key kept:", state["storage"]["config"].get("ouKey"))
+        # 11. Venice as the picture provider: its key, live lists, Seedream 5.5 Edit with the heart, safe mode off
+        await prov.select_option("venice"); await page.wait_for_timeout(300)
+        print("11 KEY BOX:", repr(await key.input_value()), "| placeholder:", await key.get_attribute("placeholder"))
+        await key.fill("venice-test-key")
+        await page.locator("#chroma-likeness-panel button", has_text="Save settings").first.click(); await page.wait_for_timeout(1500)
+        cfg = state["storage"].get("config", {})
+        print("11 SAVED:", {k: cfg.get(k) for k in ("imageProvider", "veniceKey")}, "| venice models:", cfg.get("veniceModels"))
+        await page.locator("#chroma-likeness-panel button", has_text="Check connection").first.click(); await page.wait_for_timeout(2500)
+        venice_check = [l for l in (await page.evaluate("document.querySelector('#chroma-likeness-panel output').textContent")).split("\n") if "Venice" in l]
+        print("11 CHECK:", venice_check, "| auth:", state.get("venice_auth"))
+        assert any("✓ Venice reached" in l for l in venice_check), "Venice check failed"
+        edit_sel = page.locator("#chroma-likeness-panel .model-picker", has_text="Hearted pictures").locator("select")
+        print("11 EDIT MODEL:", await edit_sel.input_value())
+        assert await edit_sel.input_value() == "seedream-v5-5-edit", "Venice edit default"
+        await page.locator("#chroma-likeness-panel label", has_text="Scene or image prompt").locator("textarea").fill("Alex on a rooftop at dusk")
+        await page.locator("#chroma-likeness-panel button", has_text="Generate and post").first.click(); await page.wait_for_timeout(5000)
+        reqs = [l for l in state["log"] if l.startswith("VENICE /image")]
+        print("11 VENICE REQUESTS:", reqs)
+        assert reqs and "safe=False" in reqs[-1], "Venice picture request missing or safe mode on"
+        print("11 POSTED:", [l for l in state["log"] if "POSTED" in l][-1:])
+        await prov.select_option("spicyapi"); await page.wait_for_timeout(300)
+        await page.locator("#chroma-likeness-panel button", has_text="Save settings").first.click(); await page.wait_for_timeout(1200)
+        print("11 BACK ON SPICYAPI:", state["storage"]["config"].get("imageProvider"), "| venice key kept:", state["storage"]["config"].get("veniceKey"))
         await page.locator("#chroma-likeness-panel button", has_text="Close").first.click(); await page.wait_for_timeout(300)
         # 7. Status line for the chat selected in the panel
         await page.click("#chroma-likeness-launch"); await page.wait_for_timeout(1500)
