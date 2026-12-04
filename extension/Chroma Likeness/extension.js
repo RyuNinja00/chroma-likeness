@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.1.0";
+const manifestVersion = "4.1.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -294,8 +294,8 @@ function isRunwareConnection(c) {
 // Civitai SDXL models take a negative prompt; Pony and Illustrious need their quality tags first.
 const ouKnown = [
   ["seedream-v5-5-edit", "Seedream 5.5 Edit · ≤10 refs", { gen: false, edit: true, maxInputs: 10 }],
-  ["qwen-image-3-edit", "Qwen Image 3 Edit · ≤3 refs", { gen: false, edit: true, maxInputs: 3 }],
-  ["qwen-edit-uncensored", "Qwen Edit Uncensored · ≤3 refs", { gen: false, edit: true, maxInputs: 3 }],
+  ["qwen-image-3-edit", "Qwen Image 3 Edit · ≤3 refs", { gen: false, edit: true, maxInputs: 3, maxPrompt: 1500 }],
+  ["qwen-edit-uncensored", "Qwen Edit Uncensored · ≤3 refs", { gen: false, edit: true, maxInputs: 3, maxPrompt: 1500 }],
   ["z-image-turbo", "Z-Image Turbo · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
   ["lustify-v8", "Lustify v8 · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
   ["lustify-v7", "Lustify v7 · text only", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
@@ -333,10 +333,10 @@ function isOuConnection(c) {
 const veniceApi = "https://api.venice.ai/api/v1";
 const veniceKnown = [
   ["seedream-v5-5-edit", "Seedream 5.5 Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "1.5K", "2K", "4K"] }],
-  ["qwen-edit-uncensored", "Qwen Edit Uncensored", { gen: false, edit: true, maxInputs: 3 }],
+  ["qwen-edit-uncensored", "Qwen Edit Uncensored", { gen: false, edit: true, maxInputs: 3, maxPrompt: 1500 }],
   ["seedream-v5-pro-edit", "Seedream 5 Pro Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "2K"] }],
   ["minimax-h3-image-edit", "MiniMax H3 Image Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "2K", "4K"] }],
-  ["qwen-image-3-edit", "Qwen Image 3 Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "2K"] }],
+  ["qwen-image-3-edit", "Qwen Image 3 Edit", { gen: false, edit: true, maxInputs: 3, maxPrompt: 1500, resolutions: ["1K", "2K"] }],
   ["firered-image-edit", "FireRed Edit", { gen: false, edit: true, maxInputs: 3 }],
   ["z-image-turbo", "Z-Image Turbo", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
   ["lustify-v8", "Lustify v8", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500, neg: true }],
@@ -506,7 +506,44 @@ function newerSeedream(model, role) {
   return best;
 }
 function modelMeta(model, role = "gen") {
-  return catFor(role).meta.get(model);
+  const meta = catFor(role).meta.get(model);
+  const learned = learnedLimit(model);
+  return meta && learned ? { ...meta, maxPrompt: Math.min(meta.maxPrompt || Infinity, learned) } : meta;
+}
+// Prompt limits. Providers don’t always publish them: Qwen editors are assumed to take 1500 characters (any model
+// without a known limit and named Qwen, too), and a limit a provider states in an error (“prompt must be at most 1500
+// characters”) is remembered per provider and model in config.promptLimits, then the picture is made again, shorter.
+function learnedLimit(model, kind = "prompt") {
+  return Number(config.promptLimits?.[imageProvider() + "|" + model]?.[kind]) || 0;
+}
+function promptLimit(model, published) {
+  const guess = !published && /qwen/i.test(model) && /edit/i.test(model) ? 1500 : 0;
+  const known = [published, guess, learnedLimit(model)].filter((n) => n > 0);
+  return known.length ? Math.min(...known) : 0;
+}
+function negativeFor(model, text, published) {
+  const limits = [published, learnedLimit(model, "negative")].filter((n) => n > 0);
+  return text && limits.length ? String(text).slice(0, Math.min(...limits)).replace(/,[^,]*$/, "") : text;
+}
+// “at most 1500 characters”, “String must contain at most 1500 character(s)”, “maxLength: 1500”, “exceeds 1500 chars”…
+function lengthLimitFrom(e) {
+  const text = String(e?.message || "") + " " + (typeof e?.body === "string" ? e.body : JSON.stringify(e?.body || ""));
+  const re = /(?:at most|no more than|not exceed|less than|fewer than|shorter than|maximum(?: length)?(?: of| is)?|max_?length["':\s=]*|max(?:imum)? of|up to|exceeds?(?: the)?(?: limit| maximum)?(?: of)?|limit(?: of| is)?|below|under|<=?)\s*"?(\d{2,6})(?!\d)/gi;
+  for (const m of text.matchAll(re)) {
+    const n = Number(m[1]);
+    const around = text.slice(Math.max(0, m.index - 140), m.index + m[0].length + 30);
+    if (!(n >= 100 && n <= 100000)) continue;
+    if (!/prompt|characters?|chars?\b|tokens?|text/i.test(around) || /pixels?|width|height|resolution|steps|images?\b(?! *edit)|seed|MB\b/i.test(around.replace(/prompt/gi, ""))) continue;
+    return { kind: /negative/i.test(around) ? "negative" : "prompt", limit: /tokens?/i.test(around) && !/characters?/i.test(around) ? n * 3 : n };
+  }
+  return null;
+}
+async function learnLimit(model, found) {
+  const key = imageProvider() + "|" + model;
+  const all = { ...(config.promptLimits || {}) };
+  const now = all[key]?.[found.kind] || Infinity;
+  all[key] = { ...(all[key] || {}), [found.kind]: Math.min(now, Math.max(100, Math.floor(found.limit * 0.97) - 10)) };
+  await setConfig({ promptLimits: all });
 }
 // NanoGPT's text catalogue marks which models can see images.
 async function loadNanoCatalog(force = false) {
@@ -795,11 +832,11 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   }
   const input = {};
   const promptKey = names.find((n) => /^prompt$/i.test(n)) || names.find((n) => /prompt/i.test(n) && !/negative/i.test(n)) || "prompt";
-  input[promptKey] = prompt;
+  input[promptKey] = String(prompt).slice(0, promptLimit(model, props[promptKey]?.maxLength) || Infinity);
   const negKey = names.find((n) => /negative/i.test(n) && props[n]?.type !== "boolean");
   const negative = negativePrompt();
-  if (negKey && negative && !isVideo) input[negKey] = negative.slice(0, props[negKey].maxLength || 2000);
-  else if (!negKey && negative && !isVideo && !/five fingers/.test(prompt) && prompt.length + anatomyHint.length <= (props[promptKey]?.maxLength || Infinity))
+  if (negKey && negative && !isVideo) input[negKey] = negativeFor(model, negative, props[negKey].maxLength || 2000);
+  else if (!negKey && negative && !isVideo && !/five fingers/.test(prompt) && prompt.length + anatomyHint.length <= (promptLimit(model, props[promptKey]?.maxLength) || Infinity))
     input[promptKey] = prompt + anatomyHint;
   if (refs.length) {
     const many = names.find((n) => props[n]?.type === "array" && /image|ref/i.test(n) && !/mask/i.test(n));
@@ -915,11 +952,11 @@ async function runwareImage(prompt, model, ratio, width, height, references, key
   if (!key) throw Error("Enter your Runware key in Settings.");
   const meta = runwareCatalog.meta.get(model) || {};
   const task = {
-    taskType: "imageInference", taskUUID: uuid4(), model, positivePrompt: String(prompt).slice(0, 2900),
+    taskType: "imageInference", taskUUID: uuid4(), model, positivePrompt: String(prompt).slice(0, promptLimit(model, 2900)),
     width, height, numberResults: 1, outputType: "dataURI", outputFormat: "JPG", includeCost: true,
   };
-  if (meta.neg) task.negativePrompt = (config.negative === undefined ? defaultNegative : config.negative) || undefined;
-  else if (!/two hands/.test(task.positivePrompt)) task.positivePrompt = (task.positivePrompt + anatomyHint).slice(0, 2900);
+  if (meta.neg) task.negativePrompt = negativeFor(model, (config.negative === undefined ? defaultNegative : config.negative) || undefined);
+  else if (!/two hands/.test(task.positivePrompt) && task.positivePrompt.length + anatomyHint.length <= promptLimit(model, 2900)) task.positivePrompt += anatomyHint;
   if (references?.length) task.inputs = { referenceImages: await Promise.all(references.map(async (r) => { const x = await portableImage(r); return "data:" + x.mime + ";base64," + x.bytes; })) };
   const started = Date.now();
   logStep("Runware job " + task.taskUUID.slice(0, 8) + " started · " + model + " · " + (references?.length || 0) + " reference picture" + ((references?.length || 0) === 1 ? "" : "s"));
@@ -1490,8 +1527,9 @@ async function veniceImage(prompt, model, ratio, width, height, references, key)
   const editing = Boolean(references?.length);
   let text = String(prompt);
   if (/wai-|illustrious/i.test(model) && !/masterpiece/.test(text)) text = "masterpiece, best quality, " + text;
-  if (!meta.neg && !/five fingers|two hands/.test(text)) text += anatomyHint;
-  text = text.slice(0, meta.maxPrompt || 7500);
+  const max = promptLimit(model, meta.maxPrompt) || 7500;
+  if (!meta.neg && !/five fingers|two hands/.test(text) && text.length + anatomyHint.length <= max) text += anatomyHint;
+  text = text.slice(0, max);
   const started = Date.now();
   const resolution = veniceResolution(model, meta);
   let blob, json;
@@ -1502,7 +1540,7 @@ async function veniceImage(prompt, model, ratio, width, height, references, key)
   } : {
     model, prompt: text, safe_mode: false, hide_watermark: true, format: "png",
     ...(meta.ratios || meta.resolutions ? { aspect_ratio: veniceRatio(ratio, width, height, meta.ratioList), ...(resolution ? { resolution } : {}) } : { width: Math.min(1280, width || 1024), height: Math.min(1280, height || 1024) }),
-    ...(meta.neg ? { negative_prompt: (config.negative === undefined ? defaultNegative : config.negative) || undefined } : {}),
+    ...(meta.neg ? { negative_prompt: negativeFor(model, (config.negative === undefined ? defaultNegative : config.negative) || undefined) } : {}),
   };
   logStep("Venice picture started · " + model + " · " + (references?.length || 0) + " reference picture" + ((references?.length || 0) === 1 ? "" : "s") + " · " + (body.aspect_ratio || body.width + "×" + body.height) + (resolution ? " · " + resolution : ""));
   for (let attempt = 0; ; attempt++) {
@@ -1543,9 +1581,10 @@ async function ouImage(prompt, model, ratio, width, height, references, key) {
   let text = String(prompt);
   if (/pony/i.test(model) && !/score_9/.test(text)) text = "score_9, score_8_up, score_7_up, " + text;
   if (/illustrious|wai-/i.test(model) && !/masterpiece/.test(text)) text = "masterpiece, best quality, " + text;
-  if (!meta.neg && !/two hands/.test(text)) text += anatomyHint;
-  const body = { model, prompt: text.slice(0, meta.maxPrompt || 8000), n: 1, size: ouSize(width, height), response_format: "b64_json" };
-  if (meta.neg) body.negative_prompt = (config.negative === undefined ? defaultNegative : config.negative) || undefined;
+  const max = promptLimit(model, meta.maxPrompt) || 8000;
+  if (!meta.neg && !/two hands/.test(text) && text.length + anatomyHint.length <= max) text += anatomyHint;
+  const body = { model, prompt: text.slice(0, max), n: 1, size: ouSize(width, height), response_format: "b64_json" };
+  if (meta.neg) body.negative_prompt = negativeFor(model, (config.negative === undefined ? defaultNegative : config.negative) || undefined);
   const editing = Boolean(references?.length);
   if (editing) body.images = await Promise.all(references.map(async (r) => { const x = await portableImage(r); return "data:" + x.mime + ";base64," + x.bytes; }));
   const started = Date.now(), path = editing ? "/images/edits" : "/images/generations";
@@ -1994,6 +2033,18 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
       }
     }
     let result;
+    // A prompt that was too long for the model: remember its limit and make the picture again, shortened.
+    const renderPicture = async (...a) => {
+      try { return await renderPictureOnce(...a); }
+      catch (e) {
+        const found = lengthLimitFrom(e);
+        if (!found) throw e;
+        await learnLimit(a[4], found);
+        logStep(a[4] + " takes " + (found.kind === "negative" ? "negative prompts" : "prompts") + " up to " + found.limit + " characters; Likeness will keep to that for this model and is trying again", "warn");
+        if (mark) markerUpdate(mark, "📷 Shortening the prompt…");
+        return renderPictureOnce(...a);
+      }
+    };
     try {
       result = await renderPicture(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras);
     } catch (e) {
@@ -2022,7 +2073,7 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
     throw e;
   }
 }
-async function renderPicture(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras) {
+async function renderPictureOnce(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras) {
   if (!model) throw Error("Choose a " + imageProviderNames[imageProvider()] + " image model in Settings and save it.");
   const clean = prompt.trim();
   if (!clean) throw Error("Enter an image prompt.");
@@ -2105,7 +2156,7 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
   };
   let submitted = compose(clean, traits, pair?.traits);
   if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
-  const limit = meta?.maxPrompt || (reference ? 3000 : 4000);
+  const limit = promptLimit(model, meta?.maxPrompt) || (reference ? 3000 : 4000);
   if (submitted.length > limit) {
     // Too long: keep the instructions, the image jobs and the likeness details that ratings taught whole;
     // shorten the scene (where long outfit descriptions sit) first, then the general appearance notes.
@@ -2213,7 +2264,7 @@ async function pictureContext(chat, people = []) {
   // How long the scene may be depends on how the model reads: Qwen Edit likes a few short sentences, Z-Image long detail.
   const family = promptFamily(model, hearted);
   const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
-  const maxScene = Math.max(250, Math.min(styleMax, (meta.maxPrompt || 4000) - (hearted ? 900 : 300)));
+  const maxScene = Math.max(250, Math.min(styleMax, (promptLimit(model, meta.maxPrompt) || 4000) - (hearted ? 900 : 300)));
   return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family };
 }
 function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation") }) {

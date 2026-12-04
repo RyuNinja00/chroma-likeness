@@ -26,7 +26,7 @@ function textProvider(){return config.textProvider || "nanogpt"}
 const imageProviderNames = { venice: "Venice", spicyapi: "SpicyAPI" };
 let imageProviderOverride = null;
 `;
-eval(env
+eval(env + span("function learnedLimit", "// NanoGPT")
   + span("// Venice (venice.ai): the default picture provider", "// Writing and vision run on NanoGPT (default), Venice or SpicyAPI.")
   + grab("function seedreamVersion")
   + span("const veniceBlocked", "async function ouImage(")
@@ -43,6 +43,12 @@ eval(env
   check("generate: endpoint, safe mode off, no watermark", /\/image\/generate$/.test(req.url) && req.body.safe_mode === false && req.body.hide_watermark === true && req.body.model === "z-image-turbo", JSON.stringify(req.body));
   check("Z-Image: width and height", req.body.width === 896 && req.body.height === 1152 && !req.body.aspect_ratio);
   check("Bearer key", req.opts.headers.Authorization === "Bearer vk");
+  // Qwen editors take 1500 characters; a prompt that already fills the room is not cut off to fit the hands line.
+  SENT.length = 0;
+  const full = "Edit image 1. " + "She leans on the balcony rail at dusk in a white linen dress. ".repeat(40);
+  await VI(full.slice(0, 1495), "qwen-edit-uncensored", "3:4", 896, 1152, [new Blob(["a"])], "vk");
+  const qp = SENT.at(-1).body.prompt;
+  check("Qwen Edit Uncensored prompt kept to 1500, end intact", qp.length <= 1500 && qp === full.slice(0, 1495), qp.length + " chars");
   await VI("A woman on a sofa.", "seedream-v5-5", "3:4", 896, 1152, [], "vk");
   req = SENT.at(-1);
   check("Seedream 5.5 generate: aspect ratio and 1.5K", req.body.aspect_ratio === "3:4" && req.body.resolution === "1.5K" && !req.body.width, JSON.stringify(req.body));
