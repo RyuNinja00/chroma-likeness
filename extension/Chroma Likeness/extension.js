@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.9.1";
+const manifestVersion = "3.10.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -687,10 +687,12 @@ function soloPlan(max) {
 }
 // Image-to-image "restyle" models (Z-Image LoRA editing): they repaint the source picture from a description of the
 // whole result, with a strength setting, instead of following edit instructions. Found from the model's own inputs.
-const restyleStrength = 0.75;
+const restyleStrength = 0.6;
 // The writer says how far each picture moves from the usual look ("change": small or big). A big change (new place,
 // outfit or pose) needs a stronger repaint, or the heart's pose and framing show through; a small one keeps more of the heart.
-const restyleStrengths = { small: 0.6, big: 0.85 };
+// Above about 0.65 almost none of the face survives, so big changes go to an editor that keeps faces (handOffEditor())
+// and "big" here is only used when there is none.
+const restyleStrengths = { small: 0.5, big: 0.65 };
 const sceneChanges = new Map(); // scene text (first 80 characters) → "small" | "big"
 const restyleWanted = new Map(); // prompt → strength, read by buildInput
 function rememberChange(result) {
@@ -716,7 +718,7 @@ function restyleField(model) {
 }
 function capacityText(model) {
   const { max, stated } = refCapacity(model);
-  if (max >= 1 && restyleField(model)) return "repaints the main heart (strength " + restyleStrengths.small + "–" + restyleStrengths.big + ", stronger when the writer says the place, outfit or pose changes a lot): the face stays close, but pose and framing lean towards the heart · extra hearts and outfit pictures are not used";
+  if (max >= 1 && restyleField(model)) return "repaints the main heart gently (strength " + restyleStrengths.small + "–" + restyleStrength + ") so the face stays; pictures with a new place, outfit or pose go to " + (handOffEditor(model) || "a stronger repaint (no face-keeping editor available)") + " · extra hearts and outfit pictures are not used";
   if (imageProvider() === "comfyui" && comfyCatalog.meta.get(model)?.klein) return max < 1
     ? "⚠ FLUX.2 Klein can’t run yet: " + (kleinProblem() || "not ready")
     : "FLUX.2 Klein takes up to 4 reference pictures · sent for one person: main heart + 2 extra hearts + outfit picture · two people: each main heart, then outfit pictures as room allows";
@@ -1678,11 +1680,49 @@ function paintMarker() {
   markerEl.textContent = jobs.at(-1).text + (jobs.length > 1 ? " (" + jobs.length + ")" : "");
   placeMarker();
 }
+// ---------- Handing a picture to another model ----------
+// 1. Repaint models (Z-Image LoRA editing) lose the face when a picture needs a new place, outfit or pose, so those
+//    pictures go to an editor that takes the heart as a reference (config.bigHandoff: auto = newest Seedream, else Qwen;
+//    qwen = Qwen Image Edit Spicy first; off = stay on the repaint model).
+// 2. When a model turns a prompt down (a content or safety refusal), the picture is tried once more on another model
+//    that SpicyAPI lists as uncensored, instead of failing.
+const qwenSpicyEdit = "alibaba/qwen-image-spicy-edit/edit";
+function handOffEditor(from = "") {
+  if (imageProvider() !== "spicyapi" || config.bigHandoff === "off") return "";
+  const seedreams = [newerSeedream(defaultModels.edit, "edit"), defaultModels.edit];
+  const order = config.bigHandoff === "qwen" ? [qwenSpicyEdit, ...seedreams] : [...seedreams, qwenSpicyEdit];
+  return order.find((id) => id && id !== from && offered(id) && !restyleField(id)) || "";
+}
+const refusalWords = /content[ _-]?(?:policy|filter|moderation|safety|violation|review)|moderat(?:ion|ed)|sensitive (?:content|image)|safety (?:check|system|filter|policy)|nsfw|not allowed|prohibited|inappropriate|flagged|policy violation|declined to generate|cannot (?:generate|create) (?:this|that)/i;
+function isRefusal(e) {
+  const text = String(e?.message || e || "");
+  return refusalWords.test(text) && !/CORS|Could not reach|HTTP 40[13]\b|API key|still working/i.test(text);
+}
+function fallbackModel(from, editing) {
+  if (imageProvider() !== "spicyapi") return "";
+  if (editing) return handOffEditor(from);
+  return ["alibaba/z-image-spicy-pro/text-to-image", "alibaba/z-image-spicy/text-to-image"].find((id) => id !== from && offered(id)) || "";
+}
 async function render(prompt, reference, ratio, token = undefined, model = savedModel(Boolean(reference)), traits = "", pair = null, raw = false, caption = "", outfitRef = null, heartExtras = []) {
   token ??= imageKey();
   const mark = raw ? 0 : markerStart();
   try {
-    const result = await renderPicture(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras);
+    // Big change on a repaint model: hand the picture to an editor that keeps the face.
+    if (reference && !raw && !pair && promptFamily(model, true) === "restyle" && sceneChangeOf(prompt) === "big" && handOffEditor(model)) {
+      const to = handOffEditor(model);
+      logStep(model + " would lose the face for a new place, outfit or pose, so this picture goes to " + to);
+      model = to;
+    }
+    let result;
+    try {
+      result = await renderPicture(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras);
+    } catch (e) {
+      const other = !raw && isRefusal(e) ? fallbackModel(model, Boolean(reference || pair)) : "";
+      if (!other) throw e;
+      logStep(model + " turned this picture down (" + String(e.message).slice(0, 160) + "); trying " + other, "warn");
+      if (mark) markerUpdate(mark, "📷 Trying another model…");
+      result = await renderPicture(prompt, reference, ratio, token, other, traits, pair, raw, caption, outfitRef, heartExtras);
+    }
     if (mark) {
       markerUpdate(mark, "📷 Posting the photo…");
       result.marker = mark;
@@ -1897,8 +1937,11 @@ function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation
     : style === "scene"
       ? ' Frame it as a cinematic still from ' + (config.pov ? "the user’s own eyes when they are there (see Point of view), otherwise a natural camera" : "a natural third-person camera") + '. Only make it a phone photo or selfie when the story itself has someone taking or sending one; then say so in "shot". Otherwise put a short camera note in "shot".'
       : style === "candid" ? ' Keep it candid and unposed. Put a short camera note in "shot".' : ' Make it a polished shoot. Put a short lens and lighting note in "shot".';
-  return where + look + framing + format + povRule(ctx);
+  return where + look + framing + format + plainWords + povRule(ctx);
 }
+// Picture models read plain, concrete words best and misread slang, innuendo and coded words; vague or slangy
+// explicit prompts are also what models most often turn down or soften. Ages are never left implied.
+const plainWords = " Describe nudity and intimacy in plain, adult, anatomical words (exactly what is uncovered, touching or happening), never slang, innuendo or coded words, and describe everyone pictured as an adult (a woman, a man), never with words for a young person.";
 // "My point of view": moments the user is in are pictured through the user’s eyes.
 function povRule(ctx = {}) {
   if (!config.pov) return "";
@@ -2886,6 +2929,12 @@ options(povSelect, [
   ["on", "On · pictures of moments you are in are seen through your eyes"],
 ]);
 settings.append(node("small", "With My point of view on, a character kneeling in front of you is pictured as you would see her: first person, from your eye height, looking at you. Photos a character takes of herself and sends from somewhere else stay as she took them."));
+const handoffSelect = label(settings, "Repaint editors (Z-Image) · new place, outfit or pose", node("select"));
+options(handoffSelect, [
+  ["auto", "Hand to Seedream (newest), else Qwen Edit Spicy, so the face stays"],
+  ["qwen", "Hand to Qwen Image Edit Spicy first"],
+  ["off", "Keep on the repaint model (the face changes more)"],
+]);
 const initiativeSelect = label(settings, "Chat (Conversation) · photos she sends on her own", node("select"));
 options(initiativeSelect, initiativeLevels);
 const storySelect = label(settings, "Roleplay and Game · pictures of the story", node("select"));
@@ -2989,6 +3038,7 @@ function fillForm() {
   styleSelect.value = config.style || "auto";
   trackersSelect.value = config.trackers || "on";
   povSelect.value = config.pov ? "on" : "off";
+  handoffSelect.value = config.bigHandoff || "auto";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
   storySelect.value = config.story || "moments";
@@ -3030,6 +3080,7 @@ button(controls, "Save settings", async () => {
     style: styleSelect.value,
     trackers: trackersSelect.value,
     pov: povSelect.value === "on",
+    bigHandoff: handoffSelect.value,
     appearanceMode: appearanceModeSelect.value,
     initiative: initiativeSelect.value,
     story: storySelect.value,

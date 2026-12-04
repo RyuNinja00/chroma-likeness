@@ -34,11 +34,11 @@ async function modelSchema(){}
 function markerStart(){return 0} function markerUpdate(){} function markerEnd(){} const marinara={setTimeout(){}};
 function imageProvider(){return globalThis.PROV||"spicyapi"}
 async function runwareImage(...a){globalThis.RUNWARE_CALLS=(globalThis.RUNWARE_CALLS||0)+1;return spicyImage(...a)}
-async function spicyImage(prompt,model,ratio,w,h,refs){sent={prompt,refs};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
+async function spicyImage(prompt,model,ratio,w,h,refs){(globalThis.CALLS||(globalThis.CALLS=[])).push(model);if(globalThis.REFUSE&&globalThis.REFUSE.has(model))throw Error("SpicyAPI task failed (CONTENT_POLICY): The request was flagged by the content moderation system.");sent={prompt,refs,model};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 `;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
 eval(env + span("const runwareKnown", "// Writing and vision can run on NanoGPT") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + line("const h3Limits") + line("const followOnRefs") + grab("function followOn") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
-  grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.FO=followOn;globalThis.R=render;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
+  grab("function offered") + line("const qwenSpicyEdit") + grab("function handOffEditor") + line("const refusalWords") + grab("function isRefusal") + grab("function fallbackModel") + grab("async function render(") + grab("async function renderPicture(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.FO=followOn;globalThis.R=render;globalThis.HO=handOffEditor;globalThis.IR=isRefusal;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
 const RW = { meta: (m) => eval("runwareCatalog").meta.get(m) };
 const pic = (t) => new Blob([t]);
 const tag = (b) => b && b.size ? b.text() : "";
@@ -92,7 +92,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   check("qwen edit spicy gets short identity-first instructions and one picture", sent.refs.length === 1 && /^All people shown are adults\. Use image 1 for the person’s identity/.test(sent.prompt) && /Appearance to match: blonde hair, green eyes/.test(sent.prompt) && /lying on her side/.test(sent.prompt), sent.prompt);
   // Z-Image restyle: strength set, prompt describes the photo instead of edit instructions.
   const z = B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
-  check("restyle strength sent", z.strength === 0.75 && !("loras" in z) && !("width" in z), JSON.stringify(z));
+  check("restyle strength sent", z.strength === 0.6 && !("loras" in z) && !("width" in z), JSON.stringify(z));
   await R("Alex in a hotel bed at night", pic("main"), "3:4", undefined, "zrestyle", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
   check("restyle prompt describes the photo", sent.refs.length === 1 && !/Create a new photo|Keep from/.test(sent.prompt) && /same person as in the source picture, blonde hair, green eyes\. Alex in a hotel bed at night\./.test(sent.prompt) && /no text, watermark/.test(sent.prompt), sent.prompt);
   check("restyle note under the model", /repaints the main heart/.test(C("zrestyle")), C("zrestyle"));
@@ -146,13 +146,15 @@ const tag = (b) => b && b.size ? b.text() : "";
   globalThis.PROV = "spicyapi";
 
   // Repaint strength follows the writer's "change": big → 0.85, small → 0.6, unknown → 0.75.
+  CONFIG.bigHandoff = "off";
   RC({ scene: "Alex on a rooftop bar at sunset", change: "big" });
   await R("Alex on a rooftop bar at sunset. Cinematic still.", pic("main"), "3:4", undefined, "zrestyle", "", null, false, "", null, []);
-  check("big change repaints harder", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: sent.prompt, refs: ["spicy://a"], ratio: "3:4" }).strength === 0.85);
+  check("big change repaints harder (no hand-off here)", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: sent.prompt, refs: ["spicy://a"], ratio: "3:4" }).strength === 0.65);
+  CONFIG.bigHandoff = undefined;
   RC({ scene: "Alex on the sofa again, smiling", change: "small" });
   await R("Alex on the sofa again, smiling", pic("main"), "3:4", undefined, "zrestyle", "", null, false, "", null, []);
-  check("small change repaints gently", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: sent.prompt, refs: ["spicy://a"], ratio: "3:4" }).strength === 0.6);
-  check("unknown change keeps 0.75", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "something else", refs: ["spicy://a"], ratio: "3:4" }).strength === 0.75);
+  check("small change repaints gently", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: sent.prompt, refs: ["spicy://a"], ratio: "3:4" }).strength === 0.5);
+  check("unknown change keeps 0.6", B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "something else", refs: ["spicy://a"], ratio: "3:4" }).strength === 0.6);
 
   // Shortened Seedream prompt keeps its shape; a POV camera note at the end survives shortening.
   const povScene = "Alex kneels on the rug in front of you in a black lace bodysuit and sheer stockings, ".repeat(16) + "first-person POV, looking down at her kneeling in front of you. First-person point-of-view photo through the viewer’s own eyes.";
@@ -174,6 +176,32 @@ const tag = (b) => b && b.size ? b.text() : "";
   await R("Alex at the gala", pic("main"), "3:4", undefined, "minimax/h3-image/edit", traits, null, false, "", null, []);
   check("H3 edit: task, keep the face unchanged, keep list, limits", /Create a new photo of the person in image 1/.test(sent.prompt) && sent.prompt.indexOf("Keep the person’s face unchanged.") < sent.prompt.indexOf("Keep from image 1 only") && /five fingers on each visible hand/.test(sent.prompt) && !/Leave out:/.test(sent.prompt), sent.prompt);
   check("writer told the H3 order", /foreground, midground and background/.test(H("minimax")));
+  // Z-Image (repaint) loses the face on big changes: those go to a face-keeping editor; small ones stay, gently.
+  CONFIG.bigHandoff = "auto";
+  catalog.live = new Set(["bytedance/seedream-5.0-pro/edit", "alibaba/qwen-image-spicy-edit/edit", "zrestyle", "alibaba/z-image-spicy-pro/text-to-image", "single"]);
+  catalog.lists.edit = [["bytedance/seedream-5.0-pro/edit"], ["alibaba/qwen-image-spicy-edit/edit"], ["zrestyle"]];
+  catalog.meta.set("bytedance/seedream-5.0-pro/edit", { edit: true, maxInputs: 10, name: "Seedream 5.0 Pro Edit" });
+  catalog.meta.set("alibaba/qwen-image-spicy-edit/edit", { edit: true, name: "Qwen Image Edit Spicy" });
+  check("hand-off editor: Seedream first, Qwen when asked, none when off", HO("zrestyle") === "bytedance/seedream-5.0-pro/edit" && (CONFIG.bigHandoff = "qwen", HO("zrestyle")) === "alibaba/qwen-image-spicy-edit/edit" && (CONFIG.bigHandoff = "off", HO("zrestyle")) === "");
+  CONFIG.bigHandoff = "auto";
+  RC({ scene: "Alex on a moonlit beach in a white bikini", change: "big" });
+  await R("Alex on a moonlit beach in a white bikini, waves behind her", pic("main"), "3:4", undefined, "zrestyle", traits, null, false, "", null, []);
+  check("big change on Z-Image goes to Seedream with edit instructions", sent.model === "bytedance/seedream-5.0-pro/edit" && /Create a new photo of the person in Image 1/.test(sent.prompt), sent.model);
+  RC({ scene: "Alex on the sofa, now smiling", change: "small" });
+  await R("Alex on the sofa, now smiling", pic("main"), "3:4", undefined, "zrestyle", "", null, false, "", null, []);
+  check("small change stays on Z-Image at 0.5", sent.model === "zrestyle" && B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: sent.prompt, refs: ["spicy://a"], ratio: "3:4" }).strength === 0.5, sent.model);
+  // A content refusal is retried once on another uncensored model; other errors are not.
+  check("refusal recognised, network trouble not", IR(Error("SpicyAPI task failed (CONTENT_POLICY): flagged by the content moderation system.")) && !IR(Error("Could not reach api.spicyapi.ai")) && !IR(Error("HTTP 401: bad API key")));
+  globalThis.REFUSE = new Set(["bytedance/seedream-5.0-pro/edit"]); globalThis.CALLS = [];
+  await R("Alex at the gala", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
+  check("edit refused by Seedream → tried on Qwen Edit Spicy", JSON.stringify(CALLS) === JSON.stringify(["bytedance/seedream-5.0-pro/edit", "alibaba/qwen-image-spicy-edit/edit"]) && sent.model === "alibaba/qwen-image-spicy-edit/edit", JSON.stringify(CALLS));
+  globalThis.REFUSE = new Set(["bytedance/seedream-5.0-pro/text-to-image"]); globalThis.CALLS = [];
+  await R("Alex at the gala", null, "3:4", undefined, "bytedance/seedream-5.0-pro/text-to-image", "", null, false, "", null, []);
+  check("new picture refused → Z-Image Spicy Pro", sent.model === "alibaba/z-image-spicy-pro/text-to-image", JSON.stringify(CALLS));
+  globalThis.REFUSE = new Set(["bytedance/seedream-5.0-pro/edit", "alibaba/qwen-image-spicy-edit/edit"]); let refusedTwice = "";
+  try { await R("Alex at the gala", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []); } catch (e) { refusedTwice = e.message; }
+  check("only one retry, then the refusal is reported", /content moderation/.test(refusedTwice));
+  globalThis.REFUSE = null;
   // My point of view.
   check("POV writer rule only when on", /first-person POV/.test(PR({ arena: "roleplay" })) && /in person/.test(PR({ arena: "conversation" })));
   const pv = SS("first-person POV, looking down at her kneeling in front of you", { style: "scene" });
