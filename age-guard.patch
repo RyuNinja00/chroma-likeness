@@ -1,0 +1,7 @@
+git switch -c feature/age-guard
+cp "extension/Chroma Likeness/extension.js" "extension/Chroma Likeness/extension.js.bak"
+git apply --3way age-guard.patch
+node -e "new (Object.getPrototypeOf(async function(){}).constructor)('marinara', require('fs').readFileSync('extension/Chroma Likeness/extension.js','utf8'))"
+node tests/test_prompts.js "extension/Chroma Likeness/extension.js"
+rm "extension/Chroma Likeness/extension.js.bak"
+git add -A && git commit -F COMMIT.txt
