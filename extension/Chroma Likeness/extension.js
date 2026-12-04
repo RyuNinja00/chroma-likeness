@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.10.1";
+const manifestVersion = "4.0.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -248,10 +248,13 @@ function spicyKey() {
 // ---------- Picture providers ----------
 // Pictures come from the provider picked in Settings: SpicyAPI, Runware, OpenUncensored or ComfyUI. Each keeps its own key and models.
 // Moving photos (🎬) always use SpicyAPI, so its key is kept even when another provider makes the pictures.
-const imageProviderNames = { spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI (local)" };
+const imageProviderNames = { venice: "Venice", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI (local)" };
 let imageProviderOverride = null; // the provider shown in Settings before it is saved
+// Venice is the default. Until a Venice key is saved, pictures keep going to SpicyAPI if its key is there.
 function imageProvider() {
-  return imageProviderOverride || config.imageProvider || "spicyapi";
+  if (imageProviderOverride) return imageProviderOverride;
+  const chosen = config.imageProvider || "venice";
+  return chosen === "venice" && !config.veniceKey && config.spicyKey ? "spicyapi" : chosen;
 }
 function runwareKey() {
   return config.runwareKey || "";
@@ -261,7 +264,7 @@ function ouKey() {
   return config.ouKey || "";
 }
 function imageKey(provider = imageProvider()) {
-  return provider === "runware" ? runwareKey() : provider === "openuncensored" ? ouKey() : provider === "comfyui" ? comfyAddress() : spicyKey();
+  return provider === "venice" ? config.veniceKey || "" : provider === "runware" ? runwareKey() : provider === "openuncensored" ? ouKey() : provider === "comfyui" ? comfyAddress() : spicyKey();
 }
 // Runware models Likeness knows, with how many reference pictures each takes (from Runware's model pages).
 const runwareKnown = [
@@ -322,15 +325,59 @@ function isOuConnection(c) {
   return /openuncensored/.test([c.provider, c.imageGenerationSource, c.imageSource, c.imageService, c.source, c.service, c.baseUrl, c.endpoint, c.url]
     .filter((v) => typeof v === "string").join(" ").toLowerCase());
 }
-// Writing and vision can run on NanoGPT (default) or SpicyAPI; pictures always use SpicyAPI.
+// Venice (venice.ai): the default picture provider, and an option for writing and vision. One Venice key serves both.
+// Pictures: POST /image/generate (JSON, base64) and POST /image/multi-edit (JSON in, picture file out; image 1 is the
+// heart, the rest are extra hearts and outfit pictures). safe_mode is always false, or Venice blurs adult pictures.
+// The live lists (GET /models?type=image and ?type=inpaint) replace these known limits once they load.
+const veniceApi = "https://api.venice.ai/api/v1";
+const veniceKnown = [
+  ["seedream-v5-5-edit", "Seedream 5.5 Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "1.5K", "2K", "4K"] }],
+  ["qwen-edit-uncensored", "Qwen Edit Uncensored", { gen: false, edit: true, maxInputs: 3 }],
+  ["seedream-v5-pro-edit", "Seedream 5 Pro Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "2K"] }],
+  ["minimax-h3-image-edit", "MiniMax H3 Image Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "2K", "4K"] }],
+  ["qwen-image-3-edit", "Qwen Image 3 Edit", { gen: false, edit: true, maxInputs: 3, resolutions: ["1K", "2K"] }],
+  ["firered-image-edit", "FireRed Edit", { gen: false, edit: true, maxInputs: 3 }],
+  ["z-image-turbo", "Z-Image Turbo", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500 }],
+  ["lustify-v8", "Lustify v8", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500, neg: true }],
+  ["lustify-v7", "Lustify v7", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500, neg: true }],
+  ["seedream-v5-5", "Seedream 5.5", { gen: true, edit: false, maxInputs: 0, ratios: true, resolutions: ["1K", "1.5K", "2K", "4K"] }],
+  ["minimax-h3-image", "MiniMax H3 Image", { gen: true, edit: false, maxInputs: 0, ratios: true, resolutions: ["1K", "2K", "4K"] }],
+  ["chroma", "Chroma", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500, neg: true }],
+  ["qwen-image", "Qwen Image", { gen: true, edit: false, maxInputs: 0, maxPrompt: 1500, ratios: true }],
+];
+const veniceDefaults = { gen: "z-image-turbo", edit: "seedream-v5-5-edit" };
+const veniceCatalog = { ready: true, error: "", schemas: new Map(), live: new Set(), meta: new Map(), lists: { gen: [], edit: [] } };
+function veniceRebuildLists() {
+  veniceCatalog.lists = { gen: [], edit: [] };
+  for (const [id, info] of veniceCatalog.meta) {
+    if (info.available === false || (veniceCatalog.live.size && !veniceCatalog.live.has(id))) continue;
+    const label = info.name || id;
+    if (info.gen) veniceCatalog.lists.gen.push([id, label]);
+    if (info.edit) veniceCatalog.lists.edit.push([id, label + (info.maxInputs ? " · ≤" + info.maxInputs + " pictures" : "")]);
+  }
+  for (const l of Object.values(veniceCatalog.lists)) l.sort((a, b) => a[1].localeCompare(b[1]));
+}
+for (const [id, name, info] of veniceKnown) veniceCatalog.meta.set(id, { ...info, name });
+veniceRebuildLists();
+function isVeniceConnection(c) {
+  return /venice/.test([c.provider, c.imageGenerationSource, c.imageSource, c.imageService, c.source, c.service, c.baseUrl, c.endpoint, c.url]
+    .filter((v) => typeof v === "string").join(" ").toLowerCase());
+}
+function veniceKey() {
+  return config.veniceKey || "";
+}
+// Venice text models for writing and vision (GET /models?type=text).
+const veniceTextCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
+const veniceTextDefaults = { writer: "venice-uncensored", vision: "" };
+// Writing and vision run on NanoGPT (default), Venice or SpicyAPI.
 const nanoApi = "https://api.nano-gpt.com";
-const textProviderNames = { nanogpt: "NanoGPT", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI" };
+const textProviderNames = { nanogpt: "NanoGPT", venice: "Venice", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI" };
 let textProviderOverride = null; // the provider shown in Settings before it is saved
 function textProvider() {
   return textProviderOverride || config.textProvider || "nanogpt";
 }
 function textKey(provider = textProvider()) {
-  return provider === "nanogpt" ? config.nanoKey || "" : spicyKey();
+  return provider === "nanogpt" ? config.nanoKey || "" : provider === "venice" ? config.veniceKey || "" : spicyKey();
 }
 function providerOf(role) {
   return imageRoles.has(role) ? imageProvider() : role === "video" ? "spicyapi" : textProvider();
@@ -341,7 +388,7 @@ function providerName(role) {
 const nanoCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
 function catFor(role) {
   const provider = providerOf(role);
-  return provider === "nanogpt" ? nanoCatalog : provider === "runware" ? runwareCatalog : provider === "openuncensored" ? ouCatalog : provider === "comfyui" ? comfyCatalog : catalog;
+  return provider === "nanogpt" ? nanoCatalog : provider === "venice" ? (imageRoles.has(role) ? veniceCatalog : veniceTextCatalog) : provider === "runware" ? runwareCatalog : provider === "openuncensored" ? ouCatalog : provider === "comfyui" ? comfyCatalog : catalog;
 }
 function isNanoConnection(c) {
   return /nano-?gpt/.test([c.provider, c.source, c.service, c.baseUrl, c.endpoint, c.url]
@@ -397,7 +444,7 @@ function connModels(c) {
 function marinaraModels(role) {
   const kind = role === "video" ? "video" : imageRoles.has(role) ? "image" : "text", out = new Map();
   if (providerOf(role) === "comfyui") return [];
-  const matches = providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "runware" ? isRunwareConnection : providerOf(role) === "openuncensored" ? isOuConnection : isSpicyConnection;
+  const matches = providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "venice" ? isVeniceConnection : providerOf(role) === "runware" ? isRunwareConnection : providerOf(role) === "openuncensored" ? isOuConnection : isSpicyConnection;
   for (const c of connections) {
     if (!c || !matches(c) || connKind(c) !== kind) continue;
     for (const m of connModels(c)) {
@@ -414,7 +461,8 @@ function modelFor(role, ignoreSaved = false) {
   const onRunware = imageRoles.has(role) && imageProvider() === "runware";
   const onComfy = imageRoles.has(role) && imageProvider() === "comfyui";
   const onOu = imageRoles.has(role) && imageProvider() === "openuncensored";
-  const saved = ignoreSaved ? undefined : onRunware ? config.runwareModels?.[role] : onOu ? config.ouModels?.[role] : onComfy ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
+  const onVenice = imageRoles.has(role) && imageProvider() === "venice";
+  const saved = ignoreSaved ? undefined : onVenice ? config.veniceModels?.[role] : onRunware ? config.runwareModels?.[role] : onOu ? config.ouModels?.[role] : onComfy ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
   if (saved !== undefined && saved !== null && (saved || role === "vision" || role === "video")) return saved;
   const cat = catFor(role);
   // ComfyUI: the same checkpoint makes new pictures and hearted ones (IPAdapter holds the face). Lustify first.
@@ -424,6 +472,11 @@ function modelFor(role, ignoreSaved = false) {
     return cat.lists[role]?.[0]?.[0] || cat.lists.gen?.[0]?.[0] || "";
   }
   if (onRunware) return marinaraModels(role).find(([id]) => cat.meta.has(id))?.[0] || runwareDefaults[role];
+  if (onVenice) return (cat.meta.get(veniceDefaults[role])?.available !== false && (!cat.live.size || cat.live.has(veniceDefaults[role])) ? veniceDefaults[role] : cat.lists[role]?.[0]?.[0] || veniceDefaults[role]);
+  if (!imageRoles.has(role) && role !== "video" && textProvider() === "venice") {
+    if (role === "writer" && (!cat.meta.size || cat.meta.has(veniceTextDefaults.writer))) return veniceTextDefaults.writer;
+    return cat.lists[role]?.[0]?.[0] || "";
+  }
   if (onOu) return marinaraModels(role).find(([id]) => cat.meta.has(id))?.[0] || (cat.meta.get(ouDefaults[role])?.available !== false && (!cat.live.size || cat.live.has(ouDefaults[role])) ? ouDefaults[role] : cat.lists[role]?.[0]?.[0] || ouDefaults[role]);
   if (role === "video") return cat.lists.video?.find(([id]) => /spicy/i.test(id))?.[0] || cat.lists.video?.[0]?.[0] || (offered(defaultModels.video) ? defaultModels.video : "");
   return (
@@ -663,8 +716,8 @@ function refCapacity(model) {
     const known = comfyCatalog.meta.get(model);
     return known ? { max: known.maxInputs || 0, stated: true } : { max: comfyCatalog.ready ? 0 : 3, stated: comfyCatalog.ready };
   }
-  if (imageProvider() === "runware" || imageProvider() === "openuncensored") {
-    const known = (imageProvider() === "runware" ? runwareCatalog : ouCatalog).meta.get(model);
+  if (imageProvider() === "runware" || imageProvider() === "openuncensored" || imageProvider() === "venice") {
+    const known = (imageProvider() === "runware" ? runwareCatalog : imageProvider() === "venice" ? veniceCatalog : ouCatalog).meta.get(model);
     return known ? { max: known.maxInputs || 0, stated: true } : { max: 1, stated: false };
   }
   const meta = catalog.meta.get(model) || {};
@@ -1336,6 +1389,153 @@ async function loadOuCatalog(force = false) {
   }
   return ouCatalog;
 }
+const veniceBlocked = "The browser could not reach Venice. If other things work, Venice most likely refused a request from a web page (CORS). Start the Likeness relay on the computer that runs Marinara (Settings → Relay), or pick another picture provider.";
+async function veniceSend(path, key, body) {
+  if (!key) throw Error("Enter your Venice key in Settings and save it.");
+  const opts = { method: body ? "POST" : "GET", credentials: "omit", redirect: "error", headers: { Authorization: "Bearer " + key, ...(body ? { "Content-Type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) };
+  const url = veniceApi + path;
+  try {
+    return await request(url, opts);
+  } catch (e) {
+    if (!/Could not reach/.test(e.message)) throw e;
+    if (relayAddress()) {
+      logStep("Venice: direct request failed; trying through the relay");
+      return request(viaRelay(url), opts);
+    }
+    throw Error(veniceBlocked);
+  }
+}
+// What each Venice picture model accepts: prompt length, reference pictures, sizes.
+function veniceModelInfo(m, kind) {
+  const spec = m?.model_spec || {}, cons = spec.constraints || {}, caps = spec.capabilities || {};
+  const known = veniceCatalog.meta.get(m.id) || {};
+  const info = { ...known, name: known.name || spec.name || m.id };
+  if (kind === "inpaint") Object.assign(info, { edit: true, gen: known.gen || false });
+  else Object.assign(info, { gen: true, edit: known.edit || false });
+  const limit = num(cons.promptCharacterLimit ?? cons.prompt_character_limit);
+  if (limit) info.maxPrompt = limit;
+  const max = num(caps.maxInputImages ?? cons.maxInputImages);
+  if (kind === "inpaint") info.maxInputs = max !== undefined ? max : cons.combineImages === false ? 1 : 3;
+  const ratios = cons.aspectRatios || cons.aspect_ratios;
+  if (Array.isArray(ratios) && ratios.length) info.ratioList = ratios.map(String);
+  if (Array.isArray(ratios) && ratios.length && kind !== "inpaint") info.ratios = true;
+  const resolutions = cons.resolutions;
+  if (Array.isArray(resolutions) && resolutions.length) info.resolutions = resolutions.map(String);
+  if (num(cons.widthHeightDivisor)) info.divisor = num(cons.widthHeightDivisor);
+  if (spec.offline === true) info.available = false;
+  const traits = JSON.stringify(spec.traits || []).toLowerCase();
+  if (/uncensored/.test(traits)) info.uncensored = true;
+  return info;
+}
+async function loadVeniceCatalog(force = false) {
+  if (!veniceKey() || (veniceCatalog.live.size && !force)) return veniceCatalog;
+  try {
+    for (const kind of ["image", "inpaint"]) {
+      const list = listOf(await (await veniceSend("/models?type=" + kind, veniceKey())).json());
+      for (const m of list) {
+        if (typeof m?.id !== "string" || !m.id) continue;
+        veniceCatalog.meta.set(m.id, veniceModelInfo(m, kind));
+        veniceCatalog.live.add(m.id);
+      }
+    }
+    veniceRebuildLists();
+    veniceCatalog.error = "";
+    logStep("Venice model list loaded · " + veniceCatalog.lists.gen.length + " picture models, " + veniceCatalog.lists.edit.length + " editing models");
+  } catch (e) {
+    veniceCatalog.error = "Venice model list: " + e.message;
+  }
+  return veniceCatalog;
+}
+async function loadVeniceTextCatalog(force = false) {
+  if (veniceTextCatalog.ready && !force) return veniceTextCatalog;
+  const meta = new Map(), lists = { writer: [], vision: [] };
+  let error = "";
+  try {
+    for (const m of listOf(await (await veniceSend("/models?type=text", veniceKey())).json())) {
+      if (typeof m?.id !== "string") continue;
+      const spec = m.model_spec || {}, caps = spec.capabilities || {};
+      if (spec.offline === true) continue;
+      const vision = caps.supportsVision === true;
+      const price = num(spec.pricing?.input?.usd);
+      meta.set(m.id, { name: spec.name || m.id, vision, text: true, structured: caps.supportsResponseSchema === true, reasoning: caps.supportsReasoning === true, price });
+      const text = (spec.name && spec.name !== m.id ? spec.name + " — " + m.id : m.id) + (price !== undefined ? " · $" + price + "/M in" : "");
+      lists.writer.push([m.id, text]);
+      if (vision) lists.vision.push([m.id, text]);
+    }
+  } catch (e) {
+    error = "Venice model list: " + e.message;
+  }
+  for (const l of Object.values(lists)) l.sort((a, b) => a[1].localeCompare(b[1]));
+  Object.assign(veniceTextCatalog, { ready: true, meta, lists, error, visionKnown: true });
+  return veniceTextCatalog;
+}
+// Closest aspect ratio Venice offers for this model.
+function veniceRatio(ratio, width, height, list) {
+  const options = list?.length ? list : ["1:1", "3:2", "16:9", "21:9", "9:16", "2:3", "3:4", "4:3", "4:5"];
+  const [a, b] = String(ratio || "").split(":").map(Number);
+  const want = Math.log(a && b ? a / b : (width || 1) / (height || 1));
+  const value = (r) => { const [x, y] = String(r).split(":").map(Number); return x && y ? Math.log(x / y) : NaN; };
+  return options.filter((r) => !isNaN(value(r))).reduce((best, r) => (Math.abs(value(r) - want) < Math.abs(value(best) - want) ? r : best));
+}
+// Seedream 5.5’s 1.5K size, otherwise 1K (or the smallest the model offers).
+function veniceResolution(model, meta) {
+  const list = meta.resolutions || [];
+  if (!list.length) return undefined;
+  return (seedreamVersion(model) >= 5.5 && list.find((r) => /^1\.5k$/i.test(r))) || list.find((r) => /^1k$/i.test(r)) || list[0];
+}
+async function veniceImage(prompt, model, ratio, width, height, references, key) {
+  if (!key) throw Error("Enter your Venice key in Settings.");
+  const meta = veniceCatalog.meta.get(model) || {};
+  const editing = Boolean(references?.length);
+  let text = String(prompt);
+  if (/wai-|illustrious/i.test(model) && !/masterpiece/.test(text)) text = "masterpiece, best quality, " + text;
+  if (!meta.neg && !/five fingers|two hands/.test(text)) text += anatomyHint;
+  text = text.slice(0, meta.maxPrompt || 7500);
+  const started = Date.now();
+  const resolution = veniceResolution(model, meta);
+  let blob, json;
+  const body = editing ? {
+    modelId: model, prompt: text,
+    images: await Promise.all(references.slice(0, meta.maxInputs || 3).map(async (r) => { const x = await portableImage(r); return "data:" + x.mime + ";base64," + x.bytes; })),
+    aspect_ratio: veniceRatio(ratio, width, height, meta.ratioList), output_format: "png", safe_mode: false, ...(resolution ? { resolution } : {}),
+  } : {
+    model, prompt: text, safe_mode: false, hide_watermark: true, format: "png",
+    ...(meta.ratios || meta.resolutions ? { aspect_ratio: veniceRatio(ratio, width, height, meta.ratioList), ...(resolution ? { resolution } : {}) } : { width: Math.min(1280, width || 1024), height: Math.min(1280, height || 1024) }),
+    ...(meta.neg ? { negative_prompt: (config.negative === undefined ? defaultNegative : config.negative) || undefined } : {}),
+  };
+  logStep("Venice picture started · " + model + " · " + (references?.length || 0) + " reference picture" + ((references?.length || 0) === 1 ? "" : "s") + " · " + (body.aspect_ratio || body.width + "×" + body.height) + (resolution ? " · " + resolution : ""));
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const r = await veniceSend(editing ? "/image/multi-edit" : "/image/generate", key, body);
+      if (r.headers?.get?.("x-venice-is-content-violation") === "true") throw Error("Venice content policy: this picture was turned down.");
+      if (r.headers?.get?.("x-venice-is-blurred") === "true") throw Error("Venice content filter: the picture came back blurred (safe mode).");
+      if (editing) blob = await r.blob();
+      else {
+        json = await r.json();
+        const b64 = json?.images?.[0];
+        if (!b64) throw Error(json?.content_policy_violation_count ? "Venice content policy: this picture was turned down." : "Venice answered without a picture.");
+        blob = dataUriBlob("data:image/png;base64," + b64);
+      }
+      break;
+    } catch (e) {
+      if (/HTTP (?:429|503)/.test(e.message) && attempt < 3) {
+        logStep("Venice is busy; trying again in a few seconds", "warn");
+        await sleep(3000 * (attempt + 1));
+        continue;
+      }
+      // Sizes: some models want width and height, others an aspect ratio. Switch once when Venice says so.
+      if (!editing && /HTTP 400/.test(e.message) && /width|height|aspect|resolution/i.test(e.message) && attempt < 2) {
+        if (body.aspect_ratio) { delete body.aspect_ratio; delete body.resolution; Object.assign(body, { width: Math.min(1280, width || 1024), height: Math.min(1280, height || 1024) }); }
+        else { delete body.width; delete body.height; body.aspect_ratio = veniceRatio(ratio, width, height); }
+        logStep("Venice wanted a different size setting for " + model + "; sending again", "warn");
+        continue;
+      }
+      throw Error(e.message === veniceBlocked || /^Venice/.test(e.message) ? e.message : "Venice: " + e.message);
+    }
+  }
+  logStep("Venice picture received after " + Math.round((Date.now() - started) / 1000) + "s");
+  return { blob, mime: blob.type || "image/png" };
+}
 async function ouImage(prompt, model, ratio, width, height, references, key) {
   if (!key) throw Error("Enter your OpenUncensored key in Settings.");
   const meta = ouCatalog.meta.get(model) || {};
@@ -1490,11 +1690,13 @@ async function sendChat(body, key, provider) {
   const name = textProviderNames[provider];
   if (!key) throw Error("Enter your " + name + " key in Settings and save it.");
   if (!body.model) throw Error("Choose a " + name + " " + (Array.isArray(body.messages?.at(-1)?.content) ? "vision" : "writing") + " model in Settings and save it.");
-  const url = provider === "nanogpt" ? nanoApi + "/api/v1/chat/completions" : spicyChatUrl;
-  const r = await request(viaRelay(url), {
+  const url = provider === "nanogpt" ? nanoApi + "/api/v1/chat/completions" : provider === "venice" ? veniceApi + "/chat/completions" : spicyChatUrl;
+  // Venice adds its own system prompt unless told not to; Likeness’s instructions must stand alone.
+  const extra = provider === "venice" ? { venice_parameters: { include_venice_system_prompt: false } } : {};
+  const r = await request(provider === "venice" ? url : viaRelay(url), {
     method: "POST", credentials: "omit", redirect: "error",
     headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify({ ...body, stream: false }),
+    body: JSON.stringify({ ...body, ...extra, stream: false }),
   });
   return r.json();
 }
@@ -1575,7 +1777,7 @@ const promptFamilyNames = {
 // Whether the model has its own negative-prompt input; models without one get the limits written into the prompt.
 function takesNegative(model) {
   const provider = imageProvider();
-  if (provider === "runware" || provider === "openuncensored") return Boolean((provider === "runware" ? runwareCatalog : ouCatalog).meta.get(model)?.neg);
+  if (provider === "runware" || provider === "openuncensored" || provider === "venice") return Boolean((provider === "runware" ? runwareCatalog : provider === "venice" ? veniceCatalog : ouCatalog).meta.get(model)?.neg);
   if (provider === "comfyui") return true;
   return Object.keys(catalog.schemas.get(model)?.properties || {}).some((n) => /negative/i.test(n));
 }
@@ -1709,7 +1911,16 @@ function paintMarker() {
 // 2. When a model turns a prompt down (a content or safety refusal), the picture is tried once more on another model
 //    that SpicyAPI lists as uncensored, instead of failing.
 const qwenSpicyEdit = "alibaba/qwen-image-spicy-edit/edit";
+const veniceHandOff = ["seedream-v5-5-edit", "qwen-edit-uncensored"];
+function veniceOffers(id) {
+  const m = veniceCatalog.meta.get(id);
+  return Boolean(m) && m.available !== false && (!veniceCatalog.live.size || veniceCatalog.live.has(id));
+}
 function handOffEditor(from = "") {
+  if (imageProvider() === "venice" && config.bigHandoff !== "off") {
+    const order = config.bigHandoff === "qwen" ? [...veniceHandOff].reverse() : veniceHandOff;
+    return order.find((id) => id !== from && veniceOffers(id)) || "";
+  }
   if (imageProvider() !== "spicyapi" || config.bigHandoff === "off") return "";
   const seedreams = [newerSeedream(defaultModels.edit, "edit"), defaultModels.edit];
   const order = config.bigHandoff === "qwen" ? [qwenSpicyEdit, ...seedreams] : [...seedreams, qwenSpicyEdit];
@@ -1721,6 +1932,7 @@ function isRefusal(e) {
   return refusalWords.test(text) && !/CORS|Could not reach|HTTP 40[13]\b|API key|still working/i.test(text);
 }
 function fallbackModel(from, editing) {
+  if (imageProvider() === "venice") return editing ? handOffEditor(from) : ["lustify-v8", "z-image-turbo", "chroma"].find((id) => id !== from && veniceOffers(id)) || "";
   if (imageProvider() !== "spicyapi") return "";
   if (editing) return handOffEditor(from);
   return ["alibaba/z-image-spicy-pro/text-to-image", "alibaba/z-image-spicy/text-to-image"].find((id) => id !== from && offered(id)) || "";
@@ -1899,6 +2111,8 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
     ? await runwareImage(submitted, model, ratio, width, height, sentRefs, token)
     : imageProvider() === "openuncensored"
     ? await ouImage(submitted, model, ratio, width, height, sentRefs, token)
+    : imageProvider() === "venice"
+    ? await veniceImage(submitted, model, ratio, width, height, sentRefs, token)
     : await spicyImage(submitted, model, ratio, width, height, sentRefs, token);
   const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
   const type =
@@ -2713,14 +2927,14 @@ function options(select, items) {
 }
 const settings = section("Settings and diagnostics", true);
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
-options(imageProviderSelect, [["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["openuncensored", "OpenUncensored (openuncensored.com)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
+options(imageProviderSelect, [["venice", "Venice (venice.ai)"], ["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["openuncensored", "OpenUncensored (openuncensored.com)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
 const keyInput = label(settings, "API key for the picture provider above", node("input"));
 keyInput.type = "password";
 keyInput.autocomplete = "off";
 const keyHint = node("small");
 settings.append(keyHint);
 // Each provider keeps its own key; the box shows the one for the provider picked above.
-const draftKeys = { spicyapi: "", runware: "", openuncensored: "", comfyui: "" };
+const draftKeys = { venice: "", spicyapi: "", runware: "", openuncensored: "", comfyui: "" };
 // ComfyUI's own settings, shown only when it makes the pictures.
 const comfyBox = node("div");
 settings.append(comfyBox);
@@ -2735,13 +2949,13 @@ options(comfyDetailSelect, [["off", "Off"], ["on", "On · upscale 1.4× and refi
 function paintKeyHint() {
   const prov = imageProviderSelect.value, comfy = prov === "comfyui";
   keyInput.type = comfy ? "url" : "password";
-  keyInput.placeholder = prov === "runware" ? "Runware API key" : prov === "openuncensored" ? "OpenUncensored key (starts with ou-)" : comfy ? comfyGuess() : "SpicyAPI key";
+  keyInput.placeholder = prov === "venice" ? "Venice API key" : prov === "runware" ? "Runware API key" : prov === "openuncensored" ? "OpenUncensored key (starts with ou-)" : comfy ? comfyGuess() : "SpicyAPI key";
   if (keyInput.parentElement?.firstChild?.nodeType === 3) keyInput.parentElement.firstChild.textContent = comfy ? "ComfyUI address (as the phone reaches your PC)" : "API key for the picture provider above";
   comfyBox.hidden = !comfy;
   keyHint.textContent = comfy
     ? "ComfyUI runs on your PC, so pictures are free and nothing leaves your network. Start it with the “Start ComfyUI for Likeness” shortcut the setup made, and use the address it shows (your PC’s Tailscale address, port 8188). Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.")
-    : (prov === "runware" ? "Runware key: my.runware.ai → API Keys." : prov === "openuncensored" ? "OpenUncensored key: openuncensored.com → Credits (it starts with ou-). Their API may only answer approved web pages; if Check connection says the browser blocked it, run the relay (Settings → Relay)." : "SpicyAPI key: spicyapi.ai → API keys.") +
-      " Every provider’s key is kept; switching back shows the other one." + (prov === "runware" || prov === "openuncensored" ? " Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.") : "");
+    : (prov === "venice" ? "Venice key: venice.ai → Settings → API. The same key also works for writing and vision if you pick Venice there. Adult pictures are never blurred (safe mode off)." : prov === "runware" ? "Runware key: my.runware.ai → API Keys." : prov === "openuncensored" ? "OpenUncensored key: openuncensored.com → Credits (it starts with ou-). Their API may only answer approved web pages; if Check connection says the browser blocked it, run the relay (Settings → Relay)." : "SpicyAPI key: spicyapi.ai → API keys.") +
+      " Every provider’s key is kept; switching back shows the other one." + (prov === "runware" || prov === "openuncensored" || prov === "venice" ? " Moving photos (🎬) still use SpicyAPI" + (draftKeys.spicyapi ? "." : ": pick SpicyAPI above and enter its key to use them.") : "");
 }
 keyInput.addEventListener("input", () => { draftKeys[imageProviderSelect.value] = keyInput.value; });
 imageProviderSelect.addEventListener("change", () => {
@@ -2750,6 +2964,8 @@ imageProviderSelect.addEventListener("change", () => {
   imageProviderOverride = imageProviderSelect.value;
   paintKeyHint();
   for (const role of ["gen", "edit"]) if (pickers[role]) { pickers[role].touched = false; pickers[role].fill(modelFor(role)); }
+  if (imageProviderSelect.value === "venice" && (draftKeys.venice || "").trim())
+    withFormSettings(() => loadVeniceCatalog(true)).then(() => { for (const role of ["gen", "edit"]) if (pickers[role] && !pickers[role].touched) pickers[role].fill(modelFor(role)); }).catch(() => {});
   if (imageProviderSelect.value === "openuncensored" && (draftKeys.openuncensored || "").trim())
     withFormSettings(() => loadOuCatalog()).then(() => { for (const role of ["gen", "edit"]) if (pickers[role] && !pickers[role].touched) pickers[role].fill(modelFor(role)); }).catch(() => {});
   if (imageProviderSelect.value === "comfyui") loadComfyCatalog(true, comfyAddress(draftKeys.comfyui)).then(() => {
@@ -2762,14 +2978,20 @@ function comfyFormOptions() {
 }
 function imageFormSettings() {
   const prov = imageProviderSelect.value, pick = (r) => (config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
-  const models = prov !== "spicyapi" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels };
-  for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined && v !== "__custom") (prov === "runware" ? runwareModels : prov === "openuncensored" ? ouModels : prov === "comfyui" ? comfyModels : models)[r] = v; }
+  const models = prov !== "spicyapi" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, veniceModels = { ...config.veniceModels };
+  for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined && v !== "__custom") (prov === "venice" ? veniceModels : prov === "runware" ? runwareModels : prov === "openuncensored" ? ouModels : prov === "comfyui" ? comfyModels : models)[r] = v; }
   const video = pick("video");
   if (video !== undefined) models.video = video; else if (config.models?.video !== undefined) models.video = config.models.video;
-  return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), models, runwareModels, comfyModels, ouModels };
+  return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), models, runwareModels, comfyModels, ouModels, veniceModels };
 }
 const textProviderSelect = label(settings, "Writing and vision run on", node("select"));
-options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["spicyapi", "SpicyAPI"]]);
+options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["venice", "Venice"], ["spicyapi", "SpicyAPI"]]);
+const veniceTextKeyInput = label(settings, "Venice key (writing and vision)", node("input"));
+veniceTextKeyInput.type = "password";
+veniceTextKeyInput.autocomplete = "off";
+veniceTextKeyInput.placeholder = "Venice API key (shared with Venice pictures)";
+veniceTextKeyInput.addEventListener("input", () => { draftKeys.venice = veniceTextKeyInput.value; if (imageProviderSelect.value === "venice") keyInput.value = veniceTextKeyInput.value; });
+keyInput.addEventListener("input", () => { if (imageProviderSelect.value === "venice") veniceTextKeyInput.value = keyInput.value; });
 const nanoKeyInput = label(settings, "NanoGPT key", node("input"));
 nanoKeyInput.type = "password";
 nanoKeyInput.autocomplete = "off";
@@ -2800,8 +3022,8 @@ function modelPicker(role, title, allowNone = false) {
         for (const [id, conn] of mine) { g.append(new Option(label4(modelMeta(id, role), id) + " · " + conn, id)); shown.add(id); }
         groups.push(g);
       }
-      const known = providerOf(role) === "runware" ? runwareKnown : providerOf(role) === "openuncensored" ? ouKnown.filter(([id]) => ouCatalog.meta.get(id)?.available !== false && (!ouCatalog.live.size || ouCatalog.live.has(id))) : providerOf(role) === "comfyui" ? [] : spicyRoles.has(role) ? spicyKnown : [];
-      const recommended = known.filter(([id, , i]) => (role === "gen" ? i.gen : role === "edit" ? i.edit : i.video) && (providerOf(role) === "runware" || providerOf(role) === "openuncensored" || offered(id)) && !shown.has(id));
+      const known = providerOf(role) === "venice" && imageRoles.has(role) ? veniceKnown.filter(([id]) => veniceCatalog.meta.get(id)?.available !== false && (!veniceCatalog.live.size || veniceCatalog.live.has(id))) : providerOf(role) === "runware" ? runwareKnown : providerOf(role) === "openuncensored" ? ouKnown.filter(([id]) => ouCatalog.meta.get(id)?.available !== false && (!ouCatalog.live.size || ouCatalog.live.has(id))) : providerOf(role) === "comfyui" ? [] : spicyRoles.has(role) ? spicyKnown : [];
+      const recommended = known.filter(([id, , i]) => (role === "gen" ? i.gen : role === "edit" ? i.edit : i.video) && (providerOf(role) === "runware" || providerOf(role) === "openuncensored" || providerOf(role) === "venice" || offered(id)) && !shown.has(id));
       if (recommended.length) {
         const g = document.createElement("optgroup");
         g.label = "Recommended";
@@ -2849,7 +3071,7 @@ function modelPicker(role, title, allowNone = false) {
           (p.lookedUp ||= new Set()).add(id);
           lookUpModel(id).then((found) => { if (found && p.value === id) p.describe(); });
         }
-        facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : providerOf(role) === "openuncensored" ? "not in OpenUncensored’s image model list; it will be sent as typed" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
+        facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : providerOf(role) === "openuncensored" ? "not in OpenUncensored’s image model list; it will be sent as typed" : providerOf(role) === "venice" ? "not in Venice’s model list; it will be sent as typed" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
       }
       if (role === "edit") facts.push(capacityText(id));
       if (role === "edit" && newerSeedream(id, "edit") !== id) facts.push("SpicyAPI lists a newer Seedream, so " + newerSeedream(id, "edit") + " is used instead");
@@ -2895,10 +3117,10 @@ async function autoConfigure(force = false) {
   try {
     const chat = chatId && await host("/chats/" + enc(chatId));
     const conn = connections.find((c) => c.id === (chat?.connectionId || chat?.connection_id));
-    if (conn?.model && connKind(conn) === "text" && (tp === "nanogpt" ? isNanoConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
+    if (conn?.model && connKind(conn) === "text" && (tp === "nanogpt" ? isNanoConnection(conn) : tp === "venice" ? isVeniceConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
   } catch {}
   const isSet = (role) => {
-    const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : imageRoles.has(role) && imageProvider() === "comfyui" ? config.comfyModels?.[role] : imageRoles.has(role) && imageProvider() === "openuncensored" ? config.ouModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
+    const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : imageRoles.has(role) && imageProvider() === "comfyui" ? config.comfyModels?.[role] : imageRoles.has(role) && imageProvider() === "openuncensored" ? config.ouModels?.[role] : imageRoles.has(role) && imageProvider() === "venice" ? config.veniceModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
     return v !== undefined && v !== null && (v !== "" || role === "vision" || role === "video");
   };
   const writer = isSet("writer") && !force ? modelFor("writer") : chatModel || modelFor("writer", true);
@@ -2909,16 +3131,17 @@ async function autoConfigure(force = false) {
     edit: [modelFor("edit", true), imageProvider() === "comfyui" ? "same checkpoint, face held by IPAdapter" : "keeps the hearted face"],
     video: [modelFor("video", true), "image-to-video"],
   };
-  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, textModels = { ...config.textModels, [tp]: { ...config.textModels?.[tp] } };
+  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, veniceModels = { ...config.veniceModels }, textModels = { ...config.textModels, [tp]: { ...config.textModels?.[tp] } };
   for (const [role, [id, why]] of Object.entries(picks)) {
     if (!id || (isSet(role) && !force)) continue;
     if (imageRoles.has(role) && imageProvider() === "runware") runwareModels[role] = id;
     else if (imageRoles.has(role) && imageProvider() === "comfyui") comfyModels[role] = id;
     else if (imageRoles.has(role) && imageProvider() === "openuncensored") ouModels[role] = id;
+    else if (imageRoles.has(role) && imageProvider() === "venice") veniceModels[role] = id;
     else if (spicyRoles.has(role)) models[role] = id; else textModels[tp][role] = id;
     done.push(roleNames[role] + ": " + id + " (" + why + ")");
   }
-  config = { ...config, version: 2, models, runwareModels, comfyModels, ouModels, textModels, textProvider: tp, autoConfigured: true };
+  config = { ...config, version: 2, models, runwareModels, comfyModels, ouModels, veniceModels, textModels, textProvider: tp, autoConfigured: true };
   await store("settings", "put", "config", config);
   for (const p of Object.values(pickers)) { p.touched = false; p.fill(modelFor(p.role)); }
   updateConnections();
@@ -2931,13 +3154,15 @@ async function maybeAutoConfigure() {
 }
 async function refreshPickers(force = false) {
   nanoKeyInput.parentElement.hidden = textProvider() !== "nanogpt";
+  veniceTextKeyInput.parentElement.hidden = textProvider() !== "venice";
+  veniceTextKeyInput.value = draftKeys.venice || "";
   for (const p of Object.values(pickers)) p.fill();
   catalogStatus.textContent = "Loading model lists…";
-  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null]);
+  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null, imageProvider() === "venice" ? loadVeniceCatalog(force) : null, textProvider() === "venice" ? loadVeniceTextCatalog(force) : null]);
   if (!alive) return;
   await adoptKlein();
   for (const p of Object.values(pickers)) p.fill(p.touched ? undefined : modelFor(p.role));
-  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error].filter(Boolean);
+  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error, imageProvider() === "venice" && veniceCatalog.error, textProvider() === "venice" && veniceTextCatalog.error].filter(Boolean);
   catalogStatus.textContent = problems.length
     ? "Some model lists could not load (" + problems.join("; ") + "). Recommended picture models are still listed."
     : "Model lists loaded" + (spicyKey() || imageProvider() !== "spicyapi" ? "" : "; save your SpicyAPI key to see every picture model your account can use") + ".";
@@ -3042,17 +3267,18 @@ async function withFormSettings(fn) {
   const saved = config;
   const tp = textProviderSelect.value;
   const prov = imageProviderSelect.value;
-  config = { ...config, appearanceMode: appearanceModeSelect.value, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
+  config = { ...config, appearanceMode: appearanceModeSelect.value, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
     models: prov !== "spicyapi" ? { ...config.models, video: pickers.video.value } : { ...config.models, gen: pickers.gen.value, edit: pickers.edit.value, video: pickers.video.value },
     runwareModels: prov === "runware" ? { ...config.runwareModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.runwareModels,
     comfyModels: prov === "comfyui" ? { ...config.comfyModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.comfyModels,
     ouModels: prov === "openuncensored" ? { ...config.ouModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.ouModels,
+    veniceModels: prov === "venice" ? { ...config.veniceModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.veniceModels,
     textModels: { ...config.textModels, [tp]: { writer: pickers.writer.value, vision: pickers.vision.value } } };
   // A FLUX.2 Klein adopted while testing or refreshing stays adopted (adoptKlein saved it).
   try { return await fn(); } finally { config = config.kleinAdopted && !saved.kleinAdopted ? { ...saved, kleinAdopted: true, comfyModels: { ...saved.comfyModels, ...config.comfyModels } } : saved; }
 }
 button(controls, "Auto-configure from Marinara", async () => {
-  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
+  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
   connections = await host("/connections");
   await refreshPickers(true);
   const done = await autoConfigure(true);
@@ -3061,10 +3287,11 @@ button(controls, "Auto-configure from Marinara", async () => {
 // The settings form, filled from the saved settings (at start and after Reload from Marinara).
 function fillForm() {
   imageProviderOverride = null;
-  imageProviderSelect.value = config.imageProvider || "spicyapi";
+  imageProviderSelect.value = config.imageProvider || "venice";
   draftKeys.spicyapi = config.spicyKey || "";
   draftKeys.runware = config.runwareKey || "";
   draftKeys.openuncensored = config.ouKey || "";
+  draftKeys.venice = config.veniceKey || "";
   draftKeys.comfyui = config.comfyUrl || "";
   comfySpeedSelect.value = config.comfy?.speed || "auto";
   comfyKleinSelect.value = config.comfy?.klein || "fast";
@@ -3169,6 +3396,20 @@ button(controls, "Check connection (free)", async () => {
         const r = await request(runwareApi, { method: "POST", credentials: "omit", headers: { "Content-Type": "application/json", Authorization: "Bearer " + runwareKey() }, body: JSON.stringify([{ taskType: "authentication", apiKey: runwareKey() }]) })
           .then((x) => x.json()).then((j) => (j?.errors?.[0]?.message ? j.errors[0].message : "")).catch((e) => e.message);
         lines.push(r ? "✗ Runware key check failed: " + r : "✓ Runware key accepted.");
+      }
+    }
+    if (imageProvider() === "venice" || textProvider() === "venice") {
+      if (!veniceKey()) lines.push("✗ No Venice key entered.");
+      else {
+        note("Checking Venice…");
+        if (imageProvider() === "venice") {
+          await loadVeniceCatalog(true);
+          lines.push(veniceCatalog.error ? "✗ " + veniceCatalog.error : "✓ Venice reached · " + veniceCatalog.lists.gen.length + " picture models and " + veniceCatalog.lists.edit.length + " editing models listed. Pictures are made with safe mode off, so adult pictures are not blurred.");
+        }
+        if (textProvider() === "venice") {
+          await loadVeniceTextCatalog(true);
+          lines.push(veniceTextCatalog.error ? "✗ " + veniceTextCatalog.error : "✓ Venice writing models listed · " + veniceTextCatalog.lists.writer.length + " (" + veniceTextCatalog.lists.vision.length + " can see pictures).");
+        }
       }
     }
     if (imageProvider() === "openuncensored") {
@@ -5446,6 +5687,14 @@ try {
     delete config.models.writer; delete config.models.vision;
     config.textProvider = config.textProvider || "spicyapi";
     await store("settings", "put", "config", config);
+  }
+  // 4.0: Venice becomes the picture provider once. Until its key is saved, SpicyAPI keeps making pictures
+  // (imageProvider()). Writing and vision are left as they are (NanoGPT by default).
+  if (!config.veniceDefault) {
+    const from = config.imageProvider;
+    config = { ...config, imageProvider: "venice", veniceDefault: true, previousImageProvider: from };
+    await store("settings", "put", "config", config);
+    logStep("Pictures now default to Venice" + (from && from !== "venice" ? " (was " + (imageProviderNames[from] || from) + ")" : "") + (config.veniceKey ? "" : "; until a Venice key is saved in Settings, " + (config.spicyKey ? "SpicyAPI keeps making them" : "no picture provider has a key")));
   }
   fillForm();
   let saved = await store("settings", "get", "watch");

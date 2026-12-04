@@ -208,7 +208,7 @@ async def main():
         print("INIT:", await out())
         labels = [await page.locator("#chroma-likeness-panel label").nth(i).inner_text() for i in range(await page.locator("#chroma-likeness-panel label").count())]
         print("LABELS:", [l.split("\n")[0] for l in labels][:12])
-        await inp("API key for the picture provider").fill("spicy-test-key")
+        await page.locator("#chroma-likeness-panel label", has_text="Picture provider").locator("select").select_option("spicyapi"); await page.wait_for_timeout(300); await inp("API key for the picture provider").fill("spicy-test-key")
         await click("Refresh model lists")
         for t in ["generation model", "reference editing model", "Writing model", "Vision model"]:
             print(t, "->", await sel(t).evaluate("s => [...s.querySelectorAll('optgroup')].map(g => g.label + ': ' + [...g.children].map(o => o.value + (o.selected?'*':'')).join(', '))"))

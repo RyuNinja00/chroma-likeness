@@ -10,7 +10,7 @@
 //
 // Needs Node 18 or newer. No packages to install. It keeps nothing on disk and never stores your key:
 // the extension sends the key with each request and the relay passes it straight to the provider.
-// It only forwards to spicyapi.ai, nano-gpt.com, runware.ai, api.openuncensored.com and the upload and result addresses SpicyAPI hands back.
+// It only forwards to spicyapi.ai, nano-gpt.com, runware.ai, api.openuncensored.com, api.venice.ai and the upload and result addresses SpicyAPI hands back.
 
 import http from "node:http";
 
@@ -20,7 +20,7 @@ const MAX_BYTES = 40 * 1024 * 1024;
 // For local testing only: send *.spicyapi.ai traffic to another origin.
 const REWRITE = process.env.RELAY_TEST_REWRITE || "";
 
-const allowedHosts = new Set(["api.spicyapi.ai", "api.nano-gpt.com", "api.runware.ai", "im.runware.ai", "api.openuncensored.com"]);
+const allowedHosts = new Set(["api.spicyapi.ai", "api.nano-gpt.com", "api.runware.ai", "im.runware.ai", "api.openuncensored.com", "api.venice.ai"]);
 const isSpicy = (host) => host === "spicyapi.ai" || host.endsWith(".spicyapi.ai");
 const isNano = (host) => host === "nano-gpt.com" || host.endsWith(".nano-gpt.com");
 // Finished pictures are often stored on Cloudflare R2, which does not let web pages download them.
