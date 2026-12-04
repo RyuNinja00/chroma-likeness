@@ -26,7 +26,7 @@ function textProvider(){return config.textProvider || "nanogpt"}
 const imageProviderNames = { venice: "Venice", spicyapi: "SpicyAPI" };
 let imageProviderOverride = null;
 `;
-eval(env + span("function learnedLimit", "// NanoGPT")
+eval(env + span("// Shorten at a whole word", "// NanoGPT")
   + span("// Venice (venice.ai): the default picture provider", "// Writing and vision run on NanoGPT (default), Venice or SpicyAPI.")
   + grab("function seedreamVersion")
   + span("const veniceBlocked", "async function ouImage(")
