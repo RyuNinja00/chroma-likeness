@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "3.10.0";
+const manifestVersion = "3.10.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -772,7 +772,9 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   const resKey = names.find((n) => /^resolution$/i.test(n));
   if (resKey && props[resKey].default === undefined) {
     const options = rawEnum(resKey);
-    input[resKey] = options.find((v) => /^(1k|720p)$/i.test(String(v))) ?? options[0] ?? "1k";
+    // Seedream 5.5 adds a 1.5K size that other hosts price like 1K: sharper faces for the same cost.
+    const sharper = seedreamVersion(model) >= 5.5 && options.find((v) => /^1\.5k$/i.test(String(v)));
+    input[resKey] = sharper || (options.find((v) => /^(1k|720p)$/i.test(String(v))) ?? options[0] ?? "1k");
   }
   // Video clips: the shortest length the model offers, unless it has a default.
   const durKey = names.find((n) => /duration/i.test(n));
@@ -1577,7 +1579,16 @@ function takesNegative(model) {
   if (provider === "comfyui") return true;
   return Object.keys(catalog.schemas.get(model)?.properties || {}).some((n) => /negative/i.test(n));
 }
-const leaveOutLine = "Leave out: text, captions, watermarks, logos, borders, and anyone not described.";
+const leaveOutLine = "Leave out: text, captions, watermarks, logos, borders, extra fingers or limbs, and anyone not described.";
+// Seedream 5.5 guides (Luma, OpenArt): beauty words give the model nothing to draw; name what a camera sees instead.
+const seedreamSkin = "Skin shows natural texture: visible pores, a slight shine and soft natural shadows.";
+// Nude or sexual scenes. Seedream edits tend to keep the heart’s clothes; the guides also say to describe the finished
+// photo, not give orders such as “remove her clothes”. So these scenes get a sentence that states what she wears.
+const explicitWords = /\b(?:nude|naked|topless|bottomless|undressed|unclothed|bare (?:breasts?|chest|skin|body|bottom|butt)|nipples?|breasts? (?:bare|exposed|uncovered)|genitals?|vulva|labia|clitoris|penis|erect|vagina|pussy|cock|anus|sex|intercourse|penetrat\w*|oral|blowjob|fellatio|cunnilingus|masturbat\w*|orgasm\w*|straddl\w*|cum|cumming|cumshot)\b/i;
+function explicitScene(text) {
+  return explicitWords.test(String(text || ""));
+}
+const seedreamUndressed = "In this photo the person wears only what the scene describes; every body part the scene leaves uncovered is shown uncovered, with natural, correct anatomy.";
 // MiniMax H3 reads limits as a short list at the end; anatomy is asked for there too (its guide: five fingers per hand).
 const h3Limits = "Correct anatomy: natural proportions and exactly five fingers on each visible hand. No text, captions, logos, readable signs, borders or watermark, and nobody who is not described.";
 // Pictures that continue from an earlier picture ("Another", "More!", the next photo of a set) send that picture as
@@ -1606,6 +1617,17 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
     sceneText && "Show this person in a new photo: " + sceneText,
     "Take the pose, expression, clothing, background and lighting from that description, not from " + img + " 1." + (leaveOut ? " No text or watermark, no extra people." : ""),
   ].filter(Boolean).join(" ");
+  if (family === "seedream") return [
+    "Image 1 shows the person to picture.",
+    roles,
+    "Using Image 1, create a new photo of this person, as described below.",
+    sceneText && "Scene: " + sceneText,
+    "Keep the person exactly as in Image 1: the same face shape and proportions, eyes, nose, skin details, hair colour, haircut, body type and permanent markings." + look,
+    "Do not copy Image 1’s pose, expression, clothing, jewelry, background, framing or lighting: take all of those from the scene, even where Image 1 shows something different.",
+    explicitScene(sceneText) && seedreamUndressed,
+    seedreamSkin,
+    leaveOut,
+  ].filter(Boolean).join(" ");
   return [
     "Create a new photo of the person in " + img + " 1, as described below.",
     roles,
@@ -1625,14 +1647,14 @@ function restylePrompt(scene, traits) {
   ].filter(Boolean).join(" ");
 }
 // What the writer is told about the picture model, so the scene comes out in the shape that model reads best.
-function familyWriterHint(family) {
-  return {
-    seedream: " Write it as short concrete sentences in this order: who is shown and what they are doing, each garment with its colour and fabric, the place, the light source and its direction, then the camera framing. Use visible details instead of mood words.",
+function familyWriterHint(family, hearted = false) {
+  return ({
+    seedream: " Write short concrete sentences in this order: who is shown (rough age, build, clothing with its fabric and colour, expression, what the hands are doing) and what they are doing; the place, a named light source with its direction and the time of day; then the camera in short technical terms (shot size such as close-up, waist-up or full body, a lens such as 35mm or 85mm, eye level or slightly above or below, depth of field). Name two to four main colours. Replace mood and beauty words with things a camera sees (wet pavement and one street lamp, not moody; visible pores and a slight shine, not perfect skin). For nudity or sex, describe the finished photo as it looks: what is uncovered, the exact pose and body position, where hands and bodies touch, and a framing that shows it; never write instructions such as remove her clothes or make it more explicit.",
     zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens.",
     minimax: " Write full sentences in this order: who is shown (rough age and build, clothing with colours and fabrics, expression, what each hand holds) and what they are doing; where the camera is (height, side, distance, and whether it looks up, level or down); what is in the foreground, midground and background; which one subject is sharp and what is soft; then one sentence for the light (source, direction, hardness, time of day) and what it falls on. Turn mood words into camera, light and texture, and give exact counts of people and key props.",
     qwen: " Keep it to two or three concrete sentences: pose and action, outfit, place and light.",
     restyle: " The picture model repaints the hearted photo, so describe the whole finished photo (pose, outfit, place, light, framing) rather than changes.",
-  }[family] || "";
+  }[family] || "") + (family === "seedream" && hearted ? " The face comes from a reference picture, so keep the camera near eye level or gently above or below: extreme angles reshape the jaw and eyes." : "");
 }
 function costText(result) {
   return typeof result?.cost === "number" ? " ($" + result.cost.toFixed(4) + ")" : "";
@@ -1703,6 +1725,16 @@ function fallbackModel(from, editing) {
   if (editing) return handOffEditor(from);
   return ["alibaba/z-image-spicy-pro/text-to-image", "alibaba/z-image-spicy/text-to-image"].find((id) => id !== from && offered(id)) || "";
 }
+// Models that turned down an explicit scene: later explicit scenes go straight to the fallback model, which saves a
+// failed try each time. Remembered in config.refusesExplicit; any picture the model then makes is unaffected.
+function refusesExplicit(model) {
+  return (config.refusesExplicit || []).includes(model);
+}
+async function noteExplicitRefusal(model) {
+  if (refusesExplicit(model)) return;
+  await setConfig({ refusesExplicit: [...(config.refusesExplicit || []), model].slice(-20) }).catch(() => {});
+  logStep(model + " turned down an explicit scene; explicit scenes now go straight to another model (clear this in Settings → Repaint editors)");
+}
 async function render(prompt, reference, ratio, token = undefined, model = savedModel(Boolean(reference)), traits = "", pair = null, raw = false, caption = "", outfitRef = null, heartExtras = []) {
   token ??= imageKey();
   const mark = raw ? 0 : markerStart();
@@ -1713,12 +1745,18 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
       logStep(model + " would lose the face for a new place, outfit or pose, so this picture goes to " + to);
       model = to;
     }
+    if (!raw && explicitScene(prompt) && refusesExplicit(model) && fallbackModel(model, Boolean(reference || pair))) {
+      const to = fallbackModel(model, Boolean(reference || pair));
+      logStep(model + " turned down explicit scenes before, so this one goes to " + to);
+      model = to;
+    }
     let result;
     try {
       result = await renderPicture(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras);
     } catch (e) {
       const other = !raw && isRefusal(e) ? fallbackModel(model, Boolean(reference || pair)) : "";
       if (!other) throw e;
+      if (explicitScene(prompt)) await noteExplicitRefusal(model);
       logStep(model + " turned this picture down (" + String(e.message).slice(0, 160) + "); trying " + other, "warn");
       if (mark) markerUpdate(mark, "📷 Trying another model…");
       result = await renderPicture(prompt, reference, ratio, token, other, traits, pair, raw, caption, outfitRef, heartExtras);
@@ -1808,7 +1846,9 @@ async function renderPicture(prompt, reference, ratio, token, model, traits, pai
       ? referenceEditPrompt(sceneText, t1, family, roles, model, followOnRefs.has(reference))
       : !raw && family === "minimax"
       ? sceneText.replace(/[.\s]*$/, ".") + " " + h3Limits
-      : !raw && noNegative && (family === "zimage" || family === "seedream")
+      : !raw && family === "seedream"
+      ? sceneText.replace(/[.\s]*$/, ".") + " " + seedreamSkin + (noNegative ? " " + leaveOutLine : "")
+      : !raw && noNegative && family === "zimage"
       ? sceneText.replace(/[.\s]*$/, ".") + " " + leaveOutLine
       : sceneText;
     return raw ? body : (tagged ? "adults only, " : adultAnchor + " ") + body;
@@ -1930,7 +1970,7 @@ function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation
     ' Choose "framing": "portrait" for one person or a selfie, "landscape" for a wide scene or two people, "square" when it suits.';
   const format = ctx.tags
     ? ' The picture model (' + ctx.model + ') reads booru-style tags: write "scene" as comma-separated tags (subject, outfit, pose, place, lighting, camera), no sentences.'
-    : ' Write "scene" in plain descriptive sentences under ' + (ctx.maxScene || 700) + ' characters; the picture model (' + (ctx.model || "image model") + ') reads natural language.' + familyWriterHint(ctx.family);
+    : ' Write "scene" in plain descriptive sentences under ' + (ctx.maxScene || 700) + ' characters; the picture model (' + (ctx.model || "image model") + ') reads natural language.' + familyWriterHint(ctx.family, ctx.hearted);
   const where = ctx.arena === "conversation" ? " This is a Conversation chat: pictures are photos people send each other." : " This is a " + arenaNames[ctx.arena] + " chat: pictures illustrate the story as it happens.";
   const look = style === "phone"
     ? ' Pick the most believable phone shot for the moment from: ' + phoneShots.join("; ") + '. Put it in "shot".'
@@ -2934,6 +2974,7 @@ options(handoffSelect, [
   ["auto", "Hand to Seedream (newest), else Qwen Edit Spicy, so the face stays"],
   ["qwen", "Hand to Qwen Image Edit Spicy first"],
   ["off", "Keep on the repaint model (the face changes more)"],
+  ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
 const initiativeSelect = label(settings, "Chat (Conversation) · photos she sends on her own", node("select"));
 options(initiativeSelect, initiativeLevels);
@@ -3080,7 +3121,8 @@ button(controls, "Save settings", async () => {
     style: styleSelect.value,
     trackers: trackersSelect.value,
     pov: povSelect.value === "on",
-    bigHandoff: handoffSelect.value,
+    bigHandoff: handoffSelect.value === "reset" ? "auto" : handoffSelect.value,
+    refusesExplicit: handoffSelect.value === "reset" ? [] : config.refusesExplicit || [],
     appearanceMode: appearanceModeSelect.value,
     initiative: initiativeSelect.value,
     story: storySelect.value,
