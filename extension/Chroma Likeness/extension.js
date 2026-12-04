@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.0.0";
+const manifestVersion = "4.0.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -184,9 +184,10 @@ async function request(url, opts = {}) {
     );
   }
   if (!r.ok) {
-    let err;
+    let err, body;
     try {
       const b = await r.json();
+      body = b;
       const message = typeof b.error === "string" ? b.error : b.error?.message || b.message || b.msg || b.errorMessage || b.data?.errorMessage;
       const details = b.details ?? b.error?.details ?? b.errors ?? b.error?.issues;
       err = [message, typeof details === "string" ? details : details && JSON.stringify(details)]
@@ -194,7 +195,7 @@ async function request(url, opts = {}) {
     } catch {}
     const failure = "HTTP " + r.status + (err ? " — " + String(err).slice(0, 750) : "") + " (" + new URL(url, location.href).pathname + ")";
     logStep((opts.method || "GET") + " " + new URL(url, location.href).pathname + " failed: " + failure, "error");
-    throw Error(failure);
+    throw Object.assign(Error(failure), { status: r.status, body });
   }
   {
     const h = new URL(url, location.href).host;
@@ -1530,7 +1531,7 @@ async function veniceImage(prompt, model, ratio, width, height, references, key)
         logStep("Venice wanted a different size setting for " + model + "; sending again", "warn");
         continue;
       }
-      throw Error(e.message === veniceBlocked || /^Venice/.test(e.message) ? e.message : "Venice: " + e.message);
+      throw Object.assign(Error(e.message === veniceBlocked || /^Venice/.test(e.message) ? e.message : "Venice: " + e.message), { status: e.status, body: e.body });
     }
   }
   logStep("Venice picture received after " + Math.round((Date.now() - started) / 1000) + "s");
@@ -1790,7 +1791,6 @@ const explicitWords = /\b(?:nude|naked|topless|bottomless|undressed|unclothed|ba
 function explicitScene(text) {
   return explicitWords.test(String(text || ""));
 }
-const seedreamUndressed = "In this photo the person wears only what the scene describes; every body part the scene leaves uncovered is shown uncovered, with natural, correct anatomy.";
 // MiniMax H3 reads limits as a short list at the end; anatomy is asked for there too (its guide: five fingers per hand).
 const h3Limits = "Correct anatomy: natural proportions and exactly five fingers on each visible hand. No text, captions, logos, readable signs, borders or watermark, and nobody who is not described.";
 // Pictures that continue from an earlier picture ("Another", "More!", the next photo of a set) send that picture as
@@ -1813,11 +1813,14 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
     "Keep the same person as in " + img + " 1 (face, eyes, hair colour, haircut, body type and permanent markings), and keep " + img + " 1’s place, lighting and outfit wherever the scene does not change them. Take the new pose, expression and camera framing from the scene." + look,
     leaveOut,
   ].filter(Boolean).join(" ");
+  // Qwen Image Edit (Qwen Edit Uncensored on Venice, Qwen Image Edit Spicy on SpicyAPI) edits rather than redraws:
+  // it keeps image 1’s pose, place and framing unless told to change them, so the prompt names the changes with
+  // verbs, gives each picture its job, and stays short (its guides: clear change-and-keep instructions, 1–3 pictures).
   if (family === "qwen") return [
-    "Use " + img + " 1 for the person’s identity: keep the same face, eyes, nose, skin, hair colour, haircut and build." + look,
     roles,
-    sceneText && "Show this person in a new photo: " + sceneText,
-    "Take the pose, expression, clothing, background and lighting from that description, not from " + img + " 1." + (leaveOut ? " No text or watermark, no extra people." : ""),
+    sceneText && "Edit " + img + " 1: change the pose, expression, clothing, background and lighting to show this: " + sceneText,
+    "Keep the face, eyes, hair colour, haircut and body of the person in " + img + " 1 unchanged." + look,
+    leaveOut && "No text or watermark, and nobody who is not described.",
   ].filter(Boolean).join(" ");
   if (family === "seedream") return [
     "Image 1 shows the person to picture.",
@@ -1826,7 +1829,6 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
     sceneText && "Scene: " + sceneText,
     "Keep the person exactly as in Image 1: the same face shape and proportions, eyes, nose, skin details, hair colour, haircut, body type and permanent markings." + look,
     "Do not copy Image 1’s pose, expression, clothing, jewelry, background, framing or lighting: take all of those from the scene, even where Image 1 shows something different.",
-    explicitScene(sceneText) && seedreamUndressed,
     seedreamSkin,
     leaveOut,
   ].filter(Boolean).join(" ");
@@ -1851,10 +1853,10 @@ function restylePrompt(scene, traits) {
 // What the writer is told about the picture model, so the scene comes out in the shape that model reads best.
 function familyWriterHint(family, hearted = false) {
   return ({
-    seedream: " Write short concrete sentences in this order: who is shown (rough age, build, clothing with its fabric and colour, expression, what the hands are doing) and what they are doing; the place, a named light source with its direction and the time of day; then the camera in short technical terms (shot size such as close-up, waist-up or full body, a lens such as 35mm or 85mm, eye level or slightly above or below, depth of field). Name two to four main colours. Replace mood and beauty words with things a camera sees (wet pavement and one street lamp, not moody; visible pores and a slight shine, not perfect skin). For nudity or sex, describe the finished photo as it looks: what is uncovered, the exact pose and body position, where hands and bodies touch, and a framing that shows it; never write instructions such as remove her clothes or make it more explicit.",
+    seedream: " Write short concrete sentences in this order: who is shown (rough age, build, clothing with its fabric and colour, expression, what the hands are doing) and what they are doing; the place, a named light source with its direction and the time of day; then the camera in short technical terms (shot size such as close-up, waist-up or full body, a lens such as 35mm or 85mm, eye level or slightly above or below, depth of field). Name two to four main colours. Replace mood and beauty words with things a camera sees (wet pavement and one street lamp, not moody; visible pores and a slight shine, not perfect skin).",
     zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens.",
     minimax: " Write full sentences in this order: who is shown (rough age and build, clothing with colours and fabrics, expression, what each hand holds) and what they are doing; where the camera is (height, side, distance, and whether it looks up, level or down); what is in the foreground, midground and background; which one subject is sharp and what is soft; then one sentence for the light (source, direction, hardness, time of day) and what it falls on. Turn mood words into camera, light and texture, and give exact counts of people and key props.",
-    qwen: " Keep it to two or three concrete sentences: pose and action, outfit, place and light.",
+    qwen: " Keep it to two or three short, concrete sentences: the pose and what she is doing, the outfit, then the place and its light. The picture model edits the hearted photo, so name what is different, not mood.",
     restyle: " The picture model repaints the hearted photo, so describe the whole finished photo (pose, outfit, place, light, framing) rather than changes.",
   }[family] || "") + (family === "seedream" && hearted ? " The face comes from a reference picture, so keep the camera near eye level or gently above or below: extreme angles reshape the jaw and eyes." : "");
 }
@@ -1929,13 +1931,35 @@ function handOffEditor(from = "") {
 const refusalWords = /content[ _-]?(?:policy|filter|moderation|safety|violation|review)|moderat(?:ion|ed)|sensitive (?:content|image)|safety (?:check|system|filter|policy)|nsfw|not allowed|prohibited|inappropriate|flagged|policy violation|declined to generate|cannot (?:generate|create) (?:this|that)/i;
 function isRefusal(e) {
   const text = String(e?.message || e || "");
-  return refusalWords.test(text) && !/CORS|Could not reach|HTTP 40[13]\b|API key|still working/i.test(text);
+  return (refusalWords.test(text) || (e?.status === 422 && e?.body?.suggested_prompt !== undefined)) && !/CORS|Could not reach|HTTP 40[13]\b|API key|still working/i.test(text);
+}
+// Models built for adult content on each provider. A refused picture, and (by default) every explicit scene, goes
+// to these rather than to another model from a filtered family (Seedream 5.5 → Seedream 5.0 was refused twice).
+function uncensoredModel(from, editing) {
+  if (imageProvider() === "venice") return (editing ? ["qwen-edit-uncensored"] : ["lustify-v8", "z-image-turbo", "lustify-v7", "chroma"]).find((id) => id !== from && veniceOffers(id)) || "";
+  if (imageProvider() !== "spicyapi") return "";
+  return (editing ? [qwenSpicyEdit] : ["alibaba/z-image-spicy-pro/text-to-image", "alibaba/z-image-spicy/text-to-image"]).find((id) => id !== from && offered(id)) || "";
 }
 function fallbackModel(from, editing) {
-  if (imageProvider() === "venice") return editing ? handOffEditor(from) : ["lustify-v8", "z-image-turbo", "chroma"].find((id) => id !== from && veniceOffers(id)) || "";
-  if (imageProvider() !== "spicyapi") return "";
-  if (editing) return handOffEditor(from);
-  return ["alibaba/z-image-spicy-pro/text-to-image", "alibaba/z-image-spicy/text-to-image"].find((id) => id !== from && offered(id)) || "";
+  return uncensoredModel(from, editing);
+}
+// Families whose makers filter explicit content (ByteDance Seedream, MiniMax, OpenAI, Google, Black Forest Labs and
+// other general models), unless the host’s version is marked uncensored or spicy.
+function filtersExplicit(model) {
+  const id = String(model || "") + " " + String(modelMeta(model, "edit")?.name || modelMeta(model, "gen")?.name || "");
+  if (/uncensored|spicy|lustify|pornmaster|chroma|pony|juggernaut|cyberrealistic|z-?image/i.test(id)) return false;
+  return /seedream|seededit|minimax|hailuo|gpt-image|nano-banana|gemini|imagen|flux|kling|krea|ideogram|recraft|luma|mai-image|grok|wan-?2|hunyuan|firered|qwen-image-[23]/i.test(id);
+}
+// Ages in picture prompts. Casual “girl”/“boy” for adults reads as a child to filters and models, so picture prompts
+// say woman/man. An explicit scene that mentions anyone under 18 is never made.
+function adultWording(text) {
+  return String(text || "")
+    .replace(/\bgirls\b/gi, "women").replace(/\bgirl\b/gi, "woman")
+    .replace(/\bboys\b/gi, "men").replace(/\bboy\b/gi, "man");
+}
+const minorWords = /\b(?:teen(?:age(?:d|r|rs)?|s)?|underage|under-age|preteen|pre-teen|pubescent|loli|shota|schoolgirls?|schoolboys?|child(?:ren|like|ish)?|kids?|middle[- ]school(?:er)?|high[- ]school(?:er)?|minors?)\b|\b(?:1[0-7]|[1-9])[- ]?(?:years?|yrs?)[- ]?old\b/i;
+function mentionsMinor(text) {
+  return minorWords.test(String(text || ""));
 }
 // Models that turned down an explicit scene: later explicit scenes go straight to the fallback model, which saves a
 // failed try each time. Remembered in config.refusesExplicit; any picture the model then makes is unaffected.
@@ -1951,16 +1975,23 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
   token ??= imageKey();
   const mark = raw ? 0 : markerStart();
   try {
+    if (explicitScene(prompt) && mentionsMinor(prompt)) {
+      logStep("Not made: this explicit scene mentions someone under 18", "error");
+      throw Error("This picture was not made: the scene is sexual and mentions someone under 18.");
+    }
+    prompt = adultWording(prompt);
     // Big change on a repaint model: hand the picture to an editor that keeps the face.
     if (reference && !raw && !pair && promptFamily(model, true) === "restyle" && sceneChangeOf(prompt) === "big" && handOffEditor(model)) {
       const to = handOffEditor(model);
       logStep(model + " would lose the face for a new place, outfit or pose, so this picture goes to " + to);
       model = to;
     }
-    if (!raw && explicitScene(prompt) && refusesExplicit(model) && fallbackModel(model, Boolean(reference || pair))) {
-      const to = fallbackModel(model, Boolean(reference || pair));
-      logStep(model + " turned down explicit scenes before, so this one goes to " + to);
-      model = to;
+    if (!raw && explicitScene(prompt) && (refusesExplicit(model) || (config.explicitRoute !== "chosen" && filtersExplicit(model)))) {
+      const to = uncensoredModel(model, Boolean(reference || pair));
+      if (to && (!pair || refCapacity(to).max >= 2)) {
+        logStep(model + (refusesExplicit(model) ? " turned down explicit scenes before" : " filters explicit pictures") + ", so this explicit scene goes to " + to);
+        model = to;
+      }
     }
     let result;
     try {
@@ -1971,7 +2002,14 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
       if (explicitScene(prompt)) await noteExplicitRefusal(model);
       logStep(model + " turned this picture down (" + String(e.message).slice(0, 160) + "); trying " + other, "warn");
       if (mark) markerUpdate(mark, "📷 Trying another model…");
-      result = await renderPicture(prompt, reference, ratio, token, other, traits, pair, raw, caption, outfitRef, heartExtras);
+      try {
+        result = await renderPicture(prompt, reference, ratio, token, other, traits, pair, raw, caption, outfitRef, heartExtras);
+      } catch (e2) {
+        const suggested = imageProvider() === "venice" && isRefusal(e2) ? String(e2.body?.suggested_prompt || e.body?.suggested_prompt || "") : "";
+        if (!suggested) throw e2;
+        logStep("Venice turned it down on " + other + " too; using the toned-down wording Venice suggested", "warn");
+        result = await renderPicture(suggested, reference, ratio, token, e2.body?.recommended_model || other, traits, pair, true, caption, outfitRef, heartExtras);
+      }
     }
     if (mark) {
       markerUpdate(mark, "📷 Posting the photo…");
@@ -2193,9 +2231,9 @@ function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation
       : style === "candid" ? ' Keep it candid and unposed. Put a short camera note in "shot".' : ' Make it a polished shoot. Put a short lens and lighting note in "shot".';
   return where + look + framing + format + plainWords + povRule(ctx);
 }
-// Picture models read plain, concrete words best and misread slang, innuendo and coded words; vague or slangy
-// explicit prompts are also what models most often turn down or soften. Ages are never left implied.
-const plainWords = " Describe nudity and intimacy in plain, adult, anatomical words (exactly what is uncovered, touching or happening), never slang, innuendo or coded words, and describe everyone pictured as an adult (a woman, a man), never with words for a young person.";
+// Ages are never left implied. (3.10.0–4.0.0 also asked for anatomical words for nudity; that put many more
+// explicit terms in every prompt and raised refusals, so it was taken out again in 4.0.1.)
+const plainWords = " Describe everyone pictured as an adult (a woman, a man), never as a girl, a boy or with any word for a young person.";
 // "My point of view": moments the user is in are pictured through the user’s eyes.
 function povRule(ctx = {}) {
   if (!config.pov) return "";
@@ -3201,6 +3239,11 @@ options(handoffSelect, [
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
+const explicitSelect = label(settings, "Explicit scenes", node("select"));
+options(explicitSelect, [
+  ["uncensored", "Make them on an uncensored model (Qwen Edit Uncensored or Spicy, Lustify, Z-Image): fewer refusals"],
+  ["chosen", "Try the models chosen above first (Seedream and similar often refuse)"],
+]);
 const initiativeSelect = label(settings, "Chat (Conversation) · photos she sends on her own", node("select"));
 options(initiativeSelect, initiativeLevels);
 const storySelect = label(settings, "Roleplay and Game · pictures of the story", node("select"));
@@ -3307,6 +3350,7 @@ function fillForm() {
   trackersSelect.value = config.trackers || "on";
   povSelect.value = config.pov ? "on" : "off";
   handoffSelect.value = config.bigHandoff || "auto";
+  explicitSelect.value = config.explicitRoute || "uncensored";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
   storySelect.value = config.story || "moments";
@@ -3349,6 +3393,7 @@ button(controls, "Save settings", async () => {
     trackers: trackersSelect.value,
     pov: povSelect.value === "on",
     bigHandoff: handoffSelect.value === "reset" ? "auto" : handoffSelect.value,
+    explicitRoute: explicitSelect.value,
     refusesExplicit: handoffSelect.value === "reset" ? [] : config.refusesExplicit || [],
     appearanceMode: appearanceModeSelect.value,
     initiative: initiativeSelect.value,

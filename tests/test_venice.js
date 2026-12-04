@@ -32,7 +32,7 @@ eval(env
   + span("const veniceBlocked", "async function ouImage(")
   + span("// Venice is the default. Until a Venice key is saved", "function runwareKey()")
   + line("const nanoApi") + line("const spicyChatUrl") + line("const textProviderNames") + grab("async function sendChat")
-  + line("const veniceHandOff") + grab("function veniceOffers") + grab("function handOffEditor") + grab("function fallbackModel")
+  + line("const veniceHandOff") + grab("function veniceOffers") + grab("function handOffEditor") + line("const qwenSpicyEdit") + "function offered(){return true}" + grab("function uncensoredModel") + grab("function fallbackModel")
   + "globalThis.VI = veniceImage; globalThis.VMI = veniceModelInfo; globalThis.VR = veniceRatio; globalThis.IP = imageProvider; globalThis.HO = handOffEditor; globalThis.FB = fallbackModel; globalThis.VC = veniceCatalog; globalThis.LVC = loadVeniceCatalog; globalThis.LVT = loadVeniceTextCatalog; globalThis.VTC = veniceTextCatalog; globalThis.SC = sendChat;");
 
 (async () => {
