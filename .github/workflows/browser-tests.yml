@@ -47,9 +47,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Prompt, model, ComfyUI and Venice rules
+      - name: Prompt, model, ComfyUI, Venice and character rules
         run: |
-          for t in prompts models comfy venice; do
+          for t in prompts models comfy venice people; do
             node "tests/test_$t.js" "extension/Chroma Likeness/extension.js" | tail -1
             node "tests/test_$t.js" "extension/Chroma Likeness/extension.js" > /dev/null
           done

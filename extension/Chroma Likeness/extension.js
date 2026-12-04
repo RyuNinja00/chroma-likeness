@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.0.1";
+const manifestVersion = "4.1.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3239,6 +3239,11 @@ options(handoffSelect, [
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
+const autoFriendsSelect = label(settings, "Other characters in a chat", node("select"));
+options(autoFriendsSelect, [
+  ["on", "Find them automatically and give each their own heart and wardrobe"],
+  ["off", "Only the ones I add under Recurring friends"],
+]);
 const explicitSelect = label(settings, "Explicit scenes", node("select"));
 options(explicitSelect, [
   ["uncensored", "Make them on an uncensored model (Qwen Edit Uncensored or Spicy, Lustify, Z-Image): fewer refusals"],
@@ -3351,6 +3356,7 @@ function fillForm() {
   povSelect.value = config.pov ? "on" : "off";
   handoffSelect.value = config.bigHandoff || "auto";
   explicitSelect.value = config.explicitRoute || "uncensored";
+  autoFriendsSelect.value = config.autoFriends || "on";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
   storySelect.value = config.story || "moments";
@@ -3394,6 +3400,7 @@ button(controls, "Save settings", async () => {
     pov: povSelect.value === "on",
     bigHandoff: handoffSelect.value === "reset" ? "auto" : handoffSelect.value,
     explicitRoute: explicitSelect.value,
+    autoFriends: autoFriendsSelect.value,
     refusesExplicit: handoffSelect.value === "reset" ? [] : config.refusesExplicit || [],
     appearanceMode: appearanceModeSelect.value,
     initiative: initiativeSelect.value,
@@ -3905,7 +3912,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
   if (!turns.length || !cast.length) return null;
   const ctx = await pictureContext(chat, cast.filter((c) => !c.owner).slice(0, 1));
   const wardrobes = await Promise.all(cast.map((c) => readCloset(c.id).catch(() => [])));
-  const roster = cast.map((c, i)=>({id:c.id,name:c.name,friendOf:c.owner || undefined,currentOutfit:state.outfits?.[c.id] || undefined,
+  const roster = cast.map((c, i)=>({id:c.id,name:c.name,friendOf:c.owner || undefined,groupCard:c.group || undefined,currentOutfit:state.outfits?.[c.id] || undefined,
     wardrobe:wardrobes[i].filter((o) => !o.auto).map((o) => o.title || o.outfit.slice(0, 60)).slice(0, 20)}));
   const conversation = turns.map(m=>{
     const extra=parse(m.extra,{});
@@ -3919,6 +3926,9 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     : story
       ? ' Also picture a story beat on your own when it is ' + (initiative === "often" ? "vivid: arriving somewhere new, a change of outfit or look, an intimate, charged or dramatic moment" : "a key moment: arriving somewhere new, an outfit reveal, a first kiss or touch, or an intimate, charged or dramatic turn") + '. Then set "unprompted":true. Never do this right after a picture.'
       : ' The character may also send a photo on her own, unasked, when ' + (initiative === "often" ? "it would feel natural: showing off an outfit or place, teasing, flirting, or a charged moment" : "the exchange is clearly flirtatious or charged and a photo would land") + '. Then set "unprompted":true. Never do this right after a photo was already sent.';
+  // Other characters in the chat: named people not in the roster, and cards that stand for several people.
+  const peopleContract = '"newPeople":[{"name":"<name>","appearance":"<their looks as the conversation or card describes them, or empty>","hostCard":"<roster id of the card that voices them>"}],"groupCard":"<roster id of a card that stands for several people, or empty>","userName":"<the user’s own character’s name, if known>"';
+  const peopleRule = ' In "newPeople", list named characters other than the user’s own who speak or are clearly present in at least two messages and are not in the roster (speakerLabels counts “Name:” lines in replies); never list the user’s own character, unnamed extras or people only mentioned in passing. If a roster card is a duo or group (its name or messages show it voices two or more distinct named people, such as “Mia & Jess” or “The Twins”), give its id in "groupCard" and list each member in "newPeople". Never put a roster entry marked groupCard in "pictured": picture its members.';
   // Several photos taken or sent in one reply each get their own scene, in the order described.
   const multiRule = ' If the latest exchange has more than one distinct photo taken or sent (for example "she takes three photos", or the reply describes each photo in turn), set "photos" to how many and fill "shots" with one entry per photo, in the order described, each a self-contained picture prompt that repeats the place, light and outfits; "scene" is then the first photo. Otherwise set "photos":1 and leave "shots" out.' + (photosSeen > 1 ? ' The text mentions ' + photosSeen + ' photos: return exactly ' + photosSeen + ' shots unless fewer were really taken or sent.' : '');
   const opener = story
@@ -3927,8 +3937,8 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
   const response=await chatCompletion({
     model:modelFor("writer"),max_tokens:photosSeen>1 ? 2400 : 1100,temperature:0.3,
     messages:[{role:"system",content:
-      opener + ' Return JSON only: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood.' + multiRule + ' If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
-    {role:"user",content:JSON.stringify({localTime:localTime(),roster,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
+      opener + ' Return JSON only: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + ',' + peopleContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood.' + multiRule + ' If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + peopleRule + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
+    {role:"user",content:JSON.stringify({localTime:localTime(),roster,speakerLabels:Object.keys(speakerLabels(turns)).length ? speakerLabels(turns) : undefined,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
   });
   let plan=replyJson(response,"pictured");
   if (!Array.isArray(plan?.pictured)) {
@@ -3950,7 +3960,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
   }
   const ids=plan.pictured;
   if (!ids.length || ids.length>2 || new Set(ids).size!==ids.length || typeof plan.scene!=="string" || !plan.scene.trim()) return {people:[],raw:plan};
-  const people=ids.map(id=>cast.find(c=>c.id===id));
+  const people=ids.map(id=>cast.find(c=>c.id===id && !c.group));
   return people.every(Boolean)
     ? {people,scene:plan.scene.trim().slice(0,ctx.maxScene+100),shot:typeof plan.shot==="string"?plan.shot:"",
       photos:Number.isInteger(Number(plan.photos)) ? Math.max(1,Math.min(maxStoryPhotos,Number(plan.photos))) : 1,
@@ -4040,6 +4050,74 @@ async function pictureSeveral(chat, turns, plan, wanted, { first, second, refs, 
   tell(results.length + " photos posted: " + plan.people.map((c) => c.name).join(" + ") + short + (locked ? " (last one locked)." : "."));
   if (panel.open && chatId === chat) refreshRows().catch(() => {});
 }
+// ---------- Finding the other characters in a chat ----------
+// One card often voices several people (“Mia & Jess”, a narrator card, a friend who joins the story). Likeness spots
+// named people who keep speaking or appearing, and gives each a place of their own inside the host card: their own
+// heart, appearance notes and wardrobe (the existing friend slots). A card that stands for several people is marked as
+// a group card, so it is never pictured as one person. config.autoFriends: on (default) or off.
+const maxAutoFriends = 4;
+// Speaker labels such as “Jess:” or “**Jess:**” at the start of a line in replies, counted per name.
+function speakerLabels(turns) {
+  const counts = {};
+  for (const m of turns.filter(isReply)) {
+    for (const match of String(m.content || "").matchAll(/^[ \t>*_]*([A-Z][\p{L}’'.-]+(?: [A-Z][\p{L}’'.-]+)?)[*_]*\s*:/gmu)) counts[match[1]] = (counts[match[1]] || 0) + 1;
+  }
+  return Object.fromEntries(Object.entries(counts).filter(([name]) => !/^(?:Note|Narrator|OOC|System|Scene|Setting|Time|Location|Mood|Outfit|Status|Image|Photo)$/i.test(name)));
+}
+function sameName(a, b) {
+  const clean = (x) => String(x || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return clean(a) === clean(b) || clean(a).split(" ")[0] === clean(b).split(" ")[0];
+}
+// The writer’s newPeople, checked against the chat itself: named in at least two messages, not already in the cast,
+// not you, at most two new people per reply.
+function acceptedNewPeople(raw, turns, cast, userName = "") {
+  const found = Array.isArray(raw?.newPeople) ? raw.newPeople : [];
+  return found.map((p) => ({ name: String(p?.name || "").trim().replace(/\s+/g, " "), appearance: String(p?.appearance || "").trim().slice(0, 600), host: String(p?.hostCard || "") }))
+    .filter((p) => /^[\p{L}][\p{L}’'. -]{0,38}$/u.test(p.name) && !/^(?:you|user|narrator|the|a|an|someone|stranger|man|woman|girl|boy|bartender|waiter|waitress|driver|guard|everyone)$/i.test(p.name))
+    .filter((p) => !cast.some((c) => sameName(c.name, p.name)) && !(userName && sameName(userName, p.name)))
+    .filter((p) => turns.filter((m) => new RegExp("\\b" + p.name.split(" ")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(String(m.content || ""))).length >= 2)
+    .slice(0, 2);
+}
+async function adoptPeople(chat, cast, raw, turns) {
+  if (config.autoFriends === "off" || !raw) return [];
+  const roots = cast.filter((c) => !c.owner);
+  if (!roots.length) return [];
+  // A card that stands for several people.
+  const group = roots.find((c) => c.id === raw.groupCard && !c.group);
+  if (group) {
+    await host("/characters/" + enc(group.id), "PATCH", { data: { extensions: { chromaLikenessGroup: true } }, skipVersionSnapshot: true });
+    group.group = true;
+    logStep(shortChat(chat) + ": " + group.name + " stands for several people, so Likeness pictures its members, never the card as one person");
+  }
+  const added = [];
+  for (const p of acceptedNewPeople(raw, turns, cast, raw.userName)) {
+    const host_ = roots.find((c) => c.id === p.host) || group || roots[0];
+    if ((config.friendSkip || []).some((k) => k === host_.id + "/" + p.name.toLowerCase())) continue;
+    if (cast.filter((c) => c.owner === host_.id && c.auto).length >= maxAutoFriends) continue;
+    const slot = "f" + uid().replace(/[^a-z0-9]/gi, "").toLowerCase().slice(0, 10);
+    await host("/characters/" + enc(host_.id), "PATCH", { data: { extensions: { chromaLikenessFriends: { [slot]: { name: p.name, appearance: p.appearance || undefined, auto: true, foundIn: chat } } } }, skipVersionSnapshot: true });
+    const friend = { id: host_.id + "~friend~" + slot, owner: host_.id, name: p.name, appearance: p.appearance, description: "", personality: "", auto: true, friends: [] };
+    cast.push(friend);
+    added.push(friend);
+    logStep(shortChat(chat) + ": found " + p.name + " in this chat; added to " + host_.name + " with their own heart and wardrobe" + (p.appearance ? " (looks: " + p.appearance.slice(0, 80) + ")" : ""));
+  }
+  if (added.length) {
+    askBar("📷 Likeness: found " + added.map((f) => f.name).join(" and ") + " in this chat and gave " + (added.length > 1 ? "each" : added[0].name) + " their own heart and wardrobe. Heart a solo picture of " + (added.length > 1 ? "each" : "them") + " to lock in the look.", [
+      ["OK", async () => {}],
+      ["Undo", async () => {
+        for (const f of added) {
+          const [owner, slot] = f.id.split("~friend~");
+          await host("/characters/" + enc(owner), "PATCH", { data: { extensions: { chromaLikenessFriends: { [slot]: null } } }, skipVersionSnapshot: true });
+          await setConfig({ friendSkip: [...(config.friendSkip || []), owner + "/" + f.name.toLowerCase()].slice(-100) });
+        }
+        logStep(shortChat(chat) + ": removed " + added.map((f) => f.name).join(", ") + " and will not add them again");
+        if (panel.open && chatId === chat) selectChat(chat).catch(() => {});
+      }],
+    ]);
+    if (panel.open && chatId === chat) selectChat(chat).catch(() => {});
+  }
+  return added;
+}
 async function pollContext(w, chat = w?.chat, force = false) {
   const turns=await recentTurns(chat);
   const latest=turns.at(-1);
@@ -4082,6 +4160,8 @@ async function pollContext(w, chat = w?.chat, force = false) {
   // A photo was taken but the writer pictured nobody: ask once more, this time insisting.
   if (plan && photoTaken && !force && !plan.people.length && plan.raw!==null && alive) plan=await planPicture(turns,roster,state,chat,true,true,photosSeen);
   if (!plan || (!force && watch!==w) || !alive) return;
+  // New characters found in the chat get their own heart and wardrobe from now on.
+  await adoptPeople(chat, roster, plan.raw, turns).catch((e) => logStep(shortChat(chat) + ": could not add a newly found character: " + e.message, "warn"));
   // Mood, outfits and wardrobe requests are tracked on every checked reply, photo or not.
   // Only save an outfit to the wardrobe when the chat actually talks about keeping it.
   if (plan.raw?.wardrobeAdd) {
@@ -5021,7 +5101,8 @@ function pickCard(data) {
   const ext = c.extensions || {};
   return {
     id: data.id,
-    friends:Object.entries(ext.chromaLikenessFriends||{}).filter(([k,v])=>/^f[a-z0-9]+$/.test(k) && typeof v?.name==="string").map(([slot,v])=>({id:data.id+"~friend~"+slot,owner:data.id,name:v.name,appearance:"",description:v.description||"",personality:v.personality||""})),
+    friends:Object.entries(ext.chromaLikenessFriends||{}).filter(([k,v])=>/^f[a-z0-9]+$/.test(k) && typeof v?.name==="string").map(([slot,v])=>({id:data.id+"~friend~"+slot,owner:data.id,name:v.name,appearance:v.appearance||"",description:v.description||"",personality:v.personality||"",auto:v.auto===true})),
+    group: ext.chromaLikenessGroup === true,
     name: c.name || data.name || data.id,
     description: c.description || "",
     personality: c.personality || "",
@@ -5056,7 +5137,7 @@ async function selectChat(id) {
   cards = await chatCast(id);
   options(
     characterSelect,
-    cards.map((c) => [c.id, c.name+(c.owner?" · friend":"")]),
+    cards.map((c) => [c.id, c.name+(c.owner?(c.auto?" · found in chat":" · friend"):c.group?" · group card":"")]),
   );
   if (cards.length > 1) {
     characterSelect.prepend(new Option("Choose who is pictured", ""));

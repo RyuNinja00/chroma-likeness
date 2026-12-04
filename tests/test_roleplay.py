@@ -202,6 +202,11 @@ async def chat_reply(route, req):
                     state["prose_once"] = True; state["log"].append("PLANNER answered in prose")
                     return await j(route, {"choices": [{"message": {"content": "<think>She wants {a photo"}}]})
                 state["log"].append("PLANNER sees persona rule: %s | force: %s | narrator in convo: %s" % ("user’s own character takes a photo" in sysmsg, "you must choose who is visible" in sysmsg, '"role": "narrator"' in b["messages"][1]["content"]))
+                if mode == "newpeople":
+                    reply = json.dumps({"pictured": ["ch1"], "scene": "Alex and her roommate laughing on the sofa", "shot": "candid",
+                                        "newPeople": [{"name": "Jess", "appearance": "short copper-red hair, freckles, slim", "hostCard": "ch1"}, {"name": "Bartender", "hostCard": "ch1"}, {"name": "Kim", "hostCard": "ch1"}],
+                                        "mood": {"level": 4, "note": "playful"}})
+                    return await j(route, {"choices": [{"message": {"content": reply}}]})
                 if mode == "multi_writer":
                     reply = json.dumps({"pictured": ["ch1"], "scene": "Alex on the sofa, photo 1", "shot": "selfie", "photos": 2,
                                         "shots": [{"scene": "Alex on the sofa, photo %d" % (i + 1), "shot": "selfie", "caption": "sofa %d" % (i + 1)} for i in range(2)], "mood": {"level": 6}})
@@ -297,6 +302,28 @@ async def main():
             print("MULTI %s: %d pictures made, want %d | %s" % (mode, made, want, attached[-1] if attached else "nothing attached"))
             assert made == want, "MULTI %s made %d pictures, expected %d" % (mode, made, want)
             assert attached and attached[-1].count(".png") == want, "MULTI %s attached wrong count" % mode
+        # Another character speaks in the replies: Likeness adds her to the card with her own heart and wardrobe.
+        # "Bartender" (an extra) and "Kim" (named only once) are not added. Undo removes Jess and remembers it.
+        state["planner"] = "newpeople"
+        state["messages"] += [{"id": "u40", "role": "user", "content": "Who’s your roommate?", "createdAt": "2026-11-18T15:40"},
+                              {"id": "n40", "role": "assistant", "characterId": "ch1", "content": "Jess: Hi! I’m Jess.\nAlex: She never knocks.", "createdAt": "2026-11-18T15:41"},
+                              {"id": "u41", "role": "user", "content": "Nice to meet you, Jess. Kim said hi.", "createdAt": "2026-11-18T15:42"},
+                              {"id": "n41", "role": "assistant", "characterId": "ch1", "content": "Jess: Likewise!\n*Jess flops onto the sofa next to Alex.*", "createdAt": "2026-11-18T15:43"}]
+        for _ in range(40):
+            await page.wait_for_timeout(500)
+            if any(isinstance(v, dict) and v.get("name") == "Jess" for v in (state["char"].get("extensions", {}).get("chromaLikenessFriends") or {}).values()): break
+        friends = state["char"].get("extensions", {}).get("chromaLikenessFriends") or {}
+        found = {k: v for k, v in friends.items() if isinstance(v, dict) and v.get("auto")}
+        print("FOUND FRIENDS:", found)
+        assert [v["name"] for v in found.values()] == ["Jess"] and "copper-red" in list(found.values())[0].get("appearance", ""), "Jess not added (or extras added)"
+        ask = page.locator(".chroma-likeness-ask")
+        ask_text = await ask.inner_text() if await ask.count() else ""
+        print("FOUND ASK:", ask_text)
+        assert "found Jess" in ask_text, "no notice for the found character"
+        await ask.locator("button", has_text="Undo").click(); await page.wait_for_timeout(1000)
+        friends = state["char"].get("extensions", {}).get("chromaLikenessFriends") or {}
+        print("AFTER UNDO:", friends)
+        assert not any(isinstance(v, dict) and v.get("name") == "Jess" for v in friends.values()), "Undo did not remove Jess"
         print("SHOTS LOG:", [l for l in state["log"] if l.startswith("SHOTS") or "multi_writer" in l])
         await page.click("#chroma-likeness-launch"); await page.wait_for_timeout(500)
         print("MARKER sequence:", await page.evaluate("window.__markers"), "| still showing:", await page.locator(".chroma-likeness-marker").count())
