@@ -1,6 +1,6 @@
 # How we built Chroma Likeness for Marinara Engine
 
-Project history and design notes · Version 4.1.2 · December 4, 2026
+Project history and design notes · Version 4.2.0 · December 5, 2026
 
 Chroma Likeness grew out of a specific failure. A hearted selfie showed a character with an ash-brown wolf cut and a round face. In the next exchange, the chat model described her with dark-blonde hair, freckles and a septum ring. The image generator had been given a different person to draw. The user wanted the same woman in a new moment, with the freedom to change her clothes, pose, accessories or surroundings.
 
@@ -23,6 +23,7 @@ The user asked for an importable ZIP like Handy Adaptive, with setup and testing
 | Save likeness on the card | A browser-only favorite was awkward to reuse across chats or carry with an exported character. | Store the reference image, appearance notes and feedback in the character card’s extension data. Keep provider keys and the watched chat in browser settings. |
 | Give recurring friends their own references · 1.5.0 | A single heart on the main character could not distinguish her face from a friend’s. | Save named friend profiles under the host card. For a shared photo, send each person’s solo reference in a known order and identify both people in the edit prompt. |
 | Let the conversation choose the cast · 1.6.0 | Manually selecting a friend for every photo interrupted the conversation. | Add an opt-in planner that reads recent dialogue and chooses a solo photo, a two-person photo or no photo. A preview exposes its choice before a render. |
+| State the real age instead of clamping it · 4.2.0 | Picture models read casual words for young people as a child, and an explicit scene that mentioned one was refused outright. | Write the character’s own age at both ends of every picture prompt with adult build cues, swap the ambiguous words, and retry a refusal once at 18+. |
 | Move the launcher · 1.6.1 | The user wanted the control at the top of the Marinara window. | Fix the Likeness button at the top center, with clearance for the display’s safe area. |
 | Add NanoGPT image models · 1.7.0 | The user already used NanoGPT for chat and wanted its Qwen generator and editor. | Add a separate image-provider selection and key. NanoGPT uses Qwen Image 3 Uncensored for new photos and Qwen Edit Uncensored for reference edits. Existing Venice configurations keep their presets. |
 | Run entirely on NanoGPT · 1.8.0 | Scene drafting, cast planning, heart descriptions and ratings still required a Venice key after the move to NanoGPT. | Add a text-and-vision provider selection. Writer and vision calls use NanoGPT's chat completions when it is selected, and replies wrapped in reasoning tags are still parsed. |
