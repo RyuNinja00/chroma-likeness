@@ -9,7 +9,7 @@ const check = (name, ok, extra = "") => { console.log((ok ? "✓ " : "✗ FAIL "
 const env = `let config = {}; const own = "chroma-likeness"; const adultAnchor = "All people shown are adults.";
 function withoutSelfieNote(x){return x}`;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("const kleinName", "function kleinSpeed") + grab("function kleinSpeed(") + grab("function kleinGraph(") + ";globalThis.KG=kleinGraph;globalThis.KS=kleinSpeed;" + line("const comfyFacePreset") + span("const comfySpeeds", "function comfyLikeness") + grab("function comfyGraph(") + grab("function comfyPrompt(") + grab("function madeByImageModel(") +
+eval(env + span("const kleinName", "function kleinSpeed") + grab("function kleinSpeed(") + grab("function kleinGraph(") + ";globalThis.KG=kleinGraph;globalThis.KS=kleinSpeed;" + line("const comfyFacePreset") + span("const comfySpeeds", "function comfyLikeness") + grab("function comfyGraph(") + line("const adultCues") + span("const ageSwaps", "function adultWording") + grab("function resolvedAge") + grab("function ageHead") + grab("function ageTail") + grab("function comfyPrompt(") + grab("function madeByImageModel(") +
   ";globalThis.G=comfyGraph;globalThis.P=comfyPrompt;globalThis.S=comfySpeed;globalThis.M=madeByImageModel;globalThis.setCfg=(c)=>{config=c};");
 
 const std = S("lustifySDXLNSFW_olt.safetensors"), dmd = S("lustify_endgameDMD2.safetensors"), light = S("x_lightning.safetensors");
@@ -33,7 +33,7 @@ check("detail pass and SaveImage", g["7"].inputs.denoise === 0.4 && g["8"].input
 
 const long = "word ".repeat(600);
 const p = P(long, "ash-brown wolf cut, round face, slim", null, false, 1500);
-check("prompt fits 1500 and keeps anchor and appearance", p.length <= 1500 && p.startsWith("All people shown are adults.") && p.includes("Appearance: ash-brown wolf cut"), p.length);
+check("prompt fits 1500 and keeps anchor and appearance", p.length <= 1500 && p.startsWith("All people shown are adults (24 or older).") && p.includes("Appearance: ash-brown wolf cut"), p.length);
 const pair = P("at a bar", "red bob", { first: "Alex", second: "Sam", traits: "black curls" }, false);
 check("pair prompt places each person", pair.includes("On the left: Alex, red bob") && pair.includes("On the right: Sam, black curls"));
 check("raw prompt has no anchor", !P("an apple", "", null, true).includes("adults"));
