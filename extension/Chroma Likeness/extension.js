@@ -1360,8 +1360,8 @@ async function kleinImage(prompt, model, width, height, references, address = co
 }
 // The prompt Lustify (SDXL) reads: short and plain. The scene comes from the writer; the hearted look is kept by
 // IPAdapter, and its written notes are added so hair and build stay right too.
-function comfyPrompt(scene, traits, pair, raw, limit = 1500) {
-  const head = raw ? "" : adultAnchor;
+function comfyPrompt(scene, traits, pair, raw, limit = 1500, ageWho = "") {
+  const head = raw ? "" : ageHead(ageWho) + " " + ageTail(ageWho);
   const who = pair
     ? "Two different people side by side. On the left: " + pair.first + (traits ? ", " + traits : "") + ". On the right: " + pair.second + (pair.traits ? ", " + pair.traits : "") + "."
     : !raw && traits ? "Appearance: " + traits + "." : "";
@@ -1372,8 +1372,8 @@ function comfyPrompt(scene, traits, pair, raw, limit = 1500) {
   if (text.length > limit) text = text.slice(0, limit).replace(/\s+\S*$/, "");
   return text;
 }
-async function comfyRender({ scene, reference, hearts, pair, traits, raw, model, width, height, address, caption }) {
-  let positive = comfyPrompt(scene, traits, pair, raw, comfyCatalog.meta.get(model)?.maxPrompt || 1500);
+async function comfyRender({ scene, reference, hearts, pair, traits, raw, model, width, height, address, caption, who = "" }) {
+  let positive = comfyPrompt(scene, traits, pair, raw, comfyCatalog.meta.get(model)?.maxPrompt || 1500, who);
   if (comfySpeed(model).cfg <= 1.5 && !raw) positive = positive.slice(0, 1500 - anatomyHint.length) + anatomyHint;
   const faces = reference && !pair ? [reference, ...(hearts || []).filter(Boolean)].slice(0, 3) : [];
   const sides = pair && reference && pair.blob ? { left: reference, right: pair.blob } : null;
@@ -2161,7 +2161,7 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       logStep("ComfyUI can’t use hearted pictures (" + (comfyFaceProblem() || "IPAdapter not found") + "); drawing from the written appearance only", "warn");
       note("ComfyUI can’t hold the face yet: " + (comfyFaceProblem() || "IPAdapter not found") + ". Pictures are drawn from the written appearance until that is fixed (see the setup guide).");
     }
-    return comfyRender({ scene: clean, reference: null, hearts: [], pair, traits, raw, model, width: ratio === "4:3" ? 1152 : ratio === "1:1" ? 1024 : 896, height: ratio === "4:3" ? 896 : ratio === "1:1" ? 1024 : 1152, address: token, caption });
+    return comfyRender({ scene: clean, reference: null, hearts: [], pair, traits, raw, model, width: ratio === "4:3" ? 1152 : ratio === "1:1" ? 1024 : 896, height: ratio === "4:3" ? 896 : ratio === "1:1" ? 1024 : 1152, address: token, caption, who });
   }
   if (reference && meta?.edit === false)
     throw Error(model + " makes new pictures only. Choose a reference editing model in Settings.");
@@ -2175,7 +2175,7 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   const [width, height] = sizes[ratio] || sizes["3:4"];
   // ComfyUI builds its own short SDXL prompt and holds the face with IPAdapter (outfit pictures are not sent).
   if (imageProvider() === "comfyui" && !onKlein)
-    return comfyRender({ scene: clean, reference: reference || null, hearts: raw ? [] : heartExtras, pair, traits, raw, model, width, height, address: token, caption });
+    return comfyRender({ scene: clean, reference: reference || null, hearts: raw ? [] : heartExtras, pair, traits, raw, model, width, height, address: token, caption, who });
   // Fill the room the model has: one person gets the main heart, then 1 extra heart, the outfit picture and a
   // 2nd extra heart; two people get both main hearts, then their outfit pictures.
   let left = cap - (pair ? 2 : 1);
@@ -2218,7 +2218,7 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       ? sceneText.replace(/[.\s]*$/, ".") + " " + leaveOutLine
       : sceneText;
     if (raw) return body;
-    return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : adultAnchor + " " + ageHead(who) + " ") + body + (tagged ? "" : " " + ageTail(who));
+    return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : ageHead(who) + " ") + body + (tagged ? "" : " " + ageTail(who));
   };
   let submitted = compose(clean, traits, pair?.traits);
   if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
