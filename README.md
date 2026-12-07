@@ -4,7 +4,7 @@ A personal extension for [Marinara Engine](https://github.com/Pasta-Devs/Marinar
 
 Pictures come from **Venice** (the default), **SpicyAPI**, **Runware**, **OpenUncensored** or **ComfyUI on your own PC** (picked in Settings); moving photos use SpicyAPI. For local pictures with FLUX.2 Klein (one setup script, shared with Handy Adaptive), follow [docs/LOCAL-COMFYUI.md](docs/LOCAL-COMFYUI.md). Text work (deciding when to take a photo, writing the picture prompt, describing the hearted picture) runs on **NanoGPT** (the default), **Venice** or a SpicyAPI text model.
 
-Current version: **4.2.3**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
+Current version: **4.3.0**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
 
 ## What it does
 
@@ -16,6 +16,7 @@ Current version: **4.2.3**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.m
 - **Wardrobe:** "add this to your wardrobe" saves a named, detailed outfit on the character card. "Put on the red dress" wears it. Each outfit has a reference picture (its thumbnail), a folder of its photos, and 👍/👎 feedback that rewrites its description and keeps corrections for later pictures. Outfits are shown inside each character's folder.
 - **Settings in Marinara:** keys and settings are kept in Marinara's storage for the extension, so clearing the browser doesn't lose them, and every device gets them. A status line shows what the extension is doing in each chat.
 - **Character folders:** the panel's Characters section shows a thumbnail per character (their hearted reference). Each opens a folder with the reference, editable appearance, sharing, outfits, favourites and every photo of them (♡ heart, 👍/👎 likeness, ☆ favourite, 📸 another, 🎬 animate).
+- **Picture info:** ⓘ on any photo card or the chat hover toolbar opens every detail Likeness and Marinara hold about a picture (title, caption, tags, notes, prompt, model, size, date and the rest) in one editable list, plus fields you add yourself. Edits stay in Likeness, show on its cards, update the chat’s copy (title and caption), and **Save picture with info** downloads a PNG or JPEG with the title, caption, tags and details written into the file.
 - **Redo, memory and galleries:** ✎ redoes any picture with an edited prompt and swaps it into the chat. In Chat, each photo comes with a short message from her, and every photo carries what it shows and why, so the character knows what she sent. Every picture is also added to the pictured characters' own Gallery in Marinara.
 - **In-chat marker:** "📷 Taking a photo…" shows above the message box while a picture is being made, and disappears once it's posted.
 - **Activity log:** a panel section listing every step and error, with Copy log, for reporting stalls.
@@ -24,7 +25,7 @@ Current version: **4.2.3**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.m
 
 ## Install
 
-1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.2.3.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
+1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.3.0.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
 2. Approve it. Marinara asks again after every change to the extension.
 3. Reload the browser tab. The Marinara server doesn't need restarting.
 4. Open the Likeness panel, add your Venice and NanoGPT keys (and SpicyAPI’s for moving photos), and press **Auto-configure**. Turn Illustrator off in your chats; Likeness makes the pictures.
