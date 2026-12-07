@@ -33,7 +33,7 @@ check("detail pass and SaveImage", g["7"].inputs.denoise === 0.4 && g["8"].input
 
 const long = "word ".repeat(600);
 const p = P(long, "ash-brown wolf cut, round face, slim", null, false, 1500);
-check("prompt fits 1500 and keeps anchor and appearance", p.length <= 1500 && p.startsWith("All people shown are adults (24 or older).") && p.includes("Appearance: ash-brown wolf cut"), p.length);
+check("prompt fits 1500 and keeps anchor and appearance", p.length <= 1500 && p.startsWith("All people shown are adults (18 or older).") && p.includes("Appearance: ash-brown wolf cut"), p.length);
 const pair = P("at a bar", "red bob", { first: "Alex", second: "Sam", traits: "black curls" }, false);
 check("pair prompt places each person", pair.includes("On the left: Alex, red bob") && pair.includes("On the right: Sam, black curls"));
 check("raw prompt has no anchor", !P("an apple", "", null, true).includes("adults"));
@@ -60,5 +60,9 @@ check("uploads can't be hearted", !M({ provider: "" }) && !M({}) && !M({ provide
 const sdxlScene = Array(40).fill("Alex leans on the bar with a glass of wine in her hand while the room glows amber.").join(" ");
 const sdxl = P(sdxlScene, "dark hair, green eyes", null, false, 1500 - " Correct, natural anatomy: two arms, two hands with five fingers each.".length, "");
 check("SDXL prompt: no “…”, ends at a sentence, fits the room kept for the anatomy line", !/…/.test(sdxl) && /[.]$/.test(sdxl) && sdxl.length <= 1500 - 68 && /^All people shown are adults/.test(sdxl), sdxl.length + " …" + sdxl.slice(-50));
+// 4.2.3: no age on the card and none set → 18, never 24; an age that is stated is used as written.
+setCfg({}); check("no age stated or set: adults (18 or older)", /adults \(18 or older\)/.test(ageHead("nobody")) && !/24/.test(ageHead("nobody")), ageHead("nobody"));
+setCfg({ ages: { sam: 31 } }); check("an age that is set is used", /adults \(31 or older\)/.test(ageHead("sam")), ageHead("sam"));
+setCfg({});
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);

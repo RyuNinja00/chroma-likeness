@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.2.2";
+const manifestVersion = "4.2.3";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2054,7 +2054,7 @@ function adultWording(text) {
 function resolvedAge(who = "") {
   const set = Number(config.ages?.[who]);
   const said = Number(typeof cards !== "undefined" && cards.find((c) => c.id === who)?.age);
-  const age = Math.max(1, Math.round(set > 0 ? set : said > 0 ? said : 24));
+  const age = Math.max(1, Math.round(set > 0 ? set : said > 0 ? said : 18));
   return { age, minor: age < 18 && config.ageMode !== "adult" };
 }
 function ageHead(who = "") {
@@ -4841,7 +4841,7 @@ async function appearanceFor(c) {
     const explicit = String(c.appearance || "").trim();
     if (explicit) {
       logStep("Appearance: explicit character card appearance for " + c.name + " (" + explicit.length + " characters)");
-      return explicit.slice(0, 2400);
+      return clipWords(explicit, 2400, "");
     }
     // Most character cards describe the person in their general Description field, not in
     // a dedicated appearance field. Extract only stable visual traits rather than sending
@@ -4861,7 +4861,7 @@ async function appearanceFor(c) {
       const block = description.slice(start, depth === 0 ? end - 1 : end).trim();
       if (block) {
         logStep("Appearance: V2 Appearance(...) section for " + c.name + " (" + block.length + " characters)");
-        return block.slice(0, 2400);
+        return clipWords(block, 2400, "");
       }
     }
     const source = appearanceCardText(c);
