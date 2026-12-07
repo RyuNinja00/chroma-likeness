@@ -71,7 +71,7 @@ async function localStore(table, op, key, value) {
 const serverStore = typeof marinara.storage?.get === "function" && typeof marinara.storage?.patch === "function" ? marinara.storage : null;
 let serverData = null, serverError = "", serverPending = {}, serverTimer = 0;
 function syncedKey(key) {
-  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|copied|appearanceGuess|appearanceExtract)\//.test(key));
+  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|picinfo|copied|appearanceGuess|appearanceExtract)\//.test(key));
 }
 function copyOf(v) {
   return v === undefined || v === null ? v : JSON.parse(JSON.stringify(v));
@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.2.3";
+const manifestVersion = "4.3.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5219,6 +5219,296 @@ async function openPerson(id) {
   if (!outfitBox.open) outfitBox.showModal();
 }
 outfitBox.addEventListener("close", () => { openedPerson = ""; openedOutfit = null; });
+// ---------- Picture info ----------
+// Everything Likeness knows about a picture in one place, all of it editable. Marinara’s gallery rows can’t
+// be changed from an extension, so edits are kept in Likeness’s own storage (picinfo/<id>), shown on the
+// cards, copied into the chat’s attachment where Marinara allows it, and can be written into the file itself.
+const picLocked = new Set(["id", "url", "chatId", "createdAt"]);
+function picKey(row) {
+  return String(row?.id || imgPath(row?.url) || "").replace(/[^\w.-]+/g, "_").slice(-90);
+}
+async function picInfo(row) {
+  const k = picKey(row);
+  return (k && (await store("settings", "get", "picinfo/" + k).catch(() => null))) || {};
+}
+function parseTags(text) {
+  const out = [];
+  for (const t of String(text || "").split(/[,\n;]+/)) {
+    const tag = t.trim().replace(/^#+\s*/, "").replace(/\s+/g, " ").trim().slice(0, 60);
+    if (tag && !out.some((x) => x.toLowerCase() === tag.toLowerCase())) out.push(tag);
+  }
+  return out.slice(0, 60);
+}
+// Tags from a prompt that is already comma-separated booru tags, else its short comma phrases.
+function suggestTags(prompt) {
+  const text = cleanCaption(prompt) || String(prompt || "");
+  return parseTags(text.split(/[,.;]+/).map((p) => p.trim()).filter((p) => p && p.split(/\s+/).length <= 4 && p.length <= 40).join(","));
+}
+// Every detail Marinara or Likeness holds about the row, as [name, text] pairs.
+function picFacts(row) {
+  const out = [];
+  const put = (k, v) => {
+    if (v === undefined || v === null || v === "") return;
+    const text = typeof v === "object" ? JSON.stringify(v) : String(v);
+    out.push([k, clipWords(text, 4000, "")]);
+  };
+  for (const [k, v] of Object.entries(row || {})) if (k !== "generation") put(k, v);
+  const gen = parse(row?.generation, row?.generation);
+  if (gen && typeof gen === "object") for (const [k, v] of Object.entries(gen)) put("generation." + k, v);
+  else put("generation", gen);
+  return out;
+}
+// ---- Writing the info into the picture file (PNG and JPEG) ----
+const crcTable = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = crcTable[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function xmlText(s) {
+  return String(s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+// Title, description and tags in XMP, which Windows, Lightroom, Photos and most galleries read.
+function xmpPacket(m) {
+  const alt = (tag, v) => v ? "<dc:" + tag + "><rdf:Alt><rdf:li xml:lang=\"x-default\">" + xmlText(v) + "</rdf:li></rdf:Alt></dc:" + tag + ">" : "";
+  const bag = m.tags?.length ? "<dc:subject><rdf:Bag>" + m.tags.map((t) => "<rdf:li>" + xmlText(t) + "</rdf:li>").join("") + "</rdf:Bag></dc:subject>" : "";
+  return "<?xpacket begin=\"﻿\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">" +
+    "<rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">" +
+    alt("title", clipWords(m.title || "", 2000, "")) + alt("description", clipWords(m.caption || "", 6000, "")) + bag +
+    "<xmp:CreatorTool>Chroma Likeness</xmp:CreatorTool></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end=\"w\"?>";
+}
+// [key, value] pairs for the plain text entries (PNG text chunks, JPEG comment).
+function metaEntries(m) {
+  const list = [["Title", m.title], ["Description", m.caption], ["Keywords", (m.tags || []).join(", ")], ["Likeness Notes", m.notes], ["Likeness Prompt", m.prompt],
+    ["Likeness Model", m.model], ["Source", m.provider], ["Creation Time", m.created], ...Object.entries(m.fields || {}).map(([k, v]) => ["Likeness " + k, v])];
+  return list.map(([k, v]) => [String(k).replace(/[^\x20-\x7e]/g, "").trim().slice(0, 79), String(v ?? "").trim()]).filter(([k, v]) => k && v);
+}
+function pngWithInfo(bytes, m) {
+  const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+  if (bytes.length < 20 || sig.some((b, i) => bytes[i] !== b)) throw Error("Not a PNG file.");
+  const enc8 = new TextEncoder(), chunks = [];
+  const chunk = (type, data) => {
+    const out = new Uint8Array(12 + data.length), dv = new DataView(out.buffer);
+    dv.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+    return out;
+  };
+  const itxt = (key, text) => {
+    const k = enc8.encode(key), t = enc8.encode(text), data = new Uint8Array(k.length + 5 + t.length);
+    data.set(k, 0); data.set(t, k.length + 5);   // key, 0, flag 0, method 0, empty language, empty translated key, text
+    return chunk("iTXt", data);
+  };
+  const ours = new Set(metaEntries(m).map(([k]) => k).concat("XML:com.adobe.xmp"));
+  for (const [k, v] of metaEntries(m)) chunks.push(itxt(k, clipWords(v, 60000, "")));
+  chunks.push(itxt("XML:com.adobe.xmp", xmpPacket(m)));
+  // Walk the file; keep every chunk except older entries with our own keys; put ours before IEND.
+  const keep = [];
+  let at = 8, ended = false;
+  while (at + 12 <= bytes.length) {
+    const len = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0), type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+    if (at + 12 + len > bytes.length) throw Error("The PNG file is cut short.");
+    const piece = bytes.subarray(at, at + 12 + len);
+    if (type === "IEND") { ended = true; break; }
+    let drop = false;
+    if (type === "tEXt" || type === "iTXt") { const body = bytes.subarray(at + 8, at + 8 + len), z = body.indexOf(0); drop = z > 0 && ours.has(new TextDecoder("latin1").decode(body.subarray(0, z))); }
+    if (!drop) keep.push(piece);
+    at += 12 + len;
+  }
+  if (!ended) throw Error("The PNG file has no end marker.");
+  const parts = [bytes.subarray(0, 8), ...keep, ...chunks, chunk("IEND", new Uint8Array(0))];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+function jpegWithInfo(bytes, m) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw Error("Not a JPEG file.");
+  const enc8 = new TextEncoder(), segs = [];
+  const seg = (marker, body) => { const out = new Uint8Array(4 + body.length); out[0] = 0xff; out[1] = marker; out[2] = (body.length + 2) >> 8; out[3] = (body.length + 2) & 255; out.set(body, 4); return out; };
+  const id = enc8.encode("http://ns.adobe.com/xap/1.0/\0"), xmp = enc8.encode(xmpPacket(m));
+  if (id.length + xmp.length <= 65500) { const b = new Uint8Array(id.length + xmp.length); b.set(id); b.set(xmp, id.length); segs.push(seg(0xe1, b)); }
+  const comment = enc8.encode(clipWords(metaEntries(m).map(([k, v]) => k + ": " + v.replace(/\s*\n\s*/g, " ")).join("\n"), 60000, ""));
+  segs.push(seg(0xfe, comment.subarray(0, 65000)));
+  // After the JFIF header if there is one, as readers expect it first.
+  let at = 2;
+  if (bytes[2] === 0xff && bytes[3] === 0xe0) at = 4 + ((bytes[4] << 8) | bytes[5]);
+  const parts = [bytes.subarray(0, at), ...segs, bytes.subarray(at)];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+async function pictureWithInfo(blob, m) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (blob.type === "image/png") return new Blob([pngWithInfo(bytes, m)], { type: "image/png" });
+  if (blob.type === "image/jpeg") return new Blob([jpegWithInfo(bytes, m)], { type: "image/jpeg" });
+  return null;
+}
+// Chat attachment: its name and caption are what Marinara shows with the picture.
+async function patchAttachment(chat, path, change) {
+  const msgs = await host("/chats/" + enc(chat) + "/messages?limit=100").catch(() => []);
+  const m = msgs.find((x) => (parse(x.extra, {})?.attachments || []).some((a) => imgPath(a.url) === path));
+  if (!m) return false;
+  const extra = parse(m.extra, {}) || {};
+  const attachments = extra.attachments.map((a) => imgPath(a.url) === path ? { ...a, ...change } : a);
+  const wants = Object.entries(change);
+  for (const body of [{ ...extra, attachments }, { extra: { ...extra, attachments } }]) {
+    try {
+      await host("/chats/" + enc(chat) + "/messages/" + enc(m.id) + "/extra", "PATCH", body);
+      const now = (await host("/chats/" + enc(chat) + "/messages?limit=100")).find((x) => x.id === m.id);
+      const a = (parse(now?.extra, {})?.attachments || []).find((x) => imgPath(x.url) === path);
+      if (a && wants.every(([k, v]) => JSON.stringify(a[k]) === JSON.stringify(v))) { refreshChatView(chat); return true; }
+    } catch {}
+  }
+  return false;
+}
+async function savePicInfo(row, values, who) {
+  const path = imgPath(row.url), key = picKey(row);
+  const original = new Map(picFacts(row));
+  const fields = {};
+  for (const [k, v] of Object.entries(values.fields || {})) if (!picLocked.has(k) && String(v) !== (original.get(k) ?? "")) fields[k] = String(v);
+  const info = { title: values.title.trim(), caption: values.caption.trim(), tags: parseTags(values.tags), notes: values.notes.trim(), fields, extra: (values.extra || []).filter((e) => e.key.trim()).map((e) => ({ key: e.key.trim().slice(0, 79), value: String(e.value) })), edited: Date.now() };
+  const empty = !info.title && !info.caption && !info.tags.length && !info.notes && !Object.keys(fields).length && !info.extra.length;
+  if (empty) await store("settings", "delete", "picinfo/" + key); else await store("settings", "put", "picinfo/" + key, info);
+  logStep("Picture info saved for " + path.split("/").pop() + " (" + info.tags.length + " tags, " + Object.keys(fields).length + " edited details, " + info.extra.length + " added)");
+  // Keep the other places that show this picture in step.
+  const ids = [...new Set([who, targetFor(row)].filter(Boolean))];
+  if (info.caption) for (const id of ids) {
+    for (const table of ["photos/", "album/"]) {
+      const list = await store("settings", "get", table + id).catch(() => null);
+      if (Array.isArray(list) && list.some((x) => x.path === path)) await store("settings", "put", table + id, list.map((x) => x.path === path ? { ...x, caption: info.caption } : x));
+    }
+  }
+  let chatMsg = "";
+  const change = {};
+  if (info.title) change.name = info.title;
+  if (info.caption) change.prompt = info.caption;
+  if (info.tags.length) change.tags = info.tags;
+  const chat = row.chatId || (path.split("/")[4] ? decodeURIComponent(path.split("/")[4]) : "");
+  if (chat && Object.keys(change).length) {
+    const ok = await patchAttachment(chat, path, change).catch(() => false);
+    chatMsg = ok ? " The chat’s copy has the new title and caption." : " The picture is not in a chat message I could change, so the chat was left as it is.";
+  }
+  return { info, msg: (empty ? "Cleared." : "Saved.") + chatMsg };
+}
+function infoValues(box) {
+  const get = (n) => box.querySelector('[data-info="' + n + '"]')?.value || "";
+  const fields = {};
+  for (const el of box.querySelectorAll("[data-field]")) fields[el.dataset.field] = el.value;
+  const extra = [...box.querySelectorAll(".info-extra")].map((r) => ({ key: r.querySelector(".k").value, value: r.querySelector(".v").value }));
+  return { title: get("title"), caption: get("caption"), tags: get("tags"), notes: get("notes"), fields, extra };
+}
+async function openInfo(row, who = "") {
+  openedOutfit = null;
+  const path = imgPath(row.url), info = await picInfo(row), facts = picFacts(row);
+  const head = node("header"), close = node("button", "Close");
+  close.type = "button";
+  close.onclick = () => outfitBox.close();
+  head.append(node("h2", "Picture info"), close);
+  if (openedPerson) {
+    const back = node("button", "← " + (cards.find((c) => c.id === openedPerson)?.name || "Back"));
+    back.type = "button";
+    back.onclick = () => action(() => openPerson(openedPerson));
+    head.prepend(back);
+  }
+  const body = node("div", undefined, "section");
+  const img = node("img", undefined, "outfit-ref");
+  img.src = path;
+  img.alt = "Picture";
+  body.append(img);
+  const input = (name, value, rows) => {
+    const c = node(rows ? "textarea" : "input");
+    if (rows) c.rows = rows; else c.type = "text";
+    c.value = value || "";
+    c.dataset.info = name;
+    return c;
+  };
+  label(body, "Title", input("title", info.title));
+  label(body, "Caption · what the chat shows with the picture", input("caption", info.caption || cleanCaption(row.prompt), 3));
+  const tagBox = label(body, "Tags · separated by commas", input("tags", (info.tags || []).join(", ")));
+  const chips = node("small");
+  const showChips = () => { chips.textContent = parseTags(tagBox.value).map((t) => "#" + t).join("  "); };
+  tagBox.oninput = showChips; showChips();
+  body.append(chips);
+  const suggest = node("button", "Suggest tags from the prompt");
+  suggest.type = "button";
+  suggest.onclick = () => {
+    const more = suggestTags((info.fields?.prompt ?? row.prompt) || "");
+    tagBox.value = parseTags(tagBox.value + "," + more.join(",")).join(", ");
+    showChips();
+  };
+  body.append(suggest);
+  label(body, "Notes · only for you", input("notes", info.notes, 3));
+  const details = node("details");
+  details.open = true;
+  details.append(node("summary", "All details (" + facts.length + ")"));
+  details.append(node("small", "Everything stored for this picture. Greyed rows point at the file and can’t change. Edits are kept in Likeness, shown on its cards and written into the file when you save it with info."));
+  for (const [k, v] of facts) {
+    const locked = picLocked.has(k), long = v.length > 80 || /\n/.test(v);
+    const c = node(long ? "textarea" : "input");
+    if (long) c.rows = Math.min(8, Math.ceil(v.length / 60)); else c.type = "text";
+    c.value = info.fields?.[k] ?? v;
+    c.dataset.field = k;
+    c.readOnly = locked;
+    if (locked) c.style.opacity = "0.6";
+    label(details, k + (info.fields?.[k] !== undefined ? " · edited" : ""), c);
+  }
+  const extras = node("div");
+  const addExtra = (key = "", value = "") => {
+    const r = node("div", undefined, "info-extra");
+    const k = node("input"), v = node("input"), x = node("button", "✕");
+    k.type = v.type = "text"; k.className = "k"; v.className = "v"; k.placeholder = "Field name"; v.placeholder = "Value";
+    k.value = key; v.value = value; x.type = "button"; x.title = "Remove this field"; x.onclick = () => r.remove();
+    r.append(k, v, x);
+    extras.append(r);
+  };
+  for (const e of info.extra || []) addExtra(e.key, e.value);
+  const add = node("button", "+ Add a field");
+  add.type = "button";
+  add.onclick = () => addExtra();
+  details.append(extras, add);
+  body.append(details);
+  const status = [];
+  const heart = who ? await cardReference(who).catch(() => null) : null;
+  if (who) status.push("Pictured: " + (cards.find((c) => c.id === who)?.name || who));
+  if (heart) status.push(heart.url === path ? "the main heart" : heart.extras?.some((e) => e.url === path) ? "an extra heart" : "not a heart", heart.votes?.[path] ? (heart.votes[path].direction === "up" ? "rated 👍" : "rated 👎") : "not rated");
+  if (who) status.push((await albumOf(who)).some((f) => f.path === path) ? "in the album" : "not in the album");
+  if (status.length) body.append(node("small", status.join(" · ") + ". Change these with ♡ 👍 👎 ☆ on the picture."));
+  const actions = node("div", undefined, "actions");
+  outfitButton(actions, "Save", async () => {
+    const done = await savePicInfo(row, infoValues(body), who);
+    return done.msg;
+  });
+  outfitButton(actions, "Save picture with info", async () => {
+    const done = await savePicInfo(row, infoValues(body), who);
+    const m = { ...done.info, prompt: done.info.fields.prompt ?? row.prompt, model: done.info.fields.model ?? row.model, provider: done.info.fields.provider ?? row.provider, created: row.createdAt,
+      fields: { ...Object.fromEntries(Object.entries(done.info.fields).filter(([k]) => !["prompt", "model", "provider"].includes(k))), ...Object.fromEntries(done.info.extra.map((e) => [e.key, e.value])) } };
+    const out = await pictureWithInfo(await getPicture(path), m);
+    if (!out) return done.msg + " This picture is not a PNG or JPEG, so its file can’t carry the info.";
+    const url = URL.createObjectURL(out), a = document.createElement("a");
+    a.href = url; a.download = "likeness-" + picKey(row).slice(-24) + (out.type === "image/png" ? ".png" : ".jpg");
+    document.body.append(a); a.click(); a.remove();
+    marinara.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    return done.msg + " The file was downloaded with the title, caption and tags inside.";
+  }, "Downloads a copy of the picture with the title, caption, tags and details written into it");
+  outfitButton(actions, "Reset edits", async () => {
+    await store("settings", "delete", "picinfo/" + picKey(row));
+    await openInfo(row, who);
+    return "Edits cleared.";
+  }, "Forget everything edited here (the picture itself is not touched)");
+  body.append(actions);
+  mirrorOut = outfitOut;
+  outfitOut.textContent = "";
+  body.append(outfitOut);
+  outfitBox.replaceChildren(head, body);
+  if (!outfitBox.open) outfitBox.showModal();
+}
 async function openRedo(row, who = "") {
   openedOutfit = null;
   let current = row;
@@ -5239,7 +5529,7 @@ async function openRedo(row, who = "") {
   body.append(img);
   const text = label(body, "What the picture should show · edit it, then Redo", node("textarea"));
   text.rows = 6;
-  text.value = cleanCaption(row.prompt) || "";
+  text.value = cleanCaption((await picInfo(row)).fields?.prompt ?? row.prompt) || "";
   const actions = node("div", undefined, "actions");
   outfitButton(actions, "↻ Redo (1 paid image)", async () => {
     const done = await redoPicture(current, text.value.trim(), who);
@@ -5664,8 +5954,10 @@ async function paint() {
   const shown = rows.filter((r) => !who || !targetFor(r) || targetFor(r) === who);
   const elsewhere = filed.filter((x) => !shown.some((r) => imgPath(r.url) === x.path))
     .map((x) => ({ id: x.id, url: x.path, chatId: x.chat, provider: own, model: "from another chat", prompt: x.caption }));
-  for (const r of [...shown, ...elsewhere].slice(0, 80)) {
-    const path = imgPath(r.url), item = node("article");
+  const listed = [...shown, ...elsewhere].slice(0, 80);
+  const infos = new Map(await Promise.all(listed.map(async (r) => [picKey(r), await picInfo(r)])));
+  for (const r of listed) {
+    const path = imgPath(r.url), item = node("article"), mine = infos.get(picKey(r)) || {};
     const isVideo = /\.(mp4|webm|mov)$/i.test(path) || /video/i.test(String(r.type || r.mediaType || ""));
     if (isVideo) {
       const v = node("video");
@@ -5687,7 +5979,8 @@ async function paint() {
       grid.append(item);
       continue;
     }
-    item.append(node("small", (r.provider === own ? "Likeness · " : "Marinara · ") + (r.model || "Image")));
+    item.append(node("small", mine.title ? mine.title + " · " + (mine.fields?.model ?? r.model ?? "Image") : (mine.fields?.provider ?? r.provider) === own ? "Likeness · " + (mine.fields?.model ?? r.model ?? "Image") : "Marinara · " + (mine.fields?.model ?? r.model ?? "Image")));
+    if (mine.tags?.length) item.append(node("small", mine.tags.map((t) => "#" + t).join(" ")));
     button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
     if (ref && ref.url !== path && who) {
       const isExtra = ref.extras?.some((e) => e.url === path);
@@ -5721,14 +6014,17 @@ async function paint() {
       });
       b.title = "Turn this photo into a short clip (1 text call + 1 paid video call)";
     }
-    if (r.prompt) {
+    const shownPrompt = mine.fields?.prompt ?? r.prompt;
+    if (shownPrompt) {
       const detail = node("details");
       detail.append(
         node("summary", "Submitted prompt"),
-        node("small", r.prompt),
+        node("small", shownPrompt),
       );
+      if (mine.notes) detail.append(node("small", "Notes: " + mine.notes));
       item.append(detail);
     }
+    button(item, "ⓘ", () => openInfo(r, who)).title = "Edit this picture’s info: title, caption, tags, notes and every detail";
     if (r.prompt)
       button(item, "✎", () => openRedo(r, who)).title = "Redo with an edited prompt";
     // Buttons sit in one compact row under the picture; the prompt details go last.
@@ -5955,7 +6251,7 @@ function toastResult(message){
   feedbackToast.textContent=message;feedbackToast.hidden=false;
   marinara.clearTimeout(toastTimer);toastTimer=marinara.setTimeout(()=>feedbackToast.hidden=true,4800);
 }
-for(const [op,caption,title] of [["heart","♡","Use as reference"],["up","👍","Good likeness"],["down","👎","Poor likeness"],["fav","★","Add to album"],["more","📸","Another, a little bolder"],["animate","🎬","Animate this photo"],["redo","✎","Redo with an edited prompt"],["unlock","🔓","Unlock this photo"]]){
+for(const [op,caption,title] of [["heart","♡","Use as reference"],["up","👍","Good likeness"],["down","👎","Poor likeness"],["fav","★","Add to album"],["more","📸","Another, a little bolder"],["animate","🎬","Animate this photo"],["info","ⓘ","Edit this picture’s info (title, tags, notes, every detail)"],["redo","✎","Redo with an edited prompt"],["unlock","🔓","Unlock this photo"]]){
   const b=node("button",caption);b.type="button";b.title=title;b.dataset.op=op;b.setAttribute("aria-label",title);inline.append(b);
   b.onclick=()=>{const path=targetImage;hide();action(async()=>{
     try{
@@ -5973,6 +6269,7 @@ for(const [op,caption,title] of [["heart","♡","Use as reference"],["up","👍"
         toastResult("Making the next shot…");
         await anotherShot(row,cid||known||"");toastResult(lastNote);return;
       }
+      if(op==="info"){openPanel();await openInfo(row,cid||known||"");return;}
       if(op==="redo"){openPanel();await openRedo(row,cid||known||"");return;}
       if(op==="animate"){
         toastResult("Animating… this can take a few minutes.");

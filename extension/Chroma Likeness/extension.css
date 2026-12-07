@@ -139,6 +139,8 @@
 #chroma-likeness-wardrobe label { display: grid; gap: 4px; }
 #chroma-likeness-wardrobe input, #chroma-likeness-wardrobe textarea { box-sizing: border-box; width: 100%; background: #302c33; border: 1px solid #756a78; border-radius: 6px; padding: 6px; color: white; font: inherit; }
 #chroma-likeness-wardrobe button { background: #45354c; color: white; border: 1px solid #8e7896; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+#chroma-likeness-wardrobe .info-extra { display: grid; grid-template-columns: 1fr 2fr auto; gap: 6px; margin: 4px 0; }
+#chroma-likeness-wardrobe details > label { margin: 6px 0; font-size: 12px; color: #cdbfd0; }
 #chroma-likeness-wardrobe small { color: #d3c2d7; display: block; }
 #chroma-likeness-wardrobe output { background: #312c35; padding: 9px; border-radius: 6px; white-space: pre-wrap; min-height: 1em; }
 #chroma-likeness-wardrobe output:empty { display: none; }
