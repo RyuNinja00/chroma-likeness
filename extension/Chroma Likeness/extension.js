@@ -70,6 +70,9 @@ async function localStore(table, op, key, value) {
 // The browser copy is only a cache; Marinara's copy wins. Job markers and the watcher stay per browser.
 const serverStore = typeof marinara.storage?.get === "function" && typeof marinara.storage?.patch === "function" ? marinara.storage : null;
 let serverData = null, serverError = "", serverPending = {}, serverTimer = 0;
+// Background runner (see “Background runner” further down): this browser’s role and the heartbeat.
+const runnerFlag = "chroma-likeness-runner", runnerFresh = 100000;
+let serverCheckedAt = 0, lastBeat = 0, focusSent = { chat: "", at: 0 }, runnerWasActive = null;
 function syncedKey(key) {
   return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|picinfo|copied|appearanceGuess|appearanceExtract)\//.test(key));
 }
@@ -159,7 +162,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.3.2";
+const manifestVersion = "4.4.0";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2859,7 +2862,7 @@ function dailySlot(date = new Date()) {
 }
 async function maybeDaily(w, chat = w.chat) {
   w = { ...w, chat };
-  if (config.daily !== "on" || document.visibilityState !== "visible" || currentChat() !== w.chat) return false;
+  if (config.daily !== "on" || (!isRunner() && (document.visibilityState !== "visible" || currentChat() !== w.chat))) return false;
   const slot = dailySlot();
   if (!slot) return false;
   const d = new Date(Date.now() - (slot === "night" && new Date().getHours() < 1 ? 3600000 : 0));
@@ -3454,6 +3457,19 @@ const photoTextSelect = label(settings, "Chat (Conversation) · a short message 
 options(photoTextSelect, [["on", "On"], ["off", "Off · photo only"]]);
 const charGallerySelect = label(settings, "Also add every picture to the pictured characters’ Gallery in Marinara", node("select"));
 options(charGallerySelect, [["on", "On"], ["off", "Off"]]);
+const runnerSelect = label(settings, "This browser · the runner keeps making pictures while your phone is locked", node("select"));
+options(runnerSelect, [["normal", "Normal (phone or PC)"], ["runner", "Always-on background runner"]]);
+runnerSelect.value = isRunner() ? "runner" : "normal";
+runnerSelect.addEventListener("change", () => {
+  try { if (runnerSelect.value === "runner") localStorage.setItem(runnerFlag, "1"); else localStorage.removeItem(runnerFlag); } catch {}
+  lastBeat = 0; serverCheckedAt = 0;
+  logStep(runnerSelect.value === "runner" ? "This browser is now the background runner" : "This browser is no longer the background runner");
+  if (runnerSelect.value === "runner") queueServer("runner", { at: Date.now(), version: manifestVersion });
+  else if (serverData?.runner) { serverData.runner = null; queueServer("runner", null); }
+  paintRunner();
+});
+const runnerInfo = node("small");
+settings.append(runnerInfo);
 const negativeInput = label(settings, "Negative prompt · sent to models that accept one; others get a short anatomy line instead", node("textarea"));
 negativeInput.rows = 2;
 negativeInput.placeholder = "Empty sends nothing";
@@ -6173,13 +6189,104 @@ async function checkReturns(chat, info) {
     setStatus(chat, "Back from a scene" + (pick ? "; posted a photo from it." : "."));
   }
 }
+// ---------- Background runner ----------
+// A phone freezes the page when it locks, so Likeness stops with it. One always-on browser (a Chromium
+// container on the server, see docs/BACKGROUND-RUNNER.md) can be set as the runner: it ignores hidden-page
+// rules and writes a heartbeat to Marinara’s storage every 30 s. While that heartbeat is fresh, other
+// browsers leave the automatic pictures to it, so nothing is pictured twice. The chat it watches is the one
+// last open on a visible device (runnerFocus), else the chat open in the runner itself.
+function isRunner() {
+  try { return localStorage.getItem(runnerFlag) === "1"; } catch { return false; }
+}
+// Re-reads Likeness’s storage from Marinara (another device may have written to it). Keys this browser
+// is about to write are left alone. Only the runner takes settings from it: on a phone the form is yours.
+async function refreshServer(maxAge = 45000) {
+  if (!serverStore || !serverData || Date.now() - serverCheckedAt < maxAge) return false;
+  serverCheckedAt = Date.now();
+  let fresh;
+  try { fresh = (await serverStore.get()) || {}; }
+  catch (e) { logStep("Could not re-read Likeness storage from Marinara: " + (e?.message || e), "warn"); return false; }
+  for (const k of Object.keys(serverData)) if (!(k in fresh) && !(k in serverPending)) delete serverData[k];
+  for (const [k, v] of Object.entries(fresh)) if (!(k in serverPending)) serverData[k] = v;
+  if (isRunner() && fresh.config && !("config" in serverPending) && JSON.stringify(fresh.config) !== JSON.stringify(config)) {
+    const was = config;
+    config = copyOf(fresh.config);
+    fillForm();
+    logStep("Runner: settings changed on another device were picked up");
+    if (config.contextOff && !was.contextOff && watch?.mode === "context") { watch = null; await store("settings", "delete", "watch"); watchLabel(); }
+    else if (!config.contextOff) await autoWatch().catch(() => {});
+  }
+  return true;
+}
+function runnerBeat() {
+  const b = serverData?.runner;
+  return b?.at ? b : null;
+}
+function runnerIsActive() {
+  const b = runnerBeat();
+  return Boolean(b && Date.now() - b.at < runnerFresh);
+}
+function openChatInPage() {
+  return document.querySelector("[data-chat-composer][data-chat-id]")?.dataset.chatId || "";
+}
+function runnerChat() {
+  return serverData?.runnerFocus?.chat || currentChat();
+}
+function paintRunner() {
+  const b = runnerBeat(), ago = b ? Math.max(0, Math.round((Date.now() - b.at) / 1000)) : 0;
+  runnerInfo.textContent = isRunner()
+    ? "This browser is the background runner. Keep this tab open on Marinara; it pictures the chat last open on your phone" + (serverData?.runnerFocus?.chat ? " (" + shortChat(serverData.runnerFocus.chat) + ")" : "") + "."
+    : !serverStore ? "A background runner needs Marinara’s extension storage, which this Marinara version does not have."
+    : runnerIsActive() ? "A background runner is on (seen " + ago + " s ago). It makes the automatic pictures, also while this device is locked."
+    : b ? "The background runner was last seen " + new Date(b.at).toLocaleString() + ", so this device makes the pictures while it is open."
+    : "No background runner. To keep pictures coming while your phone is locked, see Background runner in the README.";
+}
+// Every poll: the runner sends its heartbeat; a visible device says which chat is open, if a runner exists.
+async function runnerTick() {
+  if (!serverStore || !serverData) return;
+  await refreshServer();
+  if (isRunner()) {
+    if (Date.now() - lastBeat >= 30000) {
+      lastBeat = Date.now();
+      serverData.runner = { at: lastBeat, version: manifestVersion };
+      queueServer("runner", serverData.runner);
+    }
+  } else if (document.visibilityState === "visible" && runnerBeat()) {
+    const open = openChatInPage();
+    if (open && (open !== focusSent.chat || Date.now() - focusSent.at > 600000)) {
+      focusSent = { chat: open, at: Date.now() };
+      serverData.runnerFocus = { chat: open, at: focusSent.at };
+      queueServer("runnerFocus", serverData.runnerFocus);
+    }
+  }
+  const active = !isRunner() && runnerIsActive();
+  if (runnerWasActive !== null && active !== runnerWasActive) logStep(active ? "The background runner is on: this device leaves the automatic pictures to it" : "The background runner stopped answering: this device makes the pictures again", active ? "info" : "warn");
+  runnerWasActive = active;
+  paintRunner();
+}
+function onVisible() {
+  if (document.visibilityState !== "visible" || isRunner()) return;
+  // Back on the phone: re-read at once, and show pictures the runner posted while it was locked.
+  serverCheckedAt = 0;
+  runnerTick().then(() => { const c = openChatInPage(); if (c && runnerBeat()) refreshChatView(c); }).catch(() => {});
+}
+document.addEventListener("visibilitychange", onVisible);
+marinara.onCleanup(() => document.removeEventListener("visibilitychange", onVisible));
 async function poll() {
+  if (initializing || !alive) return;
+  await runnerTick().catch(() => {});
   if (!watch || polling || busy || initializing || !alive) return;
   // A hidden page (phone locked, other app) cannot reach anything reliably: wait until it is visible again.
-  if (document.visibilityState === "hidden") return;
+  // The background runner is the exception: it is meant to keep going.
+  if (document.visibilityState === "hidden" && !isRunner()) return;
   const w = watch;
   polling = true;
   try {
+    if (!isRunner() && runnerIsActive()) {
+      const c = currentChat();
+      if (c) setStatus(c, "The background runner on your server is picturing your chats, so this device leaves it to it.");
+      return;
+    }
     const saved = await store("settings", "get", "watch");
     if (saved?.chat !== w.chat || saved.mode !== w.mode || saved.session !== w.session) {
       watch = null;
@@ -6187,7 +6294,7 @@ async function poll() {
       return;
     }
     if(w.mode==="context"){
-      const chat = w.chat === "*" ? currentChat() : w.chat;
+      const chat = w.chat === "*" ? (isRunner() ? runnerChat() : currentChat()) : w.chat;
       if (!chat) return;
       pollChat = chat;
       const missing = !imageKey() ? imageProviderNames[imageProvider()] + " key" : !textKey() ? textProviderNames[textProvider()] + " key" : !modelFor("writer") ? "writing model" : "";
