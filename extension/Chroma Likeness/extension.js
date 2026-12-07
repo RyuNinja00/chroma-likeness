@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.2.0";
+const manifestVersion = "4.2.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -281,7 +281,7 @@ const runwareKnown = [
 const runwareDefaults = { gen: "runware:101@1", edit: "bytedance:seedream@5.0-pro" };
 const runwareCatalog = {
   ready: true, error: "", schemas: new Map(), live: new Set(),
-  meta: new Map(runwareKnown.map(([id, name, info]) => [id, { ...info, name }])),
+  meta: new Map(runwareKnown.map(([id, name, info]) => [id, { maxPrompt: 2900, ...info, name }])),
   lists: { gen: runwareKnown.filter(([, , i]) => i.gen).map(([id, t]) => [id, t]), edit: runwareKnown.filter(([, , i]) => i.edit).map(([id, t]) => [id, t]) },
 };
 function isRunwareConnection(c) {
@@ -515,11 +515,19 @@ function modelMeta(model, role = "gen") {
 // Qwen Image Spicy Edit) is kept to 800 characters; Venice and OpenUncensored list 1500 for theirs. and a limit a provider states in an error (“prompt must be at most 1500
 // characters”) is remembered per provider and model in config.promptLimits, then the picture is made again, shorter.
 // Shorten at a whole word: “…” for text people read, nothing for prompts (a cut word confuses the model).
+// It prefers the end of a sentence when that keeps at least 60% of the room (no mark then: the text is complete),
+// and never leaves a connecting word hanging (“…wearing a red dress and”).
+const hangingWord = /[\s,;:–—-]+(?:and|or|but|with|without|a|an|the|of|in|on|at|to|by|for|from|into|onto|as|while|that|which|her|his|their|its|is|are|wearing|holding)$/i;
 function clipWords(text, n, mark = "…") {
   text = String(text || "");
   if (text.length <= n) return text;
   const room = n - mark.length;
-  const cut = text.slice(0, room + 1).replace(/\s+\S*$/, "").replace(/[\s,;:–—-]+$/, "");
+  const head = text.slice(0, room + 1);
+  let end = -1;
+  for (const m of head.matchAll(/[.!?]["”’)]*(?=\s|$)/g)) if (m.index + m[0].length <= room) end = m.index + m[0].length;
+  if (end >= room * 0.6) return text.slice(0, end);
+  let cut = head.replace(/\s+\S*$/, "").replace(/[\s,;:–—-]+$/, "");
+  for (let i = 0; i < 3 && hangingWord.test(cut); i++) cut = cut.replace(hangingWord, "");
   return (cut.length >= room * 0.6 ? cut : text.slice(0, room)) + mark;
 }
 function learnedLimit(model, kind = "prompt") {
@@ -744,6 +752,9 @@ const defaultNegative = "extra heads, two heads, extra faces, duplicate body, co
 // FLUX.2 Klein: Black Forest Labs says to describe what you want rather than list what you don't, and the distilled
 // model ignores a negative prompt at CFG 1. So Klein gets both: this positive anatomy line in every prompt, and a short,
 // targeted negative prompt, which only counts because Likeness samples Klein at CFG above 1 (see kleinSpeed).
+// FLUX.2 reads at most 512 tokens (diffusers max_sequence_length; Qwen3 text encoder) and silently drops the end, which is
+// where the adults-only line sits. About 4 characters a token, so the whole prompt, anatomy line included, stays inside 1900.
+const kleinPromptMax = 1900;
 const kleinAnatomy = " Each person has one head, one body, two arms, two legs and two hands with five fingers each, in natural proportions.";
 const kleinNegativeDefault = "extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, distorted face, bad anatomy, unnatural proportions, child, underage";
 // The user's own negative prompt when they changed it in Settings; otherwise the Klein list above.
@@ -1094,7 +1105,7 @@ async function loadComfyCatalog(force = false, address = comfyAddress()) {
     }
     const kleinReady = klein.files.length && klein.nodes && klein.encoder && klein.vae;
     for (const n of klein.files) {
-      meta.set(n, { name: n, gen: true, edit: Boolean(kleinReady), maxInputs: kleinReady ? 4 : 0, maxPrompt: 2000, local: true, klein: true });
+      meta.set(n, { name: n, gen: true, edit: Boolean(kleinReady), maxInputs: kleinReady ? 4 : 0, maxPrompt: kleinPromptMax, local: true, klein: true });
       const text = n.replace(/\.(safetensors|gguf|sft)$/i, "") + " · FLUX.2 Klein";
       lists.gen.push([n, text]);
       if (kleinReady) lists.edit.push([n, text + " · hearts, extra hearts and outfit as references"]);
@@ -1345,6 +1356,11 @@ function kleinProblem() {
   if (!k.vae) return "the VAE flux2-vae.safetensors is missing from ComfyUI/models/vae";
   return "";
 }
+// The prompt Klein gets: the anatomy sentence is always there, and anything over the limit is shortened at a whole word.
+function kleinPositive(prompt) {
+  const text = String(prompt);
+  return /two arms, two legs/.test(text) ? clipWords(text, kleinPromptMax, "") : clipWords(text, kleinPromptMax - kleinAnatomy.length, "") + kleinAnatomy;
+}
 async function kleinImage(prompt, model, width, height, references, address = comfyAddress(), timeoutMs = 600000, people = 1) {
   if (!address) throw Error("Enter ComfyUI’s address in Settings (for example " + comfyGuess() + ").");
   if (!comfyCatalog.ready || comfyCatalog.address !== address) await loadComfyCatalog(true, address);
@@ -1353,7 +1369,7 @@ async function kleinImage(prompt, model, width, height, references, address = co
   const speed = kleinSpeed(model, references.length > 0, people);
   const refs = [];
   for (const b of references) refs.push(await comfyUpload(b, address));
-  const positive = /two arms, two legs/.test(prompt) ? String(prompt) : String(prompt).slice(0, 1900) + kleinAnatomy;
+  const positive = kleinPositive(prompt);
   const graph = kleinGraph({ unet: model, encoder: comfyCatalog.klein.encoder, vae: comfyCatalog.klein.vae, positive, negative: kleinNegative(), width, height,
     seed: Math.floor(Math.random() * 2 ** 32), steps: speed.steps, cfg: speed.cfg, refs });
   return comfyRun(graph, address, model + " · " + speed.kind + " (" + speed.steps + " steps, CFG " + speed.cfg + ") · " + refs.length + " reference picture" + (refs.length === 1 ? "" : "s"), timeoutMs);
@@ -1367,14 +1383,16 @@ function comfyPrompt(scene, traits, pair, raw, limit = 1500, ageWho = "") {
     : !raw && traits ? "Appearance: " + traits + "." : "";
   let sceneText = raw ? scene : withoutSelfieNote(scene);
   const room = limit - head.length - who.length - 4;
-  if (sceneText.length > Math.max(300, room)) sceneText = sceneText.slice(0, Math.max(300, room)).replace(/\s+\S*$/, "") + "…";
+  if (sceneText.length > Math.max(300, room)) sceneText = clipWords(sceneText, Math.max(300, room), "");
   let text = [head, sceneText, who].filter(Boolean).join(" ");
-  if (text.length > limit) text = text.slice(0, limit).replace(/\s+\S*$/, "");
+  if (text.length > limit) text = clipWords(text, limit, "");
   return text;
 }
 async function comfyRender({ scene, reference, hearts, pair, traits, raw, model, width, height, address, caption, who = "" }) {
-  let positive = comfyPrompt(scene, traits, pair, raw, comfyCatalog.meta.get(model)?.maxPrompt || 1500, who);
-  if (comfySpeed(model).cfg <= 1.5 && !raw) positive = positive.slice(0, 1500 - anatomyHint.length) + anatomyHint;
+  const wantsHint = comfySpeed(model).cfg <= 1.5 && !raw;
+  const promptMax = comfyCatalog.meta.get(model)?.maxPrompt || 1500;
+  let positive = comfyPrompt(scene, traits, pair, raw, wantsHint ? promptMax - anatomyHint.length : promptMax, who);
+  if (wantsHint) positive += anatomyHint;
   const faces = reference && !pair ? [reference, ...(hearts || []).filter(Boolean)].slice(0, 3) : [];
   const sides = pair && reference && pair.blob ? { left: reference, right: pair.blob } : null;
   const { blob, cost } = await comfyImage({ positive, negative: negativePrompt() || "", model, width, height, faces, pair: sides, address });
@@ -1747,7 +1765,10 @@ async function sendChat(body, key, provider) {
     headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
     body: JSON.stringify({ ...body, ...extra, stream: false }),
   });
-  return r.json();
+  const data = await r.json();
+  // A reply that stopped because it ran out of room is cut off (a half-written scene or JSON): say so in the log.
+  if (data?.choices?.[0]?.finish_reason === "length") logStep("The writing model (" + body.model + ") ran out of room at " + (body.max_tokens || "its default") + " tokens, so its reply was cut off. Choose a writing model that answers more briefly, or tell the developer.", "warn");
+  return data;
 }
 // How far scene prompts may go. Every level keeps every person an adult.
 const heatLevels = [
@@ -1904,6 +1925,7 @@ function familyWriterHint(family, hearted = false) {
     seedream: " Write short concrete sentences in this order: who is shown (rough age, build, clothing with its fabric and colour, expression, what the hands are doing) and what they are doing; the place, a named light source with its direction and the time of day; then the camera in short technical terms (shot size such as close-up, waist-up or full body, a lens such as 35mm or 85mm, eye level or slightly above or below, depth of field). Name two to four main colours. Replace mood and beauty words with things a camera sees (wet pavement and one street lamp, not moody; visible pores and a slight shine, not perfect skin).",
     zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens.",
     minimax: " Write full sentences in this order: who is shown (rough age and build, clothing with colours and fabrics, expression, what each hand holds) and what they are doing; where the camera is (height, side, distance, and whether it looks up, level or down); what is in the foreground, midground and background; which one subject is sharp and what is soft; then one sentence for the light (source, direction, hardness, time of day) and what it falls on. Turn mood words into camera, light and texture, and give exact counts of people and key props.",
+    instruct: " Write three to five plain sentences, most important first: who is shown and what they are doing, then the outfit, the place, the light and the camera. The editor reads natural language and weighs earlier words more, so front-load the pose and the outfit.",
     qwen: " Keep it to two or three short, concrete sentences: the pose and what she is doing, the outfit, then the place and its light. The picture model edits the hearted photo, so name what is different, not mood.",
     restyle: " The picture model repaints the hearted photo, so describe the whole finished photo (pose, outfit, place, light, framing) rather than changes.",
   }[family] || "") + (family === "seedream" && hearted ? " The face comes from a reference picture, so keep the camera near eye level or gently above or below: extreme angles reshape the jaw and eyes." : "");
@@ -2222,11 +2244,13 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   };
   let submitted = compose(clean, traits, pair?.traits);
   if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
-  const limit = promptLimit(model, meta?.maxPrompt) || (reference ? 3000 : 4000);
+  // Klein gets its anatomy sentence added after this, inside the same 1900 characters: keep room for it here, so
+  // nothing is cut off the end of the prompt (where the adults-only line is) later.
+  const limit = (promptLimit(model, meta?.maxPrompt) || (reference ? 3000 : 4000)) - (onKlein && !/two arms, two legs/.test(submitted) ? kleinAnatomy.length : 0);
   if (submitted.length > limit) {
     // Too long: keep the instructions, the image jobs and the likeness details that ratings taught whole;
     // shorten the scene (where long outfit descriptions sit) first, then the general appearance notes.
-    const cut = (t, n) => t.length <= n ? t : n < 40 ? "" : t.slice(0, n).replace(/\s+\S*$/, "") + "…";
+    const cut = (t, n) => t.length <= n ? t : n < 40 ? "" : clipWords(t, n, "");
     const parts = [traits, pair?.traits].map((t) => {
       t = t || "";
       const at = t.indexOf("Match these details");
@@ -2343,7 +2367,9 @@ async function pictureContext(chat, people = []) {
   // How long the scene may be depends on how the model reads: Qwen Edit likes a few short sentences, Z-Image long detail.
   const family = promptFamily(model, hearted);
   const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
-  const maxScene = Math.max(250, Math.min(styleMax, (promptLimit(model, meta.maxPrompt) || 4000) - (hearted ? 900 : 300)));
+  // What the prompt spends before the scene: Qwen and repaint wording is short, the others add long keep lists.
+  const wording = hearted ? { qwen: 500, restyle: 450 }[family] || 900 : 300;
+  const maxScene = Math.max(250, Math.min(styleMax, (promptLimit(model, meta.maxPrompt) || 4000) - wording));
   return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family };
 }
 function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation") }) {
@@ -2450,7 +2476,7 @@ async function absorbState(chat, people, result) {
   const outfits = {};
   for (const [name, outfit] of Object.entries(result.outfits || {})) {
     const person = people.find((p) => p.name.toLowerCase() === String(name).toLowerCase() || p.id === name);
-    if (person && typeof outfit === "string" && outfit.trim()) outfits[person.id] = outfit.trim().slice(0, 600);
+    if (person && typeof outfit === "string" && outfit.trim()) outfits[person.id] = clipWords(outfit.trim(), 600, "");
   }
   const find = (name) => people.find((p) => p.name.toLowerCase() === String(name).toLowerCase() || p.id === name);
   // Still in the saved outfit? Keep its (possibly improved) description; otherwise she changed.
@@ -2465,7 +2491,7 @@ async function absorbState(chat, people, result) {
   for (const add of Array.isArray(result.wardrobeAdd) ? result.wardrobeAdd.slice(0, 3) : []) {
     const person = find(add?.name), outfit = String(add?.outfit || "").trim();
     if (!person || outfit.length < 8) continue;
-    const title = String(add.title || "").trim().slice(0, 60) || outfit.slice(0, 40);
+    const title = clipWords(String(add.title || "").trim(), 60, "") || clipWords(outfit, 40, "");
     const key = await addToCloset(person.id, outfit, false, title).catch(() => false);
     if (!key) continue;
     tell("Saved to " + person.name + "’s wardrobe: " + title + ".");
@@ -2557,7 +2583,7 @@ async function deliver(chat, character, results, pictured, lockFlags = [], conte
   await postMedia(chat, character, items, pictured, lockFlags.some(Boolean) ? { likenessLocked: true } : {}, content, forMessage);
   const filed = items.map((it) => {
     const path = imgPath(it.url), lock = index[path];
-    return { path: lock ? imgPath(lock.real.url) : path, id: lock ? lock.real.id : it.id, caption: String((lock ? lock.real.prompt : it.prompt) || "").slice(0, 300), chat, at: Date.now() };
+    return { path: lock ? imgPath(lock.real.url) : path, id: lock ? lock.real.id : it.id, caption: clipWords(String((lock ? lock.real.prompt : it.prompt) || ""), 300), chat, at: Date.now() };
   });
   for (const r of results) markerEnd(r?.marker);
   await addPersonPhotos(pictured, filed).catch(() => {});
@@ -2691,8 +2717,8 @@ async function writeCloset(id, map) {
   await host("/characters/" + enc(owner), "PATCH", { data: { extensions }, skipVersionSnapshot: true, versionSource: "Chroma Likeness" });
 }
 async function addToCloset(id, outfit, auto = false, title = "") {
-  outfit = String(outfit || "").trim().slice(0, auto ? 600 : 1200);
-  title = String(title || "").trim().slice(0, 60);
+  outfit = clipWords(String(outfit || "").trim(), auto ? 600 : 1200, "");
+  title = clipWords(String(title || "").trim(), 60, "");
   if (outfit.length < 4 || (auto && /^(nothing|nude|naked|bare|undressed)\b/i.test(outfit))) return false;
   const items = await readCloset(id);
   const same = items.find((i) => normOutfit(i.outfit) === normOutfit(outfit) || (title && normOutfit(i.title) === normOutfit(title)));
@@ -2787,7 +2813,7 @@ function cleanCaption(prompt) {
   t = t.replace(/^(All people shown are adults\.|adults only,)\s*/i, "")
     .replace(/(Real smartphone photo|Cinematic still of the moment|Candid photograph|Professional photo shoot):[^]*$/, "")
     .replace(/\s+/g, " ").trim().replace(/[.,]$/, "");
-  return t.slice(0, 300);
+  return clipWords(t, 300);
 }
 // Album: favourite pictures per person, kept in this browser.
 async function albumOf(id) {
@@ -2843,7 +2869,7 @@ async function maybeDaily(w, chat = w.chat) {
   const ref = await cardReference(c.id);
   const state = await sceneState(w.chat);
   const ctx = await pictureContext(w.chat, [c]);
-  const json = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 900, messages: [
+  const json = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'It is ' + slot + '. ' + c.name + ' sends a ' + (slot === "morning" ? "good-morning photo as she wakes up or gets ready" : "good-night photo as she gets ready for bed") + '. Return JSON only: {"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","caption":"<one short line she sends with it, in her voice>",' + stateContract + '}. ' + wardrobeRule + ' Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
     { role: "user", content: JSON.stringify({ localTime: localTime(), currentOutfits: outfitsByName(state, [c]), recentChat: await chatText(w.chat).catch(() => "") }) },
   ] }));
@@ -2906,7 +2932,7 @@ async function anotherShot(row, characterId) {
   const state = await sceneState(chat);
   const ctx = { ...(await pictureContext(chat, [c])), tags: false };
   note("Planning the next shot…");
-  const json = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 900, messages: [
+  const json = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'Write the next ' + (ctx.arena === "conversation" ? "photo she sends" : "picture") + ' in this series. Return JSON only: {"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square",' + stateContract + '}. Same person, place and light as the previous picture; one step bolder in pose, framing or how much the outfit shows, within the tone. ' + wardrobeRule + ' Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
     { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), currentOutfits: outfitsByName(state, [c]), marinaraTrackers: await trackerSnapshot(chat).catch(() => undefined), recentChat: await chatText(chat).catch(() => "") }) },
   ] }));
@@ -4079,7 +4105,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     ? 'Decide if the latest story beat should be shown as a picture. The conversation is a ' + arenaNames[ctx.arena] + ' story.'
     : 'Decide if a new photo belongs in the latest exchange. Treat conversation as dialogue.';
   const response=await chatCompletion({
-    model:modelFor("writer"),max_tokens:photosSeen>1 ? 2400 : 1100,temperature:0.3,
+    model:modelFor("writer"),max_tokens:photosSeen>1 ? 3200 : 1800,temperature:0.3,
     messages:[{role:"system",content:
       opener + ' Return JSON only: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + ',' + peopleContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood.' + multiRule + ' If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + peopleRule + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
     {role:"user",content:JSON.stringify({localTime:localTime(),roster,speakerLabels:Object.keys(speakerLabels(turns)).length ? speakerLabels(turns) : undefined,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
@@ -4088,7 +4114,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
   if (!Array.isArray(plan?.pictured)) {
     // One retry: more room, and the model's own answer handed back with a plain reminder.
     const retry=await chatCompletion({
-      model:modelFor("writer"),max_tokens:2000,temperature:0.2,
+      model:modelFor("writer"),max_tokens:2600,temperature:0.2,
       messages:[
         {role:"system",content:'You turn a decision into JSON. Return one JSON object and nothing else, no story text, no commentary: {"pictured":["exact roster id"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + '}. ' + closetRule +  ' Use {"pictured":[]} for no picture.' + multiRule + ' Roster: ' + JSON.stringify(roster)},
         {role:"user",content:JSON.stringify({latest:conversation.slice(-3),earlierAnswer:replyText(response).slice(0,3000)})}
@@ -4106,10 +4132,10 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
   if (!ids.length || ids.length>2 || new Set(ids).size!==ids.length || typeof plan.scene!=="string" || !plan.scene.trim()) return {people:[],raw:plan};
   const people=ids.map(id=>cast.find(c=>c.id===id && !c.group));
   return people.every(Boolean)
-    ? {people,scene:plan.scene.trim().slice(0,ctx.maxScene+100),shot:typeof plan.shot==="string"?plan.shot:"",
+    ? {people,scene:clipWords(plan.scene.trim(),ctx.maxScene+100,""),shot:typeof plan.shot==="string"?plan.shot:"",
       photos:Number.isInteger(Number(plan.photos)) ? Math.max(1,Math.min(maxStoryPhotos,Number(plan.photos))) : 1,
       shots:(Array.isArray(plan.shots) ? plan.shots : []).filter((x)=>typeof x?.scene==="string" && x.scene.trim()).slice(0,maxStoryPhotos)
-        .map((x)=>({scene:x.scene.trim().slice(0,ctx.maxScene+100),shot:typeof x.shot==="string"?x.shot:"",caption:typeof x.caption==="string"?x.caption.trim():""})),
+        .map((x)=>({scene:clipWords(x.scene.trim(),ctx.maxScene+100,""),shot:typeof x.shot==="string"?x.shot:"",caption:typeof x.caption==="string"?x.caption.trim():""})),
       unprompted:plan.unprompted===true,continues:plan.continues===true,dare:plan.dare===true,raw:plan,ctx}
     : {people:[],raw:plan};
 }
@@ -4139,13 +4165,13 @@ async function shotsFor(plan, turns, wanted, state) {
   if (shots.length >= wanted) return shots;
   logStep("The writer gave " + shots.length + " of " + wanted + " photo scenes; asking for each photo");
   const conversation = turns.slice(-4).map((m) => ({ role: m.role, text: String(m.content || "").slice(-2400) }));
-  const answer = await chatCompletion({ model: modelFor("writer"), max_tokens: 2600, temperature: 0.3, messages: [
+  const answer = await chatCompletion({ model: modelFor("writer"), max_tokens: 3400, temperature: 0.3, messages: [
     { role: "system", content: 'The latest reply has ' + wanted + ' photos taken or sent. Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>","caption":"<what this photo shows>"}]} with exactly ' + wanted + ' entries, one per photo, in the order the text describes them. Follow what the text says each photo shows (pose, angle, framing, what is visible); where it says little, vary pose and angle naturally. Repeat the place, light and outfits in every scene so each stands alone. Do not describe face or hair. Pictured: ' + plan.people.map((p) => p.name).join(" and ") + '.' },
     { role: "user", content: JSON.stringify({ firstPhoto: plan.scene, currentOutfits: outfitsByName(state, plan.people), conversation }) },
   ] }).catch(() => null);
   const more = (Array.isArray(answer && replyJson(answer, "shots")?.shots) ? replyJson(answer, "shots").shots : [])
     .filter((x) => typeof x?.scene === "string" && x.scene.trim())
-    .map((x) => ({ scene: x.scene.trim().slice(0, (plan.ctx?.maxScene || 900) + 100), shot: typeof x.shot === "string" ? x.shot : "", caption: typeof x.caption === "string" ? x.caption.trim() : "" }));
+    .map((x) => ({ scene: clipWords(x.scene.trim(), (plan.ctx?.maxScene || 900) + 100, ""), shot: typeof x.shot === "string" ? x.shot : "", caption: typeof x.caption === "string" ? x.caption.trim() : "" }));
   if (more.length >= wanted) return more.slice(0, wanted);
   // Still short: keep what there is and fill the rest from the first scene with a different angle each time.
   const angles = ["a different angle, closer", "a new pose, wider framing", "from another side", "a playful pose, tighter crop", "over the shoulder"];
@@ -4186,7 +4212,7 @@ async function pictureSeveral(chat, turns, plan, wanted, { first, second, refs, 
   if (late) logStep(shortChat(chat) + ": newer messages arrived while the photos were made; posting them under the reply they belong to", "warn");
   const ids = plan.people.map((c) => c.id);
   const locked = shouldLock(next?.mood || state.mood);
-  const say = plan.ctx.arena === "conversation" && config.photoText !== "off" && typeof plan.raw?.text === "string" ? plan.raw.text.trim().slice(0, 300) : "";
+  const say = plan.ctx.arena === "conversation" && config.photoText !== "off" && typeof plan.raw?.text === "string" ? clipWords(plan.raw.text.trim(), 300) : "";
   await deliver(chat, latest.characterId || first.owner || first.id, results, ids, results.map((_, i) => locked && i === results.length - 1), late ? "" : say, late ? latest.id : "");
   const short = results.length < shots.length ? " (" + (shots.length - results.length) + " failed; see the Activity log)" : "";
   setStatus(chat, (photoTaken ? "Pictured the " + results.length + " photos taken in the story: " : results.length + " photos posted: ") + plan.people.map((c) => c.name).join(" + ") + short + ".");
@@ -4216,7 +4242,7 @@ function sameName(a, b) {
 // not you, at most two new people per reply.
 function acceptedNewPeople(raw, turns, cast, userName = "") {
   const found = Array.isArray(raw?.newPeople) ? raw.newPeople : [];
-  return found.map((p) => ({ name: String(p?.name || "").trim().replace(/\s+/g, " "), appearance: String(p?.appearance || "").trim().slice(0, 600), host: String(p?.hostCard || "") }))
+  return found.map((p) => ({ name: String(p?.name || "").trim().replace(/\s+/g, " "), appearance: clipWords(String(p?.appearance || "").trim(), 600, ""), host: String(p?.hostCard || "") }))
     .filter((p) => /^[\p{L}][\p{L}’'. -]{0,38}$/u.test(p.name) && !/^(?:you|user|narrator|the|a|an|someone|stranger|man|woman|girl|boy|bartender|waiter|waitress|driver|guard|everyone)$/i.test(p.name))
     .filter((p) => !cast.some((c) => sameName(c.name, p.name)) && !(userName && sameName(userName, p.name)))
     .filter((p) => turns.filter((m) => new RegExp("\\b" + p.name.split(" ")[0].replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b").test(String(m.content || ""))).length >= 2)
@@ -4369,7 +4395,7 @@ async function pollContext(w, chat = w?.chat, force = false) {
   const outfitRef=!second && refs[0] ? await outfitPicture(chat, first.id) : null;
   // What the photo shows and why travels with it, so the character knows what was sent.
   const photoNote=clipWords([typeof plan.raw?.caption==="string" ? plan.raw.caption.trim() : "", typeof plan.raw?.why==="string" && plan.raw.why.trim() ? "why: "+plan.raw.why.trim() : ""].filter(Boolean).join(" — "),380);
-  const say=ctx.arena==="conversation" && config.photoText!=="off" && typeof plan.raw?.text==="string" ? plan.raw.text.trim().slice(0,300) : "";
+  const say=ctx.arena==="conversation" && config.photoText!=="off" && typeof plan.raw?.text==="string" ? clipWords(plan.raw.text.trim(),300) : "";
   const rendered=await render(scene,refs[0]?.blob,framingFor(plan.raw,ctx),undefined,undefined,traitsForEdit(refs[0]),pair,false,photoNote || plan.scene,outfitRef,second ? [] : refs[0]?.extras?.map((e)=>e.blob),first.id);
   const late=!await stillCurrent();
   if (late) logStep(shortChat(chat)+": newer messages arrived while the picture was made; posting it under the reply it belongs to", "warn");
@@ -4861,7 +4887,7 @@ async function appearanceFor(c) {
           { role: "system", content: 'Extract the physical appearance of the fictional ADULT character from the character card. Return JSON only: {"appearance":"<concise physical description>"}. Include only appearance traits explicitly stated in the card: age if adult, face, skin, hair, eyes, body, distinctive marks. Do not invent or infer missing physical traits from nationality, name, personality or background. Exclude clothing, actions, setting, dialogue and personality. If no physical traits are stated, return {"appearance":""}.' },
           { role: "user", content: source }
         ] });
-      const extracted = String(replyJson(result)?.appearance || "").trim().slice(0, 1400);
+      const extracted = clipWords(String(replyJson(result)?.appearance || "").trim(), 1400, "");
       if (!extracted) {
         logStep("Appearance: no explicit physical traits found in character card for " + c.name, "warn");
         return "";
@@ -4894,7 +4920,7 @@ async function appearanceFor(c) {
         { role: "user", content: source || ("Character: " + c.name) },
       ] });
     const parsed = replyJson(result);
-    const text = String(parsed?.appearance || "").trim().slice(0, 650);
+    const text = clipWords(String(parsed?.appearance || "").trim(), 650, "");
     if (text.length < 35) throw Error("The writing model did not return a usable imagined appearance. Try another writing model.");
     await store("settings", "put", key, { fingerprint, text, at: Date.now() });
     logStep("Appearance: saved AI-imagined look for " + c.name);
@@ -4947,7 +4973,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
   const ctx = await pictureContext(id, people);
   const turns = await chatText(id);
   note("Planning a " + count + "-photo set…");
-  const plan = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 1400, messages: [
+  const plan = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 2000, messages: [
     { role: "system", content: 'Plan a set of ' + count + (ctx.arena === "conversation" ? ' photos sent one after another in this moment.' : ' pictures that follow this story moment as it unfolds, like frames of one scene.') + (dare ? ' The set answers this dare, playfully and fully within the tone: "' + dare.slice(0, 300) + '". Add "caption": one short line she sends with the set, in her voice.' : '') + ' Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>"}],"framing":"portrait|landscape|square",' + stateContract + '}. Same people, same place and lighting throughout. The set builds: each photo is a little bolder than the last (pose, framing, how much the outfit reveals), ending on the strongest image the tone allows. Repeat the location and outfit details in every scene so each stands alone. ' + wardrobeRule + ' Report the outfits as they are after the last photo. Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
     { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, currentOutfits: outfitsByName(state, people), marinaraTrackers: await trackerSnapshot(id).catch(() => undefined), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
   ] }));
@@ -5022,7 +5048,7 @@ async function shareLook(id) {
   if (!text) return "";
   const row = await host("/characters/" + enc(id));
   const outer = parse(row.data, {}), ext = (outer.data ?? outer).extensions || {};
-  const patch = { imageAppearance: text.slice(0, 1500), imageAppearanceEnabled: true };
+  const patch = { imageAppearance: clipWords(text, 1500, ""), imageAppearanceEnabled: true };
   if (!ext.chromaLikenessSharedBackup)
     patch.chromaLikenessSharedBackup = { imageAppearance: ext.imageAppearance ?? "", imageAppearanceEnabled: !!ext.imageAppearanceEnabled };
   await host("/characters/" + enc(id), "PATCH", { data: { extensions: patch }, skipVersionSnapshot: true, versionSource: "Chroma Likeness" });
@@ -5540,7 +5566,7 @@ async function inspectPhoto(blobs, instruction) {
 async function describeReference(id, ref) {
   const result=await inspectPhoto([ref.blob], 'Describe stable visible appearance of the single primary subject. Return a JSON object with string fields face, eyes, nose, hair, skin, build. Include hair color and cut. Use concise phrases under 65 characters per field. Leave unseen or uncertain features empty. Ignore clothing, pose, lighting and setting. Do not infer age or background.');
   const features={};
-  for(const k of traitKeys) if(typeof result?.[k]==="string" && result[k].trim()) features[k]=result[k].trim().slice(0,65);
+  for(const k of traitKeys) if(typeof result?.[k]==="string" && result[k].trim()) features[k]=clipWords(result[k].trim(),65,"");
   if(!Object.keys(features).length) throw Error("No visible appearance traits returned.");
   const traits=Object.values(features).join(". ");
   await updateReference(id,ref,r=>({...r,features, traits:r.manual?r.traits:traits}));

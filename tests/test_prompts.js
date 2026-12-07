@@ -31,6 +31,9 @@ function withoutSelfieNote(x){return x} function logStep(){} function negativePr
 function vals(x){if(Array.isArray(x))return x;for(const k of ["values","options","enum","allowed"])if(Array.isArray(x?.[k]))return x[k];return []}
 function fitRatio(w,a){return !a?.length||a.includes(w)?w:a[0]}
 async function modelSchema(){}
+const comfyCatalog={ready:true,meta:new Map([["klein-9b",{klein:true,edit:true,gen:true,maxInputs:4}]])};
+async function adoptKlein(){} function kleinProblem(){return ""} const pickers={}; const imageRoles=new Set();
+async function kleinImage(prompt){globalThis.KLEIN=prompt;sent={prompt,refs:[],model:"klein-9b"};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 function markerStart(){return 0} function markerUpdate(){} function markerEnd(){} const marinara={setTimeout(){}};
 function imageProvider(){return globalThis.PROV||"spicyapi"}
 async function setConfig(p){Object.assign(config,p)}
@@ -38,7 +41,7 @@ async function runwareImage(...a){globalThis.RUNWARE_CALLS=(globalThis.RUNWARE_C
 async function spicyImage(prompt,model,ratio,w,h,refs){(globalThis.CALLS||(globalThis.CALLS=[])).push(model);if(globalThis.REFUSE&&globalThis.REFUSE.has(model))throw Error("SpicyAPI task failed (CONTENT_POLICY): The request was flagged by the content moderation system.");if(globalThis.TOOLONG&&String(prompt).length>globalThis.TOOLONG){const e=Error("HTTP 400: Invalid input");e.body={detail:[{loc:["body","prompt"],msg:"String should have at most "+globalThis.TOOLONG+" characters"}]};throw e}sent={prompt,refs,model};return {blob:new Blob([new Uint8Array([137,80,78,71,0,0,0,0,0,0,0,0])],{type:"image/png"}),cost:0}}
 `;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("// Shorten at a whole word", "// NanoGPT") + span("const runwareKnown", "// Venice (venice.ai): the default picture provider") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + line("const seedreamSkin") + line("const explicitWords") + grab("function explicitScene") + line("const h3Limits") + line("const followOnRefs") + grab("function followOn") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + ";globalThis.B=buildInput;" +
+eval(env + span("// Shorten at a whole word", "// NanoGPT") + span("const runwareKnown", "// Venice (venice.ai): the default picture provider") + line("const hairWear") + line("const identityWords") + line("const lookBeforeHair") + grab("function editScene") + grab("function promptFamily") + span("const promptFamilyNames", "// Whether the model has") + grab("function takesNegative") + line("const leaveOutLine") + line("const seedreamSkin") + line("const explicitWords") + grab("function explicitScene") + line("const h3Limits") + line("const followOnRefs") + grab("function followOn") + grab("function referenceEditPrompt") + grab("function restylePrompt") + grab("function familyWriterHint") + grab("function refCapacity") + grab("function soloPlan") + span("const restyleStrength", "function restyleField") + grab("function restyleField") + grab("function capacityText") + grab("function buildInput") + line("const anatomyHint") + line("const kleinPromptMax") + line("const kleinAnatomy") + grab("function kleinPositive") + ";globalThis.KP=kleinPositive;globalThis.KA=kleinAnatomy;globalThis.RWC=runwareCatalog;globalThis.B=buildInput;" +
   grab("function offered") + line("const qwenSpicyEdit") + grab("function handOffEditor") + line("const refusalWords") + grab("function isRefusal") + grab("function uncensoredModel") + grab("function fallbackModel") + grab("function filtersExplicit") + line("const adultCues") + span("const ageSwaps", "function adultWording") + grab("function resolvedAge") + grab("function ageHead") + grab("function ageTail") + grab("function ageGuard") + grab("function strengthenAge") + grab("function adultWording") + line("const plainWords") + line("const minorWords") + grab("function mentionsMinor") + grab("function refusesExplicit") + grab("async function noteExplicitRefusal") + "async function setConfig(p){Object.assign(config,p)}" + grab("async function render(") + grab("async function renderPictureOnce(") + grab("async function outfitReference") + "let config={pov:true};globalThis.CONFIG=config;" + grab("function povRule") + grab("function isPov") + grab("function styleSuffix") + line("const defaultModels") + grab("function seedreamVersion") + line("let seedreamNoted") + grab("function newerSeedream") + ";globalThis.SS=styleSuffix;globalThis.PR=povRule;globalThis.NS=newerSeedream;globalThis.RC=rememberChange;globalThis.PW=plainWords;globalThis.FO=followOn;globalThis.R=render;globalThis.HO=handOffEditor;globalThis.IR=isRefusal;globalThis.E=referenceEditPrompt;globalThis.F=promptFamily;globalThis.S=editScene;globalThis.H=familyWriterHint;globalThis.O=outfitReference;globalThis.C=capacityText;globalThis.K=refCapacity;");
 const RW = { meta: (m) => eval("runwareCatalog").meta.get(m) };
 const pic = (t) => new Blob([t]);
@@ -281,6 +284,32 @@ const tag = (b) => b && b.size ? b.text() : "";
   check("a model you picked is kept", NS("alibaba/qwen-image-spicy-edit/edit", "edit") === "alibaba/qwen-image-spicy-edit/edit");
   catalog.live = new Set(["bytedance/seedream-5.0-pro/edit"]);
   check("no newer Seedream: default kept", NS("bytedance/seedream-5.0-pro/edit", "edit") === "bytedance/seedream-5.0-pro/edit");
+
+  // ---- 4.2.1: prompts are never cut off mid-word, and the adults-only line at the end is never what gets cut ----
+  check("clipWords prefers the end of a sentence (no mark: the text is complete)", clipWords("She sits at the bar with a glass of wine. She orders another and looks over with a warm smile", 60, "") === "She sits at the bar with a glass of wine.", clipWords("She sits at the bar with a glass of wine. She orders another and looks over with a warm smile", 60, ""));
+  check("clipWords never leaves a connecting word hanging", clipWords("She wears a red dress and black heels with gold buckles", 28, "") === "She wears a red dress", clipWords("She wears a red dress and black heels with gold buckles", 28, ""));
+  check("clipWords still marks a cut inside a sentence", /…$/.test(clipWords("She wears a long red dress, black heels, gold buckles, a silver ring and a thin gold chain", 50)));
+  // Runware reads 3000 characters: the prompt is composed to 2900 so the provider never has to cut the end off.
+  globalThis.PROV = "runware";
+  const barScene = Array(60).fill("Alex leans on the bar with a glass of wine in her hand while the room glows amber.").join(" ");
+  check("every known Runware model carries the 2900-character prompt limit", ["runware:101@1", "bytedance:seedream@5.5", "runware:108@22"].every((m) => RWC.meta.get(m).maxPrompt === 2900));
+  catalog.meta.set("runware:101@1", RWC.meta.get("runware:101@1"));
+  await R(barScene, null, "3:4", undefined, "runware:101@1", "", null, false, "", null, []);
+  check("Runware: prompt composed to 2900, adults-only line still last", sent.prompt.length <= 2900 && sent.prompt.endsWith("Fully grown adults, adult proportions.") && /^All people shown are adults/.test(sent.prompt), sent.prompt.length + " …" + sent.prompt.slice(-60));
+  globalThis.PROV = "";
+  // FLUX.2 Klein reads 512 tokens and drops the rest: prompt plus its anatomy sentence fit 1900 characters, whole words, adults line kept.
+  globalThis.PROV = "comfyui"; catalog.meta.set("klein-9b", { klein: true, edit: true, gen: true, maxInputs: 4, maxPrompt: 1900 });
+  await R(barScene, pic("main"), "3:4", undefined, "klein-9b", "Long base appearance notes about her face and body. ".repeat(6), null, false, "", null, []);
+  const kp = KP(KLEIN);
+  check("Klein: whole prompt incl. anatomy sentence ≤ 1900, nothing cut after composing", kp.length <= 1900 && kp === KLEIN + KA && kp.endsWith(KA), KLEIN.length + " + " + KA.length);
+  check("Klein: adults-only line survives, just before the anatomy sentence", KLEIN.endsWith("Fully grown adults, adult proportions.") && /^All people shown are adults/.test(KLEIN));
+  check("Klein: a long prompt handed straight to Klein is cut at a whole word", KP("word ".repeat(600)).length <= 1900 && /five fingers each, in natural proportions\.$/.test(KP("word ".repeat(600))) && !/wor\s?d?\. Each/.test(KP("word ".repeat(600)).slice(-160, -118)));
+  check("Klein's catalogue limit is the 1900 constant", /maxPrompt: kleinPromptMax, local: true, klein: true/.test(s) && /const kleinPromptMax = 1900;/.test(s));
+  globalThis.PROV = "";
+  // Scenes the writer returns are cut at a sentence or word, never mid-word; the writer gets room to finish its JSON.
+  check("no hard slice of the writer's scene", !/scene:\s*(?:plan\.scene|x\.scene)\.trim\(\)\.slice\(/.test(s) && !/\.slice\(0,\s*\(?plan\.ctx\?\.maxScene/.test(s));
+  check("planner has room for scene, outfits, mood and captions", /max_tokens:photosSeen>1 \? 3200 : 1800/.test(s) && /finish_reason === "length"/.test(s));
+  check("writer is told how instruct editors (FLUX, Klein) read", /front-load the pose and the outfit/.test(H("instruct")) && H("natural") === "");
   console.log(fails ? fails + " FAILED" : "ALL PASSED");
   process.exit(fails ? 1 : 0);
 })().catch((err) => { console.log("ERR", err); process.exit(1); });

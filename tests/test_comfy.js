@@ -9,7 +9,7 @@ const check = (name, ok, extra = "") => { console.log((ok ? "✓ " : "✗ FAIL "
 const env = `let config = {}; const own = "chroma-likeness"; const adultAnchor = "All people shown are adults.";
 function withoutSelfieNote(x){return x}`;
 const span = (a, b) => s.slice(s.indexOf(a), s.indexOf(b));
-eval(env + span("const kleinName", "function kleinSpeed") + grab("function kleinSpeed(") + grab("function kleinGraph(") + ";globalThis.KG=kleinGraph;globalThis.KS=kleinSpeed;" + line("const comfyFacePreset") + span("const comfySpeeds", "function comfyLikeness") + grab("function comfyGraph(") + line("const adultCues") + span("const ageSwaps", "function adultWording") + grab("function resolvedAge") + grab("function ageHead") + grab("function ageTail") + grab("function comfyPrompt(") + grab("function madeByImageModel(") +
+eval(env + span("const kleinName", "function kleinSpeed") + grab("function kleinSpeed(") + grab("function kleinGraph(") + ";globalThis.KG=kleinGraph;globalThis.KS=kleinSpeed;" + line("const comfyFacePreset") + span("const comfySpeeds", "function comfyLikeness") + grab("function comfyGraph(") + line("const adultCues") + span("const ageSwaps", "function adultWording") + grab("function resolvedAge") + grab("function ageHead") + grab("function ageTail") + line("const hangingWord") + grab("function clipWords(") + grab("function comfyPrompt(") + grab("function madeByImageModel(") +
   ";globalThis.G=comfyGraph;globalThis.P=comfyPrompt;globalThis.S=comfySpeed;globalThis.M=madeByImageModel;globalThis.setCfg=(c)=>{config=c};");
 
 const std = S("lustifySDXLNSFW_olt.safetensors"), dmd = S("lustify_endgameDMD2.safetensors"), light = S("x_lightning.safetensors");
@@ -56,5 +56,9 @@ check("detailed Klein: 8 steps CFG 1.5", KS("pm_turbo.safetensors", true).steps 
 setCfg({});
 check("Likeness and Marinara pictures can be hearted", M({ provider: "chroma-likeness" }) && M({ provider: "image_generation", model: "x" }));
 check("uploads can't be hearted", !M({ provider: "" }) && !M({}) && !M({ provider: "upload" }) && !M(null));
+// 4.2.1: the SDXL prompt is cut at a sentence or word, with no “…” inside it, and leaves room for the anatomy line.
+const sdxlScene = Array(40).fill("Alex leans on the bar with a glass of wine in her hand while the room glows amber.").join(" ");
+const sdxl = P(sdxlScene, "dark hair, green eyes", null, false, 1500 - " Correct, natural anatomy: two arms, two hands with five fingers each.".length, "");
+check("SDXL prompt: no “…”, ends at a sentence, fits the room kept for the anatomy line", !/…/.test(sdxl) && /[.]$/.test(sdxl) && sdxl.length <= 1500 - 68 && /^All people shown are adults/.test(sdxl), sdxl.length + " …" + sdxl.slice(-50));
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);
