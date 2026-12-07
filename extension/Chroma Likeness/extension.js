@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.2.1";
+const manifestVersion = "4.2.2";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -527,8 +527,10 @@ function clipWords(text, n, mark = "…") {
   for (const m of head.matchAll(/[.!?]["”’)]*(?=\s|$)/g)) if (m.index + m[0].length <= room) end = m.index + m[0].length;
   if (end >= room * 0.6) return text.slice(0, end);
   let cut = head.replace(/\s+\S*$/, "").replace(/[\s,;:–—-]+$/, "");
-  for (let i = 0; i < 3 && hangingWord.test(cut); i++) cut = cut.replace(hangingWord, "");
-  return (cut.length >= room * 0.6 ? cut : text.slice(0, room)) + mark;
+  // A single very long word (no spaces) is the only case that is cut inside a word; and never past the room.
+  if (cut.length < room * 0.6) cut = text.slice(0, room);
+  else for (let i = 0; i < 6 && hangingWord.test(cut); i++) cut = cut.replace(hangingWord, "");
+  return cut.slice(0, Math.max(0, room)) + mark;
 }
 function learnedLimit(model, kind = "prompt") {
   return Number(config.promptLimits?.[imageProvider() + "|" + model]?.[kind]) || 0;
@@ -2246,7 +2248,9 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
   // Klein gets its anatomy sentence added after this, inside the same 1900 characters: keep room for it here, so
   // nothing is cut off the end of the prompt (where the adults-only line is) later.
-  const limit = (promptLimit(model, meta?.maxPrompt) || (reference ? 3000 : 4000)) - (onKlein && !/two arms, two legs/.test(submitted) ? kleinAnatomy.length : 0);
+  // A model Likeness has no limit for: Runware reads 3000 characters (and its call cuts at 2900); others get a roomy guess, and a limit the provider states in an error is learned.
+  const unknownLimit = imageProvider() === "runware" ? 2900 : reference ? 3000 : 4000;
+  const limit = (promptLimit(model, meta?.maxPrompt) || unknownLimit) - (onKlein && !/two arms, two legs/.test(submitted) ? kleinAnatomy.length : 0);
   if (submitted.length > limit) {
     // Too long: keep the instructions, the image jobs and the likeness details that ratings taught whole;
     // shorten the scene (where long outfit descriptions sit) first, then the general appearance notes.

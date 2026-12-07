@@ -301,6 +301,14 @@ const tag = (b) => b && b.size ? b.text() : "";
   globalThis.PROV = "comfyui"; catalog.meta.set("klein-9b", { klein: true, edit: true, gen: true, maxInputs: 4, maxPrompt: 1900 });
   await R(barScene, pic("main"), "3:4", undefined, "klein-9b", "Long base appearance notes about her face and body. ".repeat(6), null, false, "", null, []);
   const kp = KP(KLEIN);
+  // A Runware model Likeness does not list (typed in by hand) still gets the 2900 limit, so the provider never cuts the end off.
+  globalThis.PROV = "runware";
+  await R(barScene, null, "3:4", undefined, "someone:custom@1", "", null, false, "", null, []);
+  check("unlisted Runware model: composed to 2900, adults-only line last", sent.prompt.length <= 2900 && sent.prompt.endsWith("Fully grown adults, adult proportions."), sent.prompt.length);
+  globalThis.PROV = "";
+  // clipWords edge cases found by fuzzing: never longer than asked, and a long unbroken word is the only mid-word cut.
+  check("clipWords never exceeds the room (mark included, no spaces, tiny sizes)", clipWords("a".repeat(500), 50, "").length === 50 && clipWords("short words here", 3).length <= 3 && clipWords("x ".repeat(30), 0, "") === "");
+  check("clipWords strips a run of connecting words", clipWords("glass of wine to the in a the with her bar and more", 33, "") === "glass of wine", clipWords("glass of wine to the in a the with her bar and more", 33, ""));
   check("Klein: whole prompt incl. anatomy sentence ≤ 1900, nothing cut after composing", kp.length <= 1900 && kp === KLEIN + KA && kp.endsWith(KA), KLEIN.length + " + " + KA.length);
   check("Klein: adults-only line survives, just before the anatomy sentence", KLEIN.endsWith("Fully grown adults, adult proportions.") && /^All people shown are adults/.test(KLEIN));
   check("Klein: a long prompt handed straight to Klein is cut at a whole word", KP("word ".repeat(600)).length <= 1900 && /five fingers each, in natural proportions\.$/.test(KP("word ".repeat(600))) && !/wor\s?d?\. Each/.test(KP("word ".repeat(600)).slice(-160, -118)));
