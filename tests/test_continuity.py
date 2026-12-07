@@ -9,6 +9,12 @@ def png(color):
     im = Image.new("RGB", (512, 640), "white"); d = ImageDraw.Draw(im); d.ellipse((150, 150, 360, 420), fill=color)
     b = io.BytesIO(); im.save(b, "PNG"); return b.getvalue()
 PORTRAIT, RESULT = png((200, 150, 120)), png((60, 170, 60))
+def png_ai(color):
+    from PIL.PngImagePlugin import PngInfo
+    im = Image.new("RGB", (512, 640), "white"); d = ImageDraw.Draw(im); d.ellipse((150, 150, 360, 420), fill=color)
+    info = PngInfo(); info.add_text("parameters", "a woman, red hair\nNegative prompt: blurry\nSteps: 28, Sampler: Euler a, CFG scale: 6, Seed: 5")
+    b = io.BytesIO(); im.save(b, "PNG", pnginfo=info); return b.getvalue()
+AIUPLOAD = png_ai((90, 90, 200))
 
 page_html = f"""<!doctype html><html><head><meta charset="utf-8"><style>{css}</style></head><body>
 <div id="root"></div><div data-chat-composer data-chat-id="c1"></div><script>
@@ -141,7 +147,7 @@ async def handle(route):
             item = {"id": gid, "url": "/api/gallery/file/%s/%s.%s" % (cid, gid, ext), "chatId": cid, "provider": "chroma-likeness", "model": "m", "prompt": "p", "createdAt": "2026-11-18T10:%02d" % (len(gal) % 60)}
             gal.insert(0, item); return await j(route, item)
         if path.startswith("/gallery/file/"):
-            return await route.fulfill(status=200, content_type="image/png", body=PORTRAIT)
+            return await route.fulfill(status=200, content_type="image/png", body=AIUPLOAD if "aiup" in path else PORTRAIT)
         if path == "/gallery/c1": return await j(route, gal)
         if path.startswith("/chats/c1/messages/") and path.endswith("/extra") and req.method == "PATCH":
             mid = path.split("/")[4]; b = json.loads(req.post_data)
@@ -423,6 +429,23 @@ async def main():
         print("5e RESET:", await box.locator("output").inner_text(), "| title now:", repr(await box.locator('[data-info="title"]').input_value()))
         await box.locator("button", has_text="Close").first.click(); await page.wait_for_timeout(300)
         await page.locator("#chroma-likeness-panel .person-tile").first.click(); await page.wait_for_timeout(2000)
+        # 5f. An upload can be hearted only when the file says an image model made it
+        for gid in ("aiup", "plainup"):
+            state["galleries"]["c2"].insert(0, {"id": gid, "url": "/api/gallery/file/c2/%s.png" % gid, "chatId": "c2", "provider": "upload", "model": "", "prompt": "", "createdAt": "2026-11-18T12:00"})
+        await box.locator("button", has_text="Close").first.click(); await page.wait_for_timeout(300)
+        await page.evaluate("() => document.querySelectorAll('#chroma-likeness-panel details').forEach(d => d.open = true)")
+        await page.locator("#chroma-likeness-panel button:text-is('Refresh')").last.click(); await page.wait_for_timeout(2500)
+        await page.locator("#chroma-likeness-panel .person-tile").first.click(); await page.wait_for_timeout(2500)
+        print("5f GRID:", await box.evaluate("d => [...d.querySelectorAll('article img')].map(i => i.getAttribute('src').split('/').pop()).slice(0, 12)"))
+        await box.locator("article:has(img[src*='plainup']) button:text-is('♡')").first.click(); await page.wait_for_timeout(3000)
+        print("5f UPLOAD plain ♡:", (await box.locator("output").inner_text())[:120])
+        await box.locator("article:has(img[src*='plainup']) button:text-is('♡+')").first.click(); await page.wait_for_timeout(3000)
+        print("5f UPLOAD plain ♡+:", (await box.locator("output").inner_text())[:120])
+        await box.locator("article:has(img[src*='aiup']) button:text-is('♡+')").first.click(); await page.wait_for_timeout(3000)
+        print("5f UPLOAD ai ♡+:", (await box.locator("output").inner_text())[:160], "| now:", await box.locator("article:has(img[src*='aiup']) button:text-is('♥+')").count())
+        await box.locator("article:has(img[src*='aiup']) button:text-is('♥+')").first.click(); await page.wait_for_timeout(2500)
+        print("5f UPLOAD ai removed:", (await box.locator("output").inner_text())[:100])
+        print("5f LOG:", [l for l in await page.evaluate("() => [...document.querySelectorAll('.activity-log')].map(e => e.textContent).join('\\n').split('\\n')") if "Upload check" in l])
         before = len([l for l in state["log"] if l == "CHAR GALLERY upload"])
         await box.locator("button", has_text="Add this character").click(); await page.wait_for_timeout(4000)
         print("5d COPY TO GALLERY:", await box.locator("output").inner_text(), "| new uploads:", len([l for l in state["log"] if l == "CHAR GALLERY upload"]) - before)

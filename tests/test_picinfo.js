@@ -10,8 +10,8 @@ const crcStart = s.indexOf("const crcTable"), crcEnd = s.indexOf("function crc32
 eval(line("const hangingWord") + grab("function clipWords(")
   + "function imgPath(v){return String(v||'');} function parse(v,d){try{return typeof v==='string'?JSON.parse(v):v??d}catch{return d}}"
   + grab("function cleanCaption") + grab("function picKey") + grab("function parseTags") + grab("function suggestTags") + grab("function picFacts")
-  + s.slice(crcStart, s.indexOf("function xmlText")) + grab("function xmlText") + grab("function xmpPacket") + grab("function metaEntries") + grab("function pngWithInfo") + grab("function jpegWithInfo")
-  + "globalThis.P = { picKey, parseTags, suggestTags, picFacts, crc32, xmpPacket, metaEntries, pngWithInfo, jpegWithInfo };");
+  + s.slice(crcStart, s.indexOf("function xmlText")) + grab("function xmlText") + grab("function xmpPacket") + grab("function metaEntries") + grab("function pngWithInfo") + grab("function aiProvenance") + grab("function jpegWithInfo")
+  + "globalThis.P = { picKey, parseTags, suggestTags, picFacts, crc32, xmpPacket, metaEntries, pngWithInfo, jpegWithInfo, aiProvenance };");
 
 // tags
 check("tags: trimmed, # removed, duplicates dropped, order kept", JSON.stringify(P.parseTags("balcony, #dusk ,  # red silk gown, Balcony;\nnight")) === JSON.stringify(["balcony", "dusk", "red silk gown", "night"]), JSON.stringify(P.parseTags("balcony, #dusk ,  # red silk gown, Balcony;\nnight")));
@@ -61,5 +61,20 @@ check("JPEG: XMP and comment hold the tags and prompt", /dc:subject/.test(new Te
 check("JPEG: file still ends as it did", j.slice(-2).every((b, i) => b === [0xff, 0xd9][i]) && j[0] === 0xff && j[1] === 0xd8);
 let notJpg = ""; try { P.jpegWithInfo(png, meta); } catch (e) { notJpg = e.message; }
 check("JPEG: a PNG is refused", /Not a JPEG/.test(notJpg));
+
+// Uploads: an AI-made file can say so inside itself
+const tx = (k, v) => mk("tEXt", [...Buffer.from(k + "\0" + v, "latin1")]);
+const withChunks = (...c) => cat(sig, ihdr, ...c, idat, mk("IEND", []));
+const itx = (k, v) => mk("iTXt", [...Buffer.from(k), 0, 0, 0, 0, 0, ...Buffer.from(v)]);
+check("upload: plain PNG has no generator details", P.aiProvenance(png) === "");
+check("upload: Automatic1111 settings", P.aiProvenance(withChunks(tx("parameters", "a woman\nNegative prompt: x\nSteps: 28, Sampler: Euler a, CFG scale: 6"))) === "Stable Diffusion settings");
+check("upload: ComfyUI workflow", P.aiProvenance(withChunks(tx("prompt", '{"3":{"class_type":"KSampler","inputs":{}}}'))) === "ComfyUI workflow");
+check("upload: NovelAI", P.aiProvenance(withChunks(tx("Software", "NovelAI"))) === "NovelAI" && P.aiProvenance(withChunks(tx("Comment", '{"steps":28,"uc":"x"}'))) === "NovelAI settings");
+check("upload: AI-generated label in XMP (iTXt)", P.aiProvenance(withChunks(itx("XML:com.adobe.xmp", "<x:xmpmeta>Iptc4xmpExt:DigitalSourceType trainedAlgorithmicMedia</x:xmpmeta>"))) === "AI-generated label");
+check("upload: ordinary text chunks and look-alike words do not count", P.aiProvenance(withChunks(tx("Comment", "Steps: made of stone"), tx("parameters", "just a title"), tx("prompt", "a poem"))) === "");
+check("upload: a file Likeness wrote its own info into is not taken as AI-made", P.aiProvenance(P.pngWithInfo(png, meta)) === "");
+const jx = cat(Uint8Array.from([0xff, 0xd8]), Buffer.from("....trainedAlgorithmicMedia...."), Uint8Array.from([0xff, 0xd9]));
+check("upload: JPEG with the AI label", P.aiProvenance(jx) === "AI-generated label" && P.aiProvenance(jpg) === "");
+check("upload: cut-short or empty files do not crash", P.aiProvenance(new Uint8Array(0)) === "" && P.aiProvenance(png.slice(0, 40)) === "");
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);

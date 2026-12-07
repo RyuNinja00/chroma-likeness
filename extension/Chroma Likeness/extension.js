@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.3.1";
+const manifestVersion = "4.3.2";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5892,11 +5892,61 @@ async function rate(row,direction,id=characterSelect.value) {
 function madeByImageModel(row) {
   return Boolean(row && (row.provider === own || (row.provider && !/upload|user|manual|import|file/i.test(row.provider))));
 }
-const notMadeText = "Only pictures an image model made (Likeness or Marinara’s own image tools) can be hearted, not uploaded photos. Generate a first picture from the appearance description, then heart that.";
+const notMadeText = "Only pictures an image model made can be hearted. This one is an upload, and the file does not say an image model made it (no generator details inside, such as ComfyUI, Automatic1111, NovelAI or InvokeAI settings, or an AI-generated label). Pictures saved by a screenshot, a chat app or a social site lose those details. Use the original file from your image tool, or generate a first picture from the appearance description and heart that.";
+// An uploaded picture can still be hearted when the file itself says an image model made it: the settings
+// that Stable Diffusion tools write into PNG text, or the standard “AI-generated” label in XMP. Anyone can
+// add such details, so this is a good-faith check, not proof; stripped files don’t pass.
+function aiProvenance(bytes) {
+  const dec = (b) => new TextDecoder("latin1").decode(b);
+  const textMarker = (key, value) => {
+    if (/^(parameters|Description)$/.test(key) && /Steps: \d+/.test(value) && /Sampler:/.test(value)) return "Stable Diffusion settings";
+    if (/^(prompt|workflow)$/.test(key) && /"class_type"|"nodes"\s*:/.test(value)) return "ComfyUI workflow";
+    if (/^(invokeai_metadata|invokeai_graph|sd-metadata)$/.test(key)) return "InvokeAI details";
+    if (key === "Software" && /NovelAI/i.test(value)) return "NovelAI";
+    if (key === "Comment" && /"(uc|sampler|steps)"\s*:/.test(value)) return "NovelAI settings";
+    if (/^(XML:com\.adobe\.xmp)$/.test(key) && /trainedAlgorithmicMedia/.test(value)) return "AI-generated label";
+    return "";
+  };
+  if (bytes.length > 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) {
+    for (let at = 8; at + 12 <= bytes.length;) {
+      const len = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0), type = dec(bytes.subarray(at + 4, at + 8));
+      if (at + 12 + len > bytes.length || type === "IEND") break;
+      if (type === "tEXt" || type === "iTXt") {
+        const body = bytes.subarray(at + 8, at + 8 + len), z = body.indexOf(0);
+        if (z > 0) {
+          const key = dec(body.subarray(0, z));
+          let from = z + 1;
+          if (type === "iTXt") { from = z + 3; for (let k = 0; k < 2; k++) { const n = body.indexOf(0, from); from = n < 0 ? body.length : n + 1; } }
+          const hit = textMarker(key, new TextDecoder("utf-8").decode(body.subarray(from)));
+          if (hit) return hit;
+        }
+      }
+      at += 12 + len;
+    }
+    return "";
+  }
+  const head = dec(bytes.subarray(0, 1048576));
+  if (/trainedAlgorithmicMedia/.test(head)) return "AI-generated label";
+  if (/Steps: \d+, Sampler:/.test(head)) return "Stable Diffusion settings";
+  if (/"class_type"\s*:/.test(head)) return "ComfyUI workflow";
+  if (/invokeai_metadata/.test(head)) return "InvokeAI details";
+  return "";
+}
+// Made by an image model: Marinara’s own rows, or an upload whose file says so.
+async function heartCheck(row) {
+  if (madeByImageModel(row)) return true;
+  const path = imgPath(row?.url);
+  if (!path) return false;
+  try {
+    const found = aiProvenance(new Uint8Array(await (await getPicture(path)).arrayBuffer()));
+    logStep("Upload check for " + path.split("/").pop() + ": " + (found ? "file says an image model made it (" + found + ")" : "no generator details in the file"), found ? "info" : "warn");
+    return Boolean(found);
+  } catch (e) { logStep("Upload check failed: " + e.message, "warn"); return false; }
+}
 async function heart(row) {
   const id = characterSelect.value;
   if (!id) throw Error("Choose the pictured character first.");
-  if (!madeByImageModel(row)) throw Error(notMadeText);
+  if (!(await heartCheck(row))) throw Error(notMadeText);
   const path = imgPath(row.url);
   if (!path) throw Error("Unsupported image address.");
   let ref=await cardReference(id);
@@ -5981,7 +6031,7 @@ async function paint() {
     button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
     if (ref && ref.url !== path && who) {
       const isExtra = ref.extras?.some((e) => e.url === path);
-      button(item, isExtra ? "♥+" : "♡+", async () => { if (!isExtra && !madeByImageModel(r)) throw Error(notMadeText); const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
+      button(item, isExtra ? "♥+" : "♡+", async () => { if (!isExtra && !(await heartCheck(r))) throw Error(notMadeText); const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
     }
     if(ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
       const b=button(item,label,async()=>{await rate(r,dir);await paint();});
