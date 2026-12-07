@@ -159,7 +159,7 @@ async def main():
         await page.locator("#chroma-likeness-panel label", has_text="Scene or image prompt").locator("textarea").fill("Alex at a beach cafe, sunset, white sundress")
         await click("Generate and post", 4000); print("GENERATE 1:", await out())
         s = summary(comfy["graphs"][-1]); print("  graph:", s)
-        check("new picture: adult anchor, no face, negative sent", s["prompt"].startswith("All people shown are adults (24 or older).") and s["faces"] == 0 and "underage" in s["negative"], s)
+        check("new picture: adult anchor, no face, negative sent", s["prompt"].startswith("All people shown are adults (18 or older).") and s["faces"] == 0 and "underage" in s["negative"], s)
         check("posted to chat", any(l.startswith("POSTED") for l in state["log"]))
 
         await folder(); await page.locator("#chroma-likeness-wardrobe button", has_text="♡").first.click(); await page.wait_for_timeout(2500); print("HEART:", await out()); await folder(False)
@@ -219,7 +219,7 @@ async def main():
         prompt = g["4"]["inputs"]["text"]
         print("  graph:", kinds.count("LoadImage"), "refs ·", sampler, "· cfg", guider["cfg"], "·", prompt[:160])
         check("hearted picture: main + extra heart as references 1-2, Klein edit settings", kinds.count("LoadImage") == 2 and kinds.count("ReferenceLatent") == 4 and sampler["steps"] == 4 and guider["cfg"] == 2 and "IPAdapterAdvanced" not in kinds and not validate(g))
-        check("Klein prompt: adult anchor, reference instructions, anatomy line", prompt.startswith("All people shown are adults (24 or older).") and "Images 1 and 2 all show the same person" in prompt and "two hands with five fingers each, in natural proportions." in prompt, prompt[:200])
+        check("Klein prompt: adult anchor, reference instructions, anatomy line", prompt.startswith("All people shown are adults (18 or older).") and "Images 1 and 2 all show the same person" in prompt and "two hands with five fingers each, in natural proportions." in prompt, prompt[:200])
         neg = g["5"]["inputs"].get("text", "")
         check("Klein negative prompt sent (anatomy + minors)", g["5"]["class_type"] == "CLIPTextEncode" and "extra heads" in neg and "duplicate body" in neg and "underage" in neg, neg)
         await sel("FLUX.2 Klein · quality").select_option("detailed"); await click("Save settings", 1200)

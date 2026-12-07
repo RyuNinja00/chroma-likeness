@@ -77,7 +77,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   check("10-picture model sends main, extra, extra, outfit", JSON.stringify(order) === JSON.stringify(["main", "x1", "x2", "outfit"]) && r.refsSent === 4, order.join(","));
   check("prompt names the extra hearts and the outfit image", sent.prompt.includes("Images 1 to 3 all show the same person") && sent.prompt.includes("Image 4 shows the outfit"));
   const p = sent.prompt;
-  check("seedream: task first, then image jobs, scene, keep list, leave-out", /^All people shown are adults \(24 or older\)\. Image 1 shows the person to picture\./.test(p) && p.indexOf("Images 1 to 3") < p.indexOf("Using Image 1, create a new photo") && p.indexOf("Image 4 shows") < p.indexOf("Scene: Alex at the gala") && p.indexOf("Scene:") < p.indexOf("Keep the person exactly as in Image 1") && /visible pores/.test(p) && p.indexOf("Do not copy Image 1") < p.indexOf("Leave out:"), p);
+  check("seedream: task first, then image jobs, scene, keep list, leave-out", /^All people shown are adults \(18 or older\)\. Image 1 shows the person to picture\./.test(p) && p.indexOf("Images 1 to 3") < p.indexOf("Using Image 1, create a new photo") && p.indexOf("Image 4 shows") < p.indexOf("Scene: Alex at the gala") && p.indexOf("Scene:") < p.indexOf("Keep the person exactly as in Image 1") && /visible pores/.test(p) && p.indexOf("Do not copy Image 1") < p.indexOf("Leave out:"), p);
 
   // A 3-picture model: main + 1 extra + outfit (2nd extra skipped).
   await R("Alex at the gala", pic("main"), "3:4", undefined, "three", "", null, false, "", outfit, [pic("x1"), pic("x2")]);
@@ -93,7 +93,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   const q2 = B("qwenspicy", catalog.schemas.get("qwenspicy"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("seed changes between pictures", q.seed !== q2.seed);
   await R("Alex in a hotel bed at night, lying on her side", pic("main"), "3:4", undefined, "qwenspicy", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
-  check("qwen edit: change verbs first, then keep the face", sent.refs.length === 1 && /^All people shown are adults \(24 or older\)\. Edit image 1: change the pose, expression, clothing, background and lighting to show this: Alex in a hotel bed/.test(sent.prompt) && /Keep the face, eyes, hair colour, haircut and body of the person in image 1 unchanged\. Appearance to match: blonde hair, green eyes/.test(sent.prompt), sent.prompt);
+  check("qwen edit: change verbs first, then keep the face", sent.refs.length === 1 && /^All people shown are adults \(18 or older\)\. Edit image 1: change the pose, expression, clothing, background and lighting to show this: Alex in a hotel bed/.test(sent.prompt) && /Keep the face, eyes, hair colour, haircut and body of the person in image 1 unchanged\. Appearance to match: blonde hair, green eyes/.test(sent.prompt), sent.prompt);
   // Z-Image restyle: strength set, prompt describes the photo instead of edit instructions.
   const z = B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("restyle strength sent", z.strength === 0.6 && !("loras" in z) && !("width" in z), JSON.stringify(z));
@@ -175,7 +175,7 @@ const tag = (b) => b && b.size ? b.text() : "";
   for (const id of ["minimax/h3-image/text-to-image", "minimax/h3-image-lora/text-to-image", "minimax/h3-image/edit"]) catalog.meta.set(id, { gen: !id.endsWith("edit"), edit: id.endsWith("edit"), maxInputs: 9 });
   check("H3 models get the MiniMax style", F("minimax/h3-image/text-to-image", false) === "minimax" && F("minimax/h3-image-lora/text-to-image", false) === "minimax" && F("minimax/h3-image/edit", true) === "minimax" && F("bytedance/seedream-5.5/edit", true) === "seedream");
   await R("Alex sits at a candlelit bar in a black lace dress. Camera at seated eye height, slightly to her left.", null, "3:4", undefined, "minimax/h3-image-lora/text-to-image", "", null, false, "", null, []);
-  check("H3 new picture: scene first, limits list at the end", /^All people shown are adults \(24 or older\)\. Alex sits at a candlelit bar/.test(sent.prompt) && /five fingers on each visible hand\. No text, captions, logos, readable signs/.test(sent.prompt) && !/Leave out:/.test(sent.prompt), sent.prompt);
+  check("H3 new picture: scene first, limits list at the end", /^All people shown are adults \(18 or older\)\. Alex sits at a candlelit bar/.test(sent.prompt) && /five fingers on each visible hand\. No text, captions, logos, readable signs/.test(sent.prompt) && !/Leave out:/.test(sent.prompt), sent.prompt);
   check("no second anatomy line for H3", B("minimax/h3-image-lora/text-to-image", { properties: { prompt: { type: "string" } } }, { prompt: sent.prompt, refs: [], ratio: "3:4" }).prompt === sent.prompt);
   await R("Alex at the gala", pic("main"), "3:4", undefined, "minimax/h3-image/edit", traits, null, false, "", null, []);
   check("H3 edit: task, keep the face unchanged, keep list, limits", /Create a new photo of the person in image 1/.test(sent.prompt) && sent.prompt.indexOf("Keep the person’s face unchanged.") < sent.prompt.indexOf("Keep from image 1 only") && /five fingers on each visible hand/.test(sent.prompt) && !/Leave out:/.test(sent.prompt), sent.prompt);
