@@ -7,7 +7,7 @@ const grab = (n) => { const i = s.indexOf(n); if (i < 0) throw Error("missing " 
 const line = (n) => { const i = s.indexOf(n); if (i < 0) throw Error("missing " + n); return s.slice(i, s.indexOf("\n", i) + 1); };
 let fails = 0;
 const check = (name, ok, extra = "") => { console.log((ok ? "✓ " : "✗ FAIL ") + name + (extra ? " | " + extra : "")); if (!ok) fails++; };
-eval(grab("function isReply") + line("const maxAutoFriends") + grab("function speakerLabels") + grab("function sameName") + grab("function acceptedNewPeople")
+eval(grab("function isReply") + line("const maxAutoFriends") + grab("function speakerLabels") + grab("function sameName") + grab("function acceptedNewPeople") + line("const hangingWord") + grab("function clipWords(")
   + "globalThis.SL = speakerLabels; globalThis.AN = acceptedNewPeople; globalThis.SN = sameName;");
 
 const turns = [
