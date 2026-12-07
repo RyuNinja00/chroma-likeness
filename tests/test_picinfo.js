@@ -9,9 +9,9 @@ const check = (name, ok, extra = "") => { console.log((ok ? "✓ " : "✗ FAIL "
 const crcStart = s.indexOf("const crcTable"), crcEnd = s.indexOf("function crc32");
 eval(line("const hangingWord") + grab("function clipWords(")
   + "function imgPath(v){return String(v||'');} function parse(v,d){try{return typeof v==='string'?JSON.parse(v):v??d}catch{return d}}"
-  + grab("function cleanCaption") + line("const picLocked") + grab("function picKey") + grab("function parseTags") + grab("function suggestTags") + grab("function picFacts")
+  + grab("function cleanCaption") + grab("function picKey") + grab("function parseTags") + grab("function suggestTags") + grab("function picFacts")
   + s.slice(crcStart, s.indexOf("function xmlText")) + grab("function xmlText") + grab("function xmpPacket") + grab("function metaEntries") + grab("function pngWithInfo") + grab("function jpegWithInfo")
-  + "globalThis.P = { picKey, parseTags, suggestTags, picFacts, crc32, xmpPacket, metaEntries, pngWithInfo, jpegWithInfo, picLocked };");
+  + "globalThis.P = { picKey, parseTags, suggestTags, picFacts, crc32, xmpPacket, metaEntries, pngWithInfo, jpegWithInfo };");
 
 // tags
 check("tags: trimmed, # removed, duplicates dropped, order kept", JSON.stringify(P.parseTags("balcony, #dusk ,  # red silk gown, Balcony;\nnight")) === JSON.stringify(["balcony", "dusk", "red silk gown", "night"]), JSON.stringify(P.parseTags("balcony, #dusk ,  # red silk gown, Balcony;\nnight")));
@@ -23,7 +23,7 @@ check("picKey is file safe", P.picKey({ id: "g1/2 x" }) === "g1_2_x" && P.picKey
 const row = { id: "g1", url: "/api/gallery/file/c1/g1.png", chatId: "c1", provider: "chroma-likeness", model: "m", prompt: "Scene: x", width: 832, height: 1216, createdAt: "2026-12-06", generation: JSON.stringify({ seed: 7, references: ["a", "b"] }) };
 const facts = Object.fromEntries(P.picFacts(row));
 check("every row field and generation field listed", ["id", "url", "chatId", "provider", "model", "prompt", "width", "height", "createdAt", "generation.seed", "generation.references"].every((k) => k in facts), Object.keys(facts).join(","));
-check("file pointers are locked, the rest editable", ["id", "url", "chatId", "createdAt"].every((k) => P.picLocked.has(k)) && !P.picLocked.has("prompt") && !P.picLocked.has("model"));
+check("no detail is locked: id, url, chat and date are editable too", !/picLocked|readOnly = locked/.test(s) && /String\(v\) !== \(original\.get\(k\) \?\? ""\)/.test(s));
 
 // PNG
 const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
