@@ -159,7 +159,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.3.0";
+const manifestVersion = "4.3.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5223,7 +5223,6 @@ outfitBox.addEventListener("close", () => { openedPerson = ""; openedOutfit = nu
 // Everything Likeness knows about a picture in one place, all of it editable. Marinara’s gallery rows can’t
 // be changed from an extension, so edits are kept in Likeness’s own storage (picinfo/<id>), shown on the
 // cards, copied into the chat’s attachment where Marinara allows it, and can be written into the file itself.
-const picLocked = new Set(["id", "url", "chatId", "createdAt"]);
 function picKey(row) {
   return String(row?.id || imgPath(row?.url) || "").replace(/[^\w.-]+/g, "_").slice(-90);
 }
@@ -5372,7 +5371,7 @@ async function savePicInfo(row, values, who) {
   const path = imgPath(row.url), key = picKey(row);
   const original = new Map(picFacts(row));
   const fields = {};
-  for (const [k, v] of Object.entries(values.fields || {})) if (!picLocked.has(k) && String(v) !== (original.get(k) ?? "")) fields[k] = String(v);
+  for (const [k, v] of Object.entries(values.fields || {})) if (String(v) !== (original.get(k) ?? "")) fields[k] = String(v);
   const info = { title: values.title.trim(), caption: values.caption.trim(), tags: parseTags(values.tags), notes: values.notes.trim(), fields, extra: (values.extra || []).filter((e) => e.key.trim()).map((e) => ({ key: e.key.trim().slice(0, 79), value: String(e.value) })), edited: Date.now() };
   const empty = !info.title && !info.caption && !info.tags.length && !info.notes && !Object.keys(fields).length && !info.extra.length;
   if (empty) await store("settings", "delete", "picinfo/" + key); else await store("settings", "put", "picinfo/" + key, info);
@@ -5448,15 +5447,13 @@ async function openInfo(row, who = "") {
   const details = node("details");
   details.open = true;
   details.append(node("summary", "All details (" + facts.length + ")"));
-  details.append(node("small", "Everything stored for this picture. Greyed rows point at the file and can’t change. Edits are kept in Likeness, shown on its cards and written into the file when you save it with info."));
+  details.append(node("small", "Everything stored for this picture, every row editable. Edits are kept in Likeness, shown on its cards and written into the file when you save it with info. Changing id, url or chat only changes what Likeness records and writes into the file: the picture still opens from its real place in Marinara."));
   for (const [k, v] of facts) {
-    const locked = picLocked.has(k), long = v.length > 80 || /\n/.test(v);
+    const long = v.length > 80 || /\n/.test(v);
     const c = node(long ? "textarea" : "input");
     if (long) c.rows = Math.min(8, Math.ceil(v.length / 60)); else c.type = "text";
     c.value = info.fields?.[k] ?? v;
     c.dataset.field = k;
-    c.readOnly = locked;
-    if (locked) c.style.opacity = "0.6";
     label(details, k + (info.fields?.[k] !== undefined ? " · edited" : ""), c);
   }
   const extras = node("div");
@@ -5487,8 +5484,8 @@ async function openInfo(row, who = "") {
   });
   outfitButton(actions, "Save picture with info", async () => {
     const done = await savePicInfo(row, infoValues(body), who);
-    const m = { ...done.info, prompt: done.info.fields.prompt ?? row.prompt, model: done.info.fields.model ?? row.model, provider: done.info.fields.provider ?? row.provider, created: row.createdAt,
-      fields: { ...Object.fromEntries(Object.entries(done.info.fields).filter(([k]) => !["prompt", "model", "provider"].includes(k))), ...Object.fromEntries(done.info.extra.map((e) => [e.key, e.value])) } };
+    const m = { ...done.info, prompt: done.info.fields.prompt ?? row.prompt, model: done.info.fields.model ?? row.model, provider: done.info.fields.provider ?? row.provider, created: done.info.fields.createdAt ?? row.createdAt,
+      fields: { ...Object.fromEntries(Object.entries(done.info.fields).filter(([k]) => !["prompt", "model", "provider", "createdAt"].includes(k))), ...Object.fromEntries(done.info.extra.map((e) => [e.key, e.value])) } };
     const out = await pictureWithInfo(await getPicture(path), m);
     if (!out) return done.msg + " This picture is not a PNG or JPEG, so its file can’t carry the info.";
     const url = URL.createObjectURL(out), a = document.createElement("a");

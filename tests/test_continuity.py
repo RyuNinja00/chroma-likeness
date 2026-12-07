@@ -407,6 +407,7 @@ async def main():
         await box.locator('[data-info="tags"]').fill("balcony, dusk, #red silk gown, balcony")
         await box.locator('[data-info="notes"]').fill("good light, keep for the album")
         await box.locator('[data-field="model"]').fill("my-edited-model")
+        await box.locator('[data-field="id"]').fill("my-own-id"); await box.locator('[data-field="createdAt"]').fill("2026-01-01")
         await box.locator("button", has_text="+ Add a field").click()
         await box.locator(".info-extra .k").first.fill("Location"); await box.locator(".info-extra .v").first.fill("Lake house")
         await box.locator("button", has_text="Suggest tags").click()
@@ -417,7 +418,7 @@ async def main():
         card = box.locator("article").first
         print("5e CARD:", (await card.inner_text()).replace("\n", " | ")[:200])
         await box.locator("article button", has_text="ⓘ").first.click(); await page.wait_for_timeout(800)
-        print("5e REOPEN:", await box.locator('[data-info="title"]').input_value(), "|", await box.locator('[data-info="tags"]').input_value(), "|", await box.locator('[data-field="model"]').input_value(), "|", await box.locator(".info-extra .k").first.input_value(), "=", await box.locator(".info-extra .v").first.input_value())
+        print("5e REOPEN:", "id:", await box.locator('[data-field="id"]').input_value(), "| date:", await box.locator('[data-field="createdAt"]').input_value(), "|", await box.locator('[data-info="title"]').input_value(), "|", await box.locator('[data-info="tags"]').input_value(), "|", await box.locator('[data-field="model"]').input_value(), "|", await box.locator(".info-extra .k").first.input_value(), "=", await box.locator(".info-extra .v").first.input_value())
         await box.locator("button", has_text="Reset edits").click(); await page.wait_for_timeout(1200)
         print("5e RESET:", await box.locator("output").inner_text(), "| title now:", repr(await box.locator('[data-info="title"]').input_value()))
         await box.locator("button", has_text="Close").first.click(); await page.wait_for_timeout(300)
