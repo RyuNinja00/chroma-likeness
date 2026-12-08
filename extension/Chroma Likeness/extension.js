@@ -162,7 +162,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.4.1";
+const manifestVersion = "4.4.2";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -4148,6 +4148,9 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     {role:"user",content:JSON.stringify({localTime:localTime(),roster,speakerLabels:Object.keys(speakerLabels(turns)).length ? speakerLabels(turns) : undefined,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
   });
   let plan=replyJson(response,"pictured");
+  // One id or name given as plain text, or as an object, instead of a list.
+  const listOf=(p)=>{ if (p && p.pictured!=null && !Array.isArray(p.pictured) && (typeof p.pictured==="string" || typeof p.pictured==="object")) p.pictured=String(p.pictured?.id || p.pictured?.name || p.pictured || "").trim() ? [p.pictured] : []; return p; };
+  plan=listOf(plan);
   if (!Array.isArray(plan?.pictured)) {
     // One retry: more room, and the model's own answer handed back with a plain reminder.
     const retry=await chatCompletion({
@@ -4157,7 +4160,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
         {role:"user",content:JSON.stringify({latest:conversation.slice(-3),earlierAnswer:replyText(response).slice(0,3000)})}
       ]
     }).catch(()=>null);
-    plan=retry && replyJson(retry,"pictured");
+    plan=retry && listOf(replyJson(retry,"pictured"));
   }
   if (!Array.isArray(plan?.pictured)) {
     const why="The writing model (" + modelFor("writer") + ") did not answer in the format needed, twice. If this keeps happening, choose another writing model in Settings.";
@@ -4165,9 +4168,14 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     note(why);
     return {people:[],raw:null};
   }
-  const ids=plan.pictured;
-  if (!ids.length || ids.length>2 || new Set(ids).size!==ids.length || typeof plan.scene!=="string" || !plan.scene.trim()) return {people:[],raw:plan};
-  const people=ids.map(id=>cast.find(c=>c.id===id && !c.group));
+  if (typeof plan.scene!=="string" || !plan.scene.trim()) return {people:[],raw:plan};
+  const found=whoIsPictured(plan.pictured, cast, photoTaken || force);
+  if (found.note) logStep(shortChat(chat) + ": " + found.note);
+  if (!found.people.length) {
+    if (plan.pictured.length) logStep(shortChat(chat) + ": the writer named " + JSON.stringify(plan.pictured).slice(0, 160) + ", which matches nobody in this chat (" + cast.filter((c)=>!c.group).map((c)=>c.name).join(", ") + ")", "warn");
+    return {people:[],raw:plan};
+  }
+  const people=found.people;
   return people.every(Boolean)
     ? {people,scene:clipWords(plan.scene.trim(),ctx.maxScene+100,""),shot:typeof plan.shot==="string"?plan.shot:"",
       photos:Number.isInteger(Number(plan.photos)) ? Math.max(1,Math.min(maxStoryPhotos,Number(plan.photos))) : 1,
@@ -4175,6 +4183,35 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
         .map((x)=>({scene:clipWords(x.scene.trim(),ctx.maxScene+100,""),shot:typeof x.shot==="string"?x.shot:"",caption:typeof x.caption==="string"?x.caption.trim():""})),
       unprompted:plan.unprompted===true,continues:plan.continues===true,dare:plan.dare===true,raw:plan,ctx}
     : {people:[],raw:plan};
+}
+// Who the writer pictured. It should answer with roster ids, but writers often give a name, a first name,
+// “Name (id)” or an object instead, and sometimes nobody at all when the chat has only one character
+// (often right after a fresh start, with no heart yet, when the reply calls her by her looks). Each entry is
+// matched by id, then name, then first name; when a photo is taken and the chat has exactly one main
+// character, an empty answer means her. Group cards are never pictured as one person.
+function whoIsPictured(pictured, cast, photoTaken = false) {
+  const people = (cast || []).filter((c) => !c.group);
+  const norm = (v) => String(v || "").toLowerCase().replace(/[“”"'’@*_]/g, "").replace(/\s+/g, " ").trim();
+  const match = (v) => {
+    const raw = typeof v === "object" && v ? v.id || v.name || "" : v;
+    const s = String(raw || "").trim(), low = norm(s);
+    if (!low) return null;
+    return people.find((c) => c.id === s)
+      || people.find((c) => norm(c.id) === low)
+      || people.find((c) => norm(c.name) === low)
+      || people.find((c) => low.includes(norm(c.id)) && norm(c.id).length >= 3)
+      || (() => { const first = people.filter((c) => norm(c.name).split(" ")[0] === low.split(" ")[0]); return first.length === 1 ? first[0] : null; })()
+      || (() => { const inside = people.filter((c) => norm(c.name).length >= 3 && low.includes(norm(c.name))); return inside.length === 1 ? inside[0] : null; })();
+  };
+  const list = (Array.isArray(pictured) ? pictured : pictured ? [pictured] : []).slice(0, 4);
+  const out = [];
+  for (const v of list) { const c = match(v); if (c && !out.includes(c)) out.push(c); }
+  const fixed = out.length && list.some((v) => typeof v !== "string" || !people.some((c) => c.id === v));
+  if (out.length > 2) return { people: [] };
+  if (out.length) return { people: out, note: fixed ? "the writer named " + JSON.stringify(list).slice(0, 120) + " instead of roster ids; read as " + out.map((c) => c.name).join(" + ") : "" };
+  const mains = people.filter((c) => !c.owner);
+  if (!list.length && photoTaken && mains.length === 1) return { people: mains, note: "the writer named nobody, but a photo is being taken and " + mains[0].name + " is the only character here, so Likeness pictures " + mains[0].name };
+  return { people: [] };
 }
 // Replies since the last picture in the chat, for the unprompted-photo cooldown.
 function repliesSincePicture(turns) {
