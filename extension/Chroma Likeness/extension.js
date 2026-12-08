@@ -162,7 +162,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.4.0";
+const manifestVersion = "4.4.1";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -861,7 +861,7 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   const negKey = names.find((n) => /negative/i.test(n) && props[n]?.type !== "boolean");
   const negative = negativePrompt();
   if (negKey && negative && !isVideo) input[negKey] = negativeFor(model, negative, props[negKey].maxLength || 2000);
-  else if (!negKey && negative && !isVideo && !/five fingers/.test(prompt) && prompt.length + anatomyHint.length <= (promptLimit(model, props[promptKey]?.maxLength) || Infinity))
+  else if (!negKey && negative && !isVideo && !/five fingers|natural anatomy/.test(prompt) && prompt.length + anatomyHint.length <= (promptLimit(model, props[promptKey]?.maxLength) || Infinity))
     input[promptKey] = prompt + anatomyHint;
   if (refs.length) {
     const many = names.find((n) => props[n]?.type === "array" && /image|ref/i.test(n) && !/mask/i.test(n));
@@ -1928,7 +1928,7 @@ function restylePrompt(scene, traits) {
 function familyWriterHint(family, hearted = false) {
   return ({
     seedream: " Write short concrete sentences in this order: who is shown (rough age, build, clothing with its fabric and colour, expression, what the hands are doing) and what they are doing; the place, a named light source with its direction and the time of day; then the camera in short technical terms (shot size such as close-up, waist-up or full body, a lens such as 35mm or 85mm, eye level or slightly above or below, depth of field). Name two to four main colours. Replace mood and beauty words with things a camera sees (wet pavement and one street lamp, not moody; visible pores and a slight shine, not perfect skin).",
-    zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens.",
+    zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens. Describe only what should be in the photo: this model draws every word it reads, so never write what to leave out (no “no other people”, “no extra limbs”), and name only the people who should appear.",
     minimax: " Write full sentences in this order: who is shown (rough age and build, clothing with colours and fabrics, expression, what each hand holds) and what they are doing; where the camera is (height, side, distance, and whether it looks up, level or down); what is in the foreground, midground and background; which one subject is sharp and what is soft; then one sentence for the light (source, direction, hardness, time of day) and what it falls on. Turn mood words into camera, light and texture, and give exact counts of people and key props.",
     instruct: " Write three to five plain sentences, most important first: who is shown and what they are doing, then the outfit, the place, the light and the camera. The editor reads natural language and weighs earlier words more, so front-load the pose and the outfit.",
     qwen: " Keep it to two or three short, concrete sentences: the pose and what she is doing, the outfit, then the place and its light. The picture model edits the hearted photo, so name what is different, not mood.",
@@ -2060,16 +2060,31 @@ function resolvedAge(who = "") {
   const age = Math.max(1, Math.round(set > 0 ? set : said > 0 ? said : 18));
   return { age, minor: age < 18 && config.ageMode !== "adult" };
 }
-function ageHead(who = "") {
+// one: a picture of a single person. Plural wording (“all people”, “adults”) makes models without a negative
+// prompt, Z-Image above all, draw more than one body, so solo pictures get the same anchor in the singular.
+function ageHead(who = "", one = false) {
   const { age, minor } = resolvedAge(who);
+  if (one) return minor ? "The person shown is " + age + " years old or older." : "The person shown is an adult (" + Math.max(18, age) + " or older).";
   return minor
     ? "All people shown are " + age + " years old or older."
     : "All people shown are adults (" + Math.max(18, age) + " or older).";
 }
-function ageTail(who = "") {
+function ageTail(who = "", one = false) {
+  if (one) return resolvedAge(who).minor
+    ? "A young adult with adult proportions: mature facial structure, defined waist and hips, fully developed."
+    : "A fully grown adult with adult proportions.";
   return resolvedAge(who).minor
     ? "Young adult figures with adult proportions: mature facial structure, defined waist and hips, fully developed."
     : "Fully grown adults, adult proportions.";
+}
+// Z-Image runs without a negative prompt and reads every word as something to draw: “Leave out … extra limbs and
+// anyone not described” and “two arms, two hands” put extra limbs and people in. It gets plain positive lines instead.
+const zimageSolo = "Exactly one person in the picture, with one body and natural anatomy. A plain photo with no text, captions, watermarks or borders.";
+const zimagePair = "Exactly two people in the picture, each with one body and natural anatomy. A plain photo with no text, captions, watermarks or borders.";
+const zimageOpen = "Natural anatomy and proportions. A plain photo with no text, captions, watermarks or borders.";
+// A scene that has nobody but the pictured person in it (no crowd, friends, staff or a second person named).
+function soloScene(text) {
+  return !/\b(two|three|four|several|both|couple|crowd|group|friends?|people|others|strangers?|audience|guests?|bartender|waiter|waitress|staff|stranger|partner|lover|boyfriend|girlfriend|husband|wife|together|each other|him and|her and|with (?:him|her|them|his|their)|kiss(?:es|ing)? (?:him|her)|holding hands)\b/i.test(String(text || ""));
 }
 function ageGuard() {
   return { on: config.ageGuard !== "off" };
@@ -2225,6 +2240,8 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   const roles = [heartNote, outfitNote].filter(Boolean).join(" ");
   const noNegative = !takesNegative(model);
   const tagged = !reference && !pair && wantsTags(model);
+  // Only Z-Image gets the singular anchor and positive lines; other models keep the wording they were tuned with.
+  const alone = family === "zimage" && !pair && soloScene(clean);
   // One builder for every prompt style, so a prompt shortened to fit the model keeps the same shape.
   const compose = (sceneText, t1, t2) => {
     const body = pair ? [
@@ -2232,7 +2249,7 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       outfitNote,
       t1 && pair.first + ": " + t1, t2 && pair.second + ": " + t2,
       "The references supply identity" + (outfitNote ? " and the outfits pictured" : "") + " only. Take " + (outfitNote ? "" : "outfits, accessories, ") + "poses, expressions, location and lighting from the scene, not from the reference pictures. Scene: " + sceneText,
-      family === "minimax" ? h3Limits : noNegative && leaveOutLine,
+      family === "minimax" ? h3Limits : family === "zimage" ? zimagePair : noNegative && leaveOutLine,
     ].filter(Boolean).join("\n") : reference && !raw && family === "restyle"
       ? restylePrompt(sceneText, t1)
       : reference && !raw
@@ -2241,11 +2258,11 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       ? sceneText.replace(/[.\s]*$/, ".") + " " + h3Limits
       : !raw && family === "seedream"
       ? sceneText.replace(/[.\s]*$/, ".") + " " + seedreamSkin + (noNegative ? " " + leaveOutLine : "")
-      : !raw && noNegative && family === "zimage"
-      ? sceneText.replace(/[.\s]*$/, ".") + " " + leaveOutLine
+      : !raw && family === "zimage"
+      ? sceneText.replace(/[.\s]*$/, ".") + " " + (alone ? zimageSolo : zimageOpen)
       : sceneText;
     if (raw) return body;
-    return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : ageHead(who) + " ") + body + (tagged ? "" : " " + ageTail(who));
+    return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : ageHead(who, alone) + " ") + body + (tagged ? "" : " " + ageTail(who, alone));
   };
   let submitted = compose(clean, traits, pair?.traits);
   if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
