@@ -7,8 +7,8 @@ const grab = (n) => { const i = s.indexOf(n); if (i < 0) throw Error("missing " 
 const line = (n) => { const i = s.indexOf(n); if (i < 0) throw Error("missing " + n); return s.slice(i, s.indexOf("\n", i) + 1); };
 let fails = 0;
 const check = (name, ok, extra = "") => { console.log((ok ? "✓ " : "✗ FAIL ") + name + (extra ? " | " + extra : "")); if (!ok) fails++; };
-eval(grab("function isReply") + line("const maxAutoFriends") + grab("function speakerLabels") + grab("function sameName") + grab("function acceptedNewPeople") + line("const hangingWord") + grab("function clipWords(")
-  + "globalThis.SL = speakerLabels; globalThis.AN = acceptedNewPeople; globalThis.SN = sameName;");
+eval(grab("function isReply") + line("const maxAutoFriends") + grab("function speakerLabels") + grab("function sameName") + grab("function acceptedNewPeople") + grab("function whoIsPictured") + line("const hangingWord") + grab("function clipWords(")
+  + "globalThis.SL = speakerLabels; globalThis.AN = acceptedNewPeople; globalThis.SN = sameName; globalThis.WP = whoIsPictured;");
 
 const turns = [
   { role: "user", content: "Who’s your roommate?" },
@@ -34,6 +34,19 @@ check("at most two new people per reply", AN({ newPeople: [{ name: "Ana" }, { na
 check("same first name counts as the same person", SN("Alex Rivera", "alex") && !SN("Jess", "Jessica"));
 check("no newPeople → nothing", AN({}, turns, cast).length === 0 && AN(null, turns, cast).length === 0);
 // A group card is never pictured as one person (planPicture filters it).
-check("planner skips group cards", /cast\.find\(c=>c\.id===id && !c\.group\)/.test(s));
+// Who the writer pictured: ids, names, first names and the only character in the chat.
+const roster = [{ id: "ch1", name: "Alex Rivera" }, { id: "ch1~friend~jess", name: "Jess", owner: "ch1", auto: true }, { id: "grp", name: "The Girls", group: true }];
+const names = (r) => r.people.map((c) => c.id).join(",");
+check("roster id is used as given", names(WP(["ch1"], roster)) === "ch1" && !WP(["ch1"], roster).note);
+check("a name instead of an id is matched", names(WP(["Alex Rivera"], roster)) === "ch1" && /instead of roster ids/.test(WP(["Alex Rivera"], roster).note));
+check("first name, case and quotes don’t matter", names(WP(["alex"], roster)) === "ch1" && names(WP(["“Alex”"], roster)) === "ch1");
+check("“Name (id)” and objects are matched", names(WP(["Alex (ch1)"], roster)) === "ch1" && names(WP([{ id: "ch1" }], roster)) === "ch1" && names(WP([{ name: "Jess" }], roster)) === "ch1~friend~jess");
+check("two people, duplicates once", names(WP(["ch1", "Jess", "Alex"], roster)) === "ch1,ch1~friend~jess");
+check("a group card is never pictured as one person", names(WP(["grp"], roster)) === "" && names(WP(["The Girls"], roster)) === "");
+check("an unknown name matches nobody", names(WP(["Marco"], roster)) === "");
+check("photo taken, nobody named, one main character → that character", names(WP([], roster, true)) === "ch1" && /only character/.test(WP([], roster, true).note));
+check("nobody named and no photo taken → no picture", names(WP([], roster, false)) === "");
+check("nobody named with two main characters → no guess", names(WP([], roster.concat({ id: "ch2", name: "Mia" }), true)) === "");
+check("planner uses whoIsPictured", /whoIsPictured\(plan\.pictured, cast, photoTaken \|\| force\)/.test(s));
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);
