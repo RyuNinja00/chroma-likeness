@@ -49,7 +49,7 @@ jobs:
           persist-credentials: false
       - name: Prompt, model, ComfyUI, Venice and character rules
         run: |
-          for t in prompts models comfy venice people picinfo; do
+          for t in prompts models comfy venice people picinfo writer; do
             node "tests/test_$t.js" "extension/Chroma Likeness/extension.js" | tail -1
             node "tests/test_$t.js" "extension/Chroma Likeness/extension.js" > /dev/null
           done

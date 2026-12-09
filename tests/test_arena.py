@@ -139,6 +139,7 @@ async def chat_reply(route, req):
     if True:
         if True:
             b = json.loads(req.post_data); last = b["messages"][-1]["content"]; sysmsg = b["messages"][0]["content"] if b["messages"][0]["role"] == "system" else ""
+            brief = sysmsg.split("\n\n", 1)[0] if sysmsg.startswith("PICTURE MODEL BRIEF") else ""; state.setdefault("briefs", []).append(brief) if brief else None; sysmsg = sysmsg.split("\n\n", 1)[1] if brief else sysmsg  # the picture model brief comes first
             state["log"].append("chat " + b["model"])
             if isinstance(last, list):
                 text = last[0]["text"]
@@ -191,6 +192,9 @@ async def main():
         status = lambda: page.locator("#chroma-likeness-panel small", has_text="Detected:").inner_text()
         print("STATUS c1:", await status())
         await click("Draft from recent chat", 1500); print("DRAFT c1:", await out(), "| record:", state["drafts"][-1])
+        briefs = state.get("briefs", [])
+        print("BRIEF first in the Draft request:", len(briefs), "|", briefs[-1].split("\n")[1][:90] if briefs else None)
+        assert briefs and briefs[-1].startswith("PICTURE MODEL BRIEF") and "- Model:" in briefs[-1] and "- How to write it:" in briefs[-1], "the writer request did not start with the picture model brief"
         await click("Generate and post", 3000); print("GEN c1 ratio:", state["inputs"][-1]["input"].get("aspect_ratio"), "| prompt tail:", state["inputs"][-1]["input"]["prompt"][-90:])
         print("ANIMATE buttons (video on):", await btn("🎬 Animate").count())
         await sel("Moving photos").last.select_option("off"); await click("Save settings", 1200)

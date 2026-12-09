@@ -12,6 +12,7 @@ node tests/test_prompts.js "extension/Chroma Likeness/extension.js"
 node tests/test_models.js  "extension/Chroma Likeness/extension.js"
 node tests/test_comfy.js   "extension/Chroma Likeness/extension.js"
 node tests/test_picinfo.js "extension/Chroma Likeness/extension.js"
+node tests/test_writer.js  "extension/Chroma Likeness/extension.js"
 node tests/test_handy.js "extension/Chroma Likeness/extension.js"
 python tests/test_comfyui.py "extension/Chroma Likeness" out-comfy.png
 ```
@@ -26,6 +27,7 @@ Each script prints its results and ends with `ERRORS: []` when the page threw no
 | `test_people.js` | No browser: finding other characters (speaker labels, which names are accepted, group cards never pictured).; who the writer pictured (`whoIsPictured()`: ids, names, first names, “Name (id)”, objects, group cards refused, the only character when a photo is taken and nobody was named). |
 | `test_handy.js` | No browser: living next to Handy Adaptive: its `<handy …/>` tags removed before the writer reads a turn; a reply whose picture Handy is drawing or has drawn is left alone, a reply asking Handy for a picture is waited for (25 s), a failed or forgotten (10 min) picture does not hold anything back. |
 | `test_picinfo.js` | No browser: picture info (tag parsing and suggestions, the details list, every detail editable), uploads recognised as AI-made from details in the file (A1111, ComfyUI, NovelAI, InvokeAI, the AI-generated label; plain and look-alike files refused) and writing title, caption, tags and details into PNG and JPEG files (valid checksums, old data kept, saving twice replaces, bad files refused). The editor itself is in `test_continuity.py` (5e); hearting a plain upload (refused) and an AI-made one (accepted) is 5f. |
+| `test_writer.js` | No browser: the picture model brief for every prompt style (first in every writer request, negatives, format, length), changes from the newest message added to the scene, clothes changes stopping the saved outfit picture, and long messages keeping their start. |
 | `test_venice.js` | No browser: Venice picture requests (generate and multi-edit bodies, safe mode off, sizes, 1.5K, picture cap), refusal headers, size retry, live model lists, hand-off and fallback, default-provider fallback to SpicyAPI, Venice chat body. |
 | `test_prompts.js` | No browser: model reference limits (stated, single, unstated, not loaded), what is sent in what order, two-person refusals, hair accessories kept, prompt style per model (Seedream, Qwen, repaint, Z-Image), poses that mention hair kept, leave-out line only without a negative prompt, shortened prompts keep their style and POV note, repaint strength from the writer's change, My point of view, newest Seedream, shortening order, outfit reference choice |
 | `test_models.js` | No browser: recognising new SpicyAPI models (image-to-image ids, schema-only models, unclear kinds), closest-id suggestions, direct lookup of a model missing from the list |
