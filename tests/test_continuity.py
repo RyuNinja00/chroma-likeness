@@ -230,6 +230,7 @@ async def chat_reply(route, req):
     if True:
         if True:
             b = json.loads(req.post_data); last = b["messages"][-1]["content"]; sysmsg = b["messages"][0]["content"] if b["messages"][0]["role"] == "system" else ""
+            brief = sysmsg.split("\n\n", 1)[0] if sysmsg.startswith("PICTURE MODEL BRIEF") else ""; state.setdefault("briefs", []).append(brief) if brief else None; sysmsg = sysmsg.split("\n\n", 1)[1] if brief else sysmsg  # the picture model brief comes first
             state["log"].append("chat " + b["model"])
             if isinstance(last, list):
                 text = last[0]["text"]
