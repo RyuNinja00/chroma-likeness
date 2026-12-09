@@ -7,7 +7,6 @@ pip install playwright pillow && python -m playwright install chromium
 python tests/test_full_flow.py "extension/Chroma Likeness" out-full.png
 python tests/test_arena.py     "extension/Chroma Likeness" out-arena.png
 python tests/test_roleplay.py  "extension/Chroma Likeness" out-rp.png
-python tests/test_runner.py    "extension/Chroma Likeness" out-runner.png
 python tests/test_continuity.py "extension/Chroma Likeness" out-cont.png
 node tests/test_prompts.js "extension/Chroma Likeness/extension.js"
 node tests/test_models.js  "extension/Chroma Likeness/extension.js"
@@ -33,6 +32,5 @@ Each script prints its results and ends with `ERRORS: []` when the page threw no
 | `test_comfyui.py` | ComfyUI as the picture provider against a mock ComfyUI that checks every node's inputs (SDXL and FLUX.2 Klein nodes): address guessed from Marinara's host, Lustify listed first, Check connection (GPU, IPAdapter files), both test steps, text-only and hearted pictures, extra hearts batched, uploads not offered as hearts, DMD2 sampling, detail pass, face strength, an out-of-memory error, pictures without IPAdapter; then FLUX.2 Klein: adopted once for both roles, Check connection, hearts sent as references with the edit settings, Detailed quality, both test steps, a missing text encoder |
 | `test_comfy.js` | No browser: the ComfyUI graphs (SDXL: sampler by checkpoint name, batched hearts, two-person masks, detail pass; Klein: text-to-image, 4 chained references, KV cache, speeds), the 1,500-character prompt, and which gallery pictures can be hearted |
 | `test_roleplay.py` | Marinara’s trackers (asked once, Turn on PATCHes metadata without Illustrator, the writer gets the game-state snapshot), The user's own character taking a photo in Roleplay, following whichever chat is open, 📷 Picture the last reply, attaching to the reply via PATCH `/extra`, several photos in one reply (counted from the text, or listed by the writer) each pictured and attached together, chat-view reload, retry when the writer answers in prose |
-| `test_runner.py` | Background runner (uses the `test_continuity.py` harness): a hidden runner page keeps picturing and writes its heartbeat; a phone open at the same time leaves the pictures to it (one picture per reply, not two), shows it in Settings and the status line, and sends the chat it has open; when the heartbeat goes stale the phone takes over and logs it; switching a browser to runner and back. |
 
 The tests use a mocked version of Marinara's page, not the real app. Check anything that depends on Marinara's chat view in the real app.

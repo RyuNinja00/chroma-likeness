@@ -4,7 +4,7 @@ A personal extension for [Marinara Engine](https://github.com/Pasta-Devs/Marinar
 
 Pictures come from **Venice** (the default), **SpicyAPI**, **Runware**, **OpenUncensored** or **ComfyUI on your own PC** (picked in Settings); moving photos use SpicyAPI. For local pictures with FLUX.2 Klein (one setup script, shared with Handy Adaptive), follow [docs/LOCAL-COMFYUI.md](docs/LOCAL-COMFYUI.md). Text work (deciding when to take a photo, writing the picture prompt, describing the hearted picture) runs on **NanoGPT** (the default), **Venice** or a SpicyAPI text model.
 
-Current version: **4.4.3**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
+Current version: **4.4.4**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
 
 ## What it does
 
@@ -25,12 +25,10 @@ Current version: **4.4.3**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.m
 
 ## Install
 
-1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.4.3.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
+1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.4.4.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
 2. Approve it. Marinara asks again after every change to the extension.
 3. Reload the browser tab. The Marinara server doesn't need restarting.
 4. Open the Likeness panel, add your Venice and NanoGPT keys (and SpicyAPI’s for moving photos), and press **Auto-configure**. Turn Illustrator off in your chats; Likeness makes the pictures.
-
-**Pictures while your phone is locked:** a phone pauses the page when it locks, and Likeness with it. Keep one always-on Marinara tab in a Chromium container on your server and set it as the background runner; see [docs/BACKGROUND-RUNNER.md](docs/BACKGROUND-RUNNER.md).
 
 `relay/likeness-relay.mjs` is an optional local relay, needed only if a provider blocks requests sent from the browser (CORS). Run `node relay/likeness-relay.mjs` and put its address in the Relay setting.
 
@@ -44,7 +42,6 @@ Current version: **4.4.3**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.m
 | `tests/` | Headless-Chrome tests against mocked Marinara, SpicyAPI and NanoGPT |
 | `docs/PROJECT-HISTORY.md` | Version-by-version history: each problem, its cause and the fix |
 | `docs/LOCAL-COMFYUI.md`, `docs/comfyui/`, `setup/` | Setup guide for ComfyUI with FLUX.2 Klein, the Windows setup script, and the exact workflows Likeness sends (made by `scripts/export-comfy-workflow.js`) |
-| `docs/BACKGROUND-RUNNER.md` | Setting up the always-on background runner (Chromium container on Unraid) |
 | `docs/MARINARA-API-NOTES.md` | The Marinara, SpicyAPI and NanoGPT details the code depends on |
 | `CLAUDE.md` | Briefing for an AI assistant picking up the work |
 
