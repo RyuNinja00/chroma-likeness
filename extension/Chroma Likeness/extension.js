@@ -162,7 +162,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.4.2";
+const manifestVersion = "4.4.3";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2927,7 +2927,7 @@ async function redoPicture(row, scene, who) {
   if (m) {
     const extra = parse(m.extra, {}) || {};
     const attachments = extra.attachments.map((a) => imgPath(a.url) === path ? { ...a, url: saved.url, galleryId: saved.id, prompt: result.caption } : a);
-    for (const body of [{ ...extra, attachments }, { extra: { ...extra, attachments } }]) {
+    for (const body of [{ attachments }, { extra: { attachments } }, { ...extra, attachments }, { extra: { ...extra, attachments } }]) {
       try {
         await host("/chats/" + enc(chat) + "/messages/" + enc(m.id) + "/extra", "PATCH", body);
         const now = (await host("/chats/" + enc(chat) + "/messages?limit=100")).find((x) => x.id === m.id);
@@ -3034,12 +3034,15 @@ async function attachToLatest(id, attachments, more, forMessage = "") {
   const path = "/chats/" + enc(id) + "/messages/" + enc(last.id);
   const prev = parse(last.extra, {}) || {};
   const next = { ...prev, ...more, attachments: [...(Array.isArray(prev.attachments) ? prev.attachments : []), ...attachments] };
+  // Marinara merges the keys it is sent, so send only ours: a whole copy read a moment ago could write old values over
+  // something another extension (Handy Adaptive's viewing links, say) or Marinara itself has changed since.
+  const partial = { ...more, attachments: next.attachments };
   const landed = async () => {
     const now = (await host("/chats/" + enc(id) + "/messages?limit=" + (forMessage ? 60 : 16))).find((m) => m.id === last.id);
     const have = parse(now?.extra, {})?.attachments || [];
     return attachments.every((a) => have.some((h) => h.url === a.url));
   };
-  for (const body of [next, { extra: next }]) {
+  for (const body of [partial, { extra: partial }, next, { extra: next }]) {
     try { await host(path + "/extra", "PATCH", body); if (await landed()) return true; } catch {}
   }
   return false;
@@ -4109,10 +4112,33 @@ function tell(message) {
 function isReply(m) {
   return ["assistant","narrator","character","model"].includes(m?.role);
 }
+// Handy Adaptive, another Marinara extension, writes <handy …/> control tags into replies. The writer never sees them
+// (they are device commands, and a picture request in them would be mistaken for the story). In its games Handy can also
+// draw a picture for a reply itself, and says so on the message: extra.handyPicture = {state: "drawing" | "done" | "failed", at}.
+const handyTagPattern = /<handy\b[^>]*?\/?>(?:\s*<\/handy>)?/gi;
+const handyAsksPicture = /<handy\b[^>]*\bimg\s*=\s*["'][^"']+["']/i;
+function withoutHandyTags(text) {
+  return String(text || "").replace(handyTagPattern, "").replace(/[ \t]{2,}/g, " ").trim();
+}
+// "skip": Handy has drawn this reply's picture, or is drawing it, so Likeness leaves the reply alone (a second picture
+// would be a duplicate). "wait": the reply asks Handy for a picture and Handy has not started yet, so look again in a moment.
+// "": nothing to hold back for (also when Handy's picture failed: then Likeness may still picture the reply).
+function handyHold(m, now = Date.now()) {
+  const note = parse(m?.extra, {})?.handyPicture;
+  if (note?.state === "done") return "skip";
+  if (note?.state === "drawing" && now - (Number(note.at) || 0) < 10 * 60000) return "skip";
+  if (note?.state === "failed") return "";
+  const made = Date.parse(m?.createdAt || "");
+  return handyAsksPicture.test(String(m?.content || "")) && Number.isFinite(made) && now - made >= 0 && now - made < 25000 ? "wait" : "";
+}
+function cleanTurn(m) {
+  if (!/<handy\b/i.test(m?.content || "")) return m;
+  return { ...m, hold: handyHold(m), content: withoutHandyTags(m.content) };
+}
 function recentTurns(id) {
   // Sorted oldest to newest, so .at(-1) is the latest turn whatever order the server returns.
   return host("/chats/"+enc(id)+"/messages?limit=16").then(rows=>rows.filter(m=>
-    (m.role==="user" || isReply(m)) && (m.content?.trim() || parse(m.extra,{})?.attachments?.length))
+    (m.role==="user" || isReply(m)) && (m.content?.trim() || parse(m.extra,{})?.attachments?.length)).map(cleanTurn)
     .sort((a,b)=>String(a.createdAt||"").localeCompare(String(b.createdAt||""))));
 }
 async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,force=false,photoTaken=false,photosSeen=1) {
@@ -4379,6 +4405,9 @@ async function pollContext(w, chat = w?.chat, force = false) {
     if (!isReply(latest) || !latest.content?.trim() || parse(latest.extra,{})?.chromaLikeness) return;
     // Marinara's own selfie or Illustrator already pictured this reply: do not add a second one.
     if (parse(latest.extra,{})?.attachments?.some(a=>a.type==="image")) { lastTurns.set(chat, latest.id); setStatus(chat, "That reply already had a picture from Marinara (Illustrator), so Likeness left it."); return; }
+    // Handy Adaptive draws pictures for its own games: one picture per reply, so Likeness leaves those replies to it.
+    if (latest.hold === "wait") return;   // Handy is about to start drawing: look again at the next check
+    if (latest.hold === "skip") { lastTurns.set(chat, latest.id); setStatus(chat, "Handy Adaptive drew (or is drawing) this reply’s picture, so Likeness left it."); return; }
     const job="context/"+chat+"/"+latest.id;
     logStep(shortChat(chat) + ": new " + latest.role + " reply " + latest.id + " · checking whether to picture it");
     try { await store("jobs","add",job,{status:"checking"}); }
@@ -5427,7 +5456,7 @@ async function patchAttachment(chat, path, change) {
   const extra = parse(m.extra, {}) || {};
   const attachments = extra.attachments.map((a) => imgPath(a.url) === path ? { ...a, ...change } : a);
   const wants = Object.entries(change);
-  for (const body of [{ ...extra, attachments }, { extra: { ...extra, attachments } }]) {
+  for (const body of [{ attachments }, { extra: { attachments } }, { ...extra, attachments }, { extra: { ...extra, attachments } }]) {
     try {
       await host("/chats/" + enc(chat) + "/messages/" + enc(m.id) + "/extra", "PATCH", body);
       const now = (await host("/chats/" + enc(chat) + "/messages?limit=100")).find((x) => x.id === m.id);
