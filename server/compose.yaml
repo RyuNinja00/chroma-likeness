@@ -16,6 +16,7 @@ services:
       MAX_TEXT_CALLS_PER_24H: "${MAX_TEXT_CALLS_PER_24H:-}"
       MAX_IMAGE_CALLS_PER_24H: "${MAX_IMAGE_CALLS_PER_24H:-}"
       TZ: "${TZ:-America/Los_Angeles}"
+      CHROMA_QUIET_HOURS: "${CHROMA_QUIET_HOURS:-}"
     volumes:
       - chroma-native-data:/data
     networks:
