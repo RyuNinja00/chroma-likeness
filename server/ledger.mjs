@@ -33,6 +33,12 @@ export class Ledger {
     await this.save();
   }
   async cursor(id,value) { this.state.cursors[id]=value; await this.save(); }
+  async maintenanceReceipt(id,record){
+    this.state.maintenance??={};
+    this.state.maintenance[id]=record;
+    await this.save();
+    return record;
+  }
   async resetCursor(chat,requestId,revision,value){
     this.state.resets??={};
     const previous=this.state.resets[chat];

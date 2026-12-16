@@ -18,9 +18,10 @@ export function closetPatch(card,person,patch){
  const map=(slot?ext.chromaLikenessFriends[slot].closet:ext.chromaLikenessCloset)||{};
  return {owner,map,body:patch===undefined?null:{data:{extensions:slot?{chromaLikenessFriends:{[slot]:{closet:patch}}}:{chromaLikenessCloset:patch}},skipVersionSnapshot:true,versionSource:"Chroma Likeness"}};
 }
-export async function wardrobe(api,{chatId,person,action,key,title,outfit,confirm=false}){
+export async function wardrobe(api,{chatId,person,action,key,title,outfit,confirm=false,expected=null}){
  if(!safeId(chatId)||!safeId(person))throw Error("Specify chat and character IDs");
  const ext=await api.extension(), shared=await api.storage(ext), c=shared.serverRuntime;
+ if(expected&&(c?.revision!==expected.revision||c?.pauseToken!==expected.pauseToken||shared[expected.storageKey]?.id!==expected.id))throw Error("Maintenance request changed");
  const chats=scopeChats(await api.chats(),c?.enabled?c:{scope:"all"});
  if(!chats.some(x=>x.id===chatId))throw Error("Chat outside scope");
  const chat=await api.chat(chatId),owner=person.split("~friend~")[0];
@@ -39,6 +40,7 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
  if(!c?.enabled||c.paused!==true||!c.pauseToken||shared.serverWorkerStatus?.drainedToken!==c.pauseToken||shared.serverWorkerStatus?.drainedRevision!==c.revision||Date.now()-Number(shared.serverWorkerStatus?.at||0)>120000)throw Error("Pause native worker and wait for drain confirmation first");
  const check=async()=>{const s=await api.storage(ext),control=s.serverRuntime,worker=s.serverWorkerStatus;const age=Date.now()-Number(worker?.at||0);
   if(!control?.enabled||control.revision!==c.revision||!control.paused||control.pauseToken!==c.pauseToken||worker?.drainedToken!==c.pauseToken||worker?.drainedRevision!==c.revision||age<0||age>120000)throw Error("Worker ownership or drain confirmation changed");
+  if(expected&&s[expected.storageKey]?.id!==expected.id)throw Error("Maintenance request changed");
   return s;};
  const reread=async()=>closetPatch(await api.character(owner),person).map;
  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);

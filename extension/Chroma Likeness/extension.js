@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.14";
+const manifestVersion = "4.5.1-server.15";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3240,6 +3240,7 @@ const serverPauseButton = button(serverSection, "Pause / resume server jobs", as
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
   const shared=await serverStore.get(), control=shared?.serverRuntime;
   if(!control?.enabled || control.protocol!=="native-v1")throw Error("Enable native server monitoring first.");
+  if(control.paused&&pendingWardrobe(shared))throw Error("Wait for wardrobe maintenance acknowledgement before resuming.");
   if(control.paused&&Object.entries(shared).some(([key,req])=>key.startsWith("serverReset/")&&req?.revision===control.revision&&req.pauseToken===control.pauseToken&&shared["serverResetResult/"+key.slice(12)]?.id!==req.id))throw Error("Wait for pending backlog reset acknowledgement before resuming.");
   const next={...control,paused:!control.paused,pauseRequestedAt:control.paused?null:Date.now(),pauseToken:control.paused?null:uid()};
   await serverStore.patch({serverRuntime:next});
@@ -3272,11 +3273,15 @@ options(serverScopeSelect, [["selected","Selected target chat only"],["list","Se
 serverScopeSelect.value = "all";
 const serverIdsInput = label(serverSection, "Chat IDs for list mode (comma separated)", node("textarea"));
 serverSection.append(node("small", "All mode checks Conversation, Roleplay and Game chats; each new reply may use your configured text model. Existing replies are baselined, not replayed. Choose list mode to limit usage."));
+function pendingWardrobe(shared){
+  const c=shared?.serverRuntime;
+  return Object.entries(shared||{}).some(([key,req])=>key.startsWith("serverWardrobe/")&&!req?.receipt&&req?.revision===c?.revision&&req?.pauseToken===c?.pauseToken&&shared["serverWardrobeResult/"+key.slice("serverWardrobe/".length)]?.id!==req.id);
+}
 function serverDrained(shared){
   const control=shared?.serverRuntime, status=shared?.serverWorkerStatus;
   return control?.paused===true&&status?.runtime==="node"&&status.drainedRevision===control.revision&&
     typeof control.pauseToken==="string"&&status.drainedToken===control.pauseToken&&
-    Date.now()-Number(status.at||0)<120000;
+    Date.now()-Number(status.at||0)>=0&&Date.now()-Number(status.at||0)<120000&&!pendingWardrobe(shared);
 }
 button(serverSection, "Enable / update server monitoring", async () => {
   if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
@@ -3311,6 +3316,49 @@ button(serverSection, "Disable server monitoring (return to browser)", async () 
   serverModeLine.textContent = "Browser mode selected.";
   note("Server monitoring disabled. Re-enable contextual photos in this browser if needed.");
 });
+const nativeWardrobeBox=section("Server wardrobe administration");
+nativeWardrobeBox.append(node("small","Select a chat and character in the normal selector. Pause and drain the native worker before making changes. No model requests."));
+const nativeWardrobeStatus=node("small","Load the selected character's wardrobe.");
+nativeWardrobeBox.append(nativeWardrobeStatus);
+const nativeWardrobeItems=label(nativeWardrobeBox,"Saved outfit",node("select"));
+const nativeWardrobeTitle=label(nativeWardrobeBox,"Outfit title",node("input"));
+nativeWardrobeTitle.maxLength=60;
+const nativeWardrobeText=label(nativeWardrobeBox,"Clothing description",node("textarea"));
+nativeWardrobeText.maxLength=1200;
+let nativeWardrobeLoaded=null;
+async function loadNativeWardrobe(){
+  const chat=chatId,person=characterSelect.value;
+  if(!chat||!person)throw Error("Select a chat and character first.");
+  const items=await readCloset(person);
+  nativeWardrobeLoaded={chat,person,items};
+  options(nativeWardrobeItems,[["","Select outfit"],...items.map(x=>[x.key,x.title||x.key])]);
+  nativeWardrobeTitle.value="";nativeWardrobeText.value="";
+  nativeWardrobeStatus.textContent=items.length+" saved outfits. Select an item to edit.";
+}
+nativeWardrobeItems.onchange=()=>{
+  const item=nativeWardrobeLoaded?.items.find(x=>x.key===nativeWardrobeItems.value);
+  nativeWardrobeTitle.value=item?.title||"";nativeWardrobeText.value=item?.outfit||"";
+};
+button(nativeWardrobeBox,"Load / refresh wardrobe",loadNativeWardrobe);
+async function queueWardrobe(actionName){
+  const chat=chatId,person=characterSelect.value,loaded=nativeWardrobeLoaded;
+  if(!loaded||loaded.chat!==chat||loaded.person!==person)throw Error("Load the wardrobe for the current selection first.");
+  const shared=await serverStore?.get(),c=shared?.serverRuntime;
+  if(!c?.enabled||!serverDrained(shared))throw Error("Pause server jobs and wait for drain (and any earlier maintenance).");
+  if(c.scope!=="all"&&!c.chatIds?.includes(chat))throw Error("Chat is outside server scope.");
+  const key=nativeWardrobeItems.value;
+  if(["edit","remove","wear"].includes(actionName)&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
+  if(actionName==="remove"&&!window.confirm("Remove the selected saved outfit? Existing gallery pictures are not deleted."))return;
+  const req={id:uid(),revision:c.revision,pauseToken:c.pauseToken,at:Date.now(),person,action:actionName,
+    ...(["edit","remove","wear"].includes(actionName)?{key}:{}),
+    ...(["save","edit"].includes(actionName)?{title:nativeWardrobeTitle.value.trim(),outfit:nativeWardrobeText.value.trim()}:{}),
+    ...(actionName==="remove"?{confirm:true}:{})};
+  if(["save","edit"].includes(actionName)&&req.outfit.length<4)throw Error("Enter a clothing description.");
+  await serverStore.patch({["serverWardrobe/"+chat]:req});
+  nativeWardrobeStatus.textContent="Maintenance queued. Keep worker paused until acknowledged, then refresh wardrobe.";
+}
+for(const [actionName,labelText] of [["save","Save new outfit"],["edit","Save selected outfit edits"],["wear","Select worn outfit"],["clear","Clear worn outfit"],["remove","Remove selected outfit"],["audit","Audit wardrobe consistency"],["repair","Repair wardrobe consistency"]])
+  button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 const settings = section("Settings and diagnostics", true);
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
 options(imageProviderSelect, [["venice", "Venice (venice.ai)"], ["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["openuncensored", "OpenUncensored (openuncensored.com)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
@@ -6532,6 +6580,10 @@ async function serverModeGate() {
     const reset=fresh["serverReset/"+id], resetResult=fresh["serverResetResult/"+id];
     if(reset?.revision===control.revision)lines.push("Backlog reset: "+(resetResult?.id===reset.id?resetResult.status:"queued"));
     serverJobLine.textContent=lines.join("\n");
+    const wardrobeReq=fresh["serverWardrobe/"+chatId],wardrobeResult=fresh["serverWardrobeResult/"+chatId];
+    if(wardrobeReq?.revision===control.revision&&wardrobeReq.person===characterSelect.value){
+      nativeWardrobeStatus.textContent=wardrobeResult?.id===wardrobeReq.id?"Wardrobe: "+wardrobeResult.status+(wardrobeResult.detail?" · "+wardrobeResult.detail:"")+"; refresh list.":"Wardrobe maintenance queued; keep paused.";
+    }
     const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
     const progress=fresh["serverSetProgress/"+id];
     if(request?.kind==="set"&&progress?.id===request.id)serverModeLine.textContent+=" Set frames: "+progress.completed+"/"+progress.total+".";
