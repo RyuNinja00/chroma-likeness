@@ -186,3 +186,18 @@ Availability refers to gallery records, not on-disk image bytes. The catalog is 
 The wardrobe panel displays ratings and notes together for the selected outfit, can review the catalog across all saved outfits for the selected character, and retains the selected outfit/reference after refresh when it still exists. Switching chats or characters during loading rejects the stale result. The review is metadata-only and does not call a model.
 
 For a more detailed current-chat availability inventory, use `docker compose exec -T chroma-worker node wardrobe.mjs reference-report CHAT PERSON`. It reports per-outfit counts, preferred status, ratings, notes, and gallery metadata availability. Corrupt catalog records are flagged without modification. The report is read-only, requires no pause, and may contain private gallery identifiers and clothing notes; keep exports private. No automatic model conditioning or visual learning is introduced. The native catalog remains separate from legacy generator-facing fields.
+
+## Standalone garment photo analysis and reference-conditioned product rendering
+
+The optional `garment-study.mjs` command analyzes a local garment-only photograph (flat-lay or hanging clothing, no people or mannequins). It outputs a draft description from a fixed clothing taxonomy; it does not modify wardrobe data. The `render` mode uses the original garment image and a fixed retail flat-lay prompt to produce a standalone clothing product image, with provider safety enabled. No character IDs, chat history, gallery images or legacy likeness data are involved. Analysis is a model judgment, not a guaranteed content classifier. Review the input yourself before submitting. The commands are explicit, not background jobs, and do not attach outputs to chats.
+
+Configure `CHROMA_VENICE_KEY`, `CHROMA_GARMENT_VISION_MODEL` (a compatible vision chat model) and, for rendering, `CHROMA_GARMENT_EDIT_MODEL` (a compatible multi-edit model) in server/.env. These commands make paid provider attempts and use the existing rolling usage limits, persistent ledger and quiet hours. Stop the normal worker first to avoid competing for the same volume lock. Use a local PNG/JPEG/WebP no larger than 4 MiB. Replace the MIME argument as appropriate. Commands transmit the input image to Venice; use only images you are authorized to share. No automatic retry or automatic wardrobe application. Review the learned description and use existing wardrobe edit controls if you wish to save it.
+
+```sh
+docker compose stop chroma-worker
+docker compose run --rm -T chroma-worker flock --nonblock --no-fork --conflict-exit-code 75 /data/worker.lock node garment-study.mjs learn image/png --kernel-locked --confirm-garment-only < clothing.png > clothing-description.json
+docker compose run --rm -T chroma-worker flock --nonblock --no-fork --conflict-exit-code 75 /data/worker.lock node garment-study.mjs render image/png --kernel-locked --confirm-garment-only < clothing.png > clothing-product.png
+docker compose up -d chroma-worker
+```
+
+If a command fails, inspect its exit code before using the output file. The command does not maintain a separate recovery copy for its CLI output. Provider contracts: https://docs.venice.ai/api-reference/endpoint/chat/completions and https://docs.venice.ai/api-reference/endpoint/image/multi-edit . Live provider model compatibility has not been verified. This is a garment-only product workflow, not automatic visual learning from character gallery ratings or outfit conditioning in character photo generation.
