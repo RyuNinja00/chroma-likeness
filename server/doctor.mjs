@@ -38,6 +38,7 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
     const first=scoped[0];
     await api.turns(first.id,1);
     add("message history",true,"Sample history readable");
+    if(api.generationStatus){await api.generationStatus(first.id);add("native generation status",true,"Coordination endpoint readable");}
    }
   }
  }catch(e){add("chat / message API",false,e.status?"HTTP "+e.status:"Unexpected API response");}
