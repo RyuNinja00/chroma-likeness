@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.10";
+const manifestVersion = "4.5.1-server.11";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3240,6 +3240,7 @@ const serverPauseButton = button(serverSection, "Pause / resume server jobs", as
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
   const shared=await serverStore.get(), control=shared?.serverRuntime;
   if(!control?.enabled || control.protocol!=="native-v1")throw Error("Enable native server monitoring first.");
+  if(control.paused&&Object.entries(shared).some(([key,req])=>key.startsWith("serverReset/")&&req?.revision===control.revision&&req.pauseToken===control.pauseToken&&shared["serverResetResult/"+key.slice(12)]?.id!==req.id))throw Error("Wait for pending backlog reset acknowledgement before resuming.");
   const next={...control,paused:!control.paused,pauseRequestedAt:control.paused?null:Date.now(),pauseToken:control.paused?null:uid()};
   await serverStore.patch({serverRuntime:next});
   if(serverData)serverData.serverRuntime=next;
@@ -3253,6 +3254,19 @@ button(serverSection,"Cancel pending manual request for selected chat",async()=>
   note("Cancellation requested. If image generation already started it may complete. Automatic monitoring is unaffected.");
 });
 serverSection.append(node("small", "Monitor one chat, an explicit list, or all eligible chats. New work is processed sequentially on the server. Manual controls remain here. Wait for existing jobs before changing modes."));
+button(serverSection,"Skip selected chat's automatic backlog (paused worker only)",async()=>{
+  if(!serverStore||!chatId)throw Error("Select a chat first.");
+  const shared=await serverStore.get(), control=shared?.serverRuntime;
+  if(!control?.enabled||!serverDrained(shared))throw Error("Pause and wait for the worker to drain first.");
+  if(control.scope!=="all"&&!control.chatIds?.includes(chatId))throw Error("Chat is outside server scope.");
+  const id=chatId, rows=await recentTurns(id), last=rows.at(-1);
+  if(!last?.id||!Number.isFinite(Date.parse(last.createdAt)))throw Error("No valid message boundary found.");
+  if(!window.confirm("Skip pending automatic pictures through the selected chat's latest message? Messages, galleries and manual requests will not be deleted."))return;
+  const key="serverReset/"+id, result=shared["serverResetResult/"+id], old=shared[key];
+  if(old?.pauseToken===control.pauseToken&&result?.id!==old.id)throw Error("Backlog reset already queued.");
+  await serverStore.patch({[key]:{id:uid(),revision:control.revision,pauseToken:control.pauseToken,messageId:last.id,createdAt:last.createdAt}});
+  note("Backlog reset queued; keep the worker paused until it acknowledges the request.");
+});
 const serverScopeSelect = label(serverSection, "Server monitoring scope", node("select"));
 options(serverScopeSelect, [["selected","Selected target chat only"],["list","Selected chat IDs"],["all","All eligible chats (including new chats)"]]);
 serverScopeSelect.value = "all";
@@ -6483,8 +6497,13 @@ async function serverModeGate() {
     const lines=[];
     if(budget&&Number.isFinite(budget.used)&&Number.isFinite(budget.limit))lines.push("Rolling 24-hour job allowance: "+budget.used+" / "+budget.limit);
     for(const j of jobs)lines.push(String(j.id||"").slice(0,12)+" · "+String(j.kind||"job")+" · "+String(j.status||"unknown")+(j.stage?" ("+j.stage+")":"")+(j.httpStatus?" · HTTP "+j.httpStatus:"")+(j.mirrorFailed?" · gallery copy failed":"")+(j.postDeliveryWarning?" · post-delivery sync warning":"")+(j.recoverablePhoto?" · local recovery copy":""));
-    serverJobLine.textContent=lines.join("\n");
     const id = currentChat();
+    const blocked=status.blocked||{}, blockedCount=Object.keys(blocked).length;
+    if(blockedCount)lines.push("Blocked chats: "+blockedCount);
+    if(blocked[id]?.reason)lines.push("Selected chat: "+blocked[id].reason);
+    const reset=fresh["serverReset/"+id], resetResult=fresh["serverResetResult/"+id];
+    if(reset?.revision===control.revision)lines.push("Backlog reset: "+(resetResult?.id===reset.id?resetResult.status:"queued"));
+    serverJobLine.textContent=lines.join("\n");
     const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
     if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : request.receipt===true ? request.status : "queued")+".";
     const at = Number(status.results?.[id] || (status.resultChat === id ? status.resultAt : 0) || 0);
