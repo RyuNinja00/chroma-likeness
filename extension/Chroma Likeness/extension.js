@@ -6458,7 +6458,7 @@ async function serverModeGate() {
     const budget=status.budget, jobs=Array.isArray(status.recentJobs)?status.recentJobs.slice(0,8):[];
     const lines=[];
     if(budget&&Number.isFinite(budget.used)&&Number.isFinite(budget.limit))lines.push("Rolling 24-hour job allowance: "+budget.used+" / "+budget.limit);
-    for(const j of jobs)lines.push(String(j.id||"").slice(0,12)+" · "+String(j.kind||"job")+" · "+String(j.status||"unknown")+(j.stage?" ("+j.stage+")":"")+(j.httpStatus?" · HTTP "+j.httpStatus:"")+(j.mirrorFailed?" · gallery copy failed":""));
+    for(const j of jobs)lines.push(String(j.id||"").slice(0,12)+" · "+String(j.kind||"job")+" · "+String(j.status||"unknown")+(j.stage?" ("+j.stage+")":"")+(j.httpStatus?" · HTTP "+j.httpStatus:"")+(j.mirrorFailed?" · gallery copy failed":"")+(j.postDeliveryWarning?" · post-delivery sync warning":""));
     serverJobLine.textContent=lines.join("\n");
     const id = currentChat();
     const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
