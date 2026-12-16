@@ -18,10 +18,24 @@ jobs:
           for f in server/*.mjs; do node --check "$f"; done
           node --input-type=module --check < "extension/Chroma Likeness/extension.js"
           node --test server/test/*.test.mjs
-      - name: Build native Docker image and verify runtime
+      - name: Package and verify native worker source bundle
         run: |
-          docker build -t chroma-worker-ci server
+          bash scripts/test-native-worker-package.sh
+          bundle="$(bash scripts/package-native-worker.sh "${RUNNER_TEMP}/native-worker-release" "${GITHUB_SHA}")"
+          mkdir -p "${RUNNER_TEMP}/native-worker-unpacked"
+          tar -xzf "$bundle" -C "${RUNNER_TEMP}/native-worker-unpacked" --no-same-owner --no-same-permissions
+      - name: Build native Docker image from packaged source and verify runtime
+        run: |
+          docker build -t chroma-worker-ci "${RUNNER_TEMP}/native-worker-unpacked/server"
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --version
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci flock --version
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check recovery.mjs
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check recover-photo.mjs
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check volume-audit.mjs
+      - name: Publish verified native worker source bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-worker-source-${{ github.sha }}
+          path: ${{ runner.temp }}/native-worker-release/*
+          if-no-files-found: error
+          retention-days: 14

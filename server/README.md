@@ -205,3 +205,27 @@ If a command fails, inspect its exit code before using the output file. The comm
 ## Local volume integrity audit
 
 Run `docker compose exec -T chroma-worker node volume-audit.mjs` to inspect persistent data without reading image contents or contacting Marinara/providers. The report includes ledger validity and size, maintenance counts, free space, recovery directory usage, missing files, size mismatches, orphaned files and temporary files. No file is deleted or repaired. It intentionally omits job identifiers, filenames, chat identifiers and notes. For a stable snapshot stop the worker and use `docker compose run --rm chroma-worker node volume-audit.mjs`; an active worker can change the ledger or files during the audit. A nonzero exit indicates an error finding, while warnings still require review. This checks file sizes only, not checksums or actual image content. Also corrected an escaped-dot filename matching error in the spool quota accounting: existing `.image` and `.image.tmp` files now count toward the quota. The standard status command now reports maintenance counts separately.
+
+## Native worker deployment bundle (0.2.12)
+
+The CI workflow now produces a reproducible, checksummed **native-worker source bundle** after the regression suite and a Docker build from the extracted bundle pass. In GitHub Actions, select a successful Server worker checks run and download its native-worker-source artifact (repository access required; 14-day retention). This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.18. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
+
+To build the same bundle from a local clone:
+
+```sh
+bash scripts/package-native-worker.sh ./dist/native-worker HEAD
+bash scripts/test-native-worker-package.sh
+```
+
+Verify the downloaded archive before extracting it: from the directory containing both the archive and its .sha256 file, run `sha256sum -c chroma-native-worker-<version>-<commit>.tar.gz.sha256` (substitute actual filename). SHA-256 detects corruption, not independent publisher authenticity; download from the authenticated repository. Extract into a new staging directory. Do not overwrite an existing .env or copy the archive's server folder over live data. When upgrading an existing deployment, keep the same Compose project name and named data volume; changing the project name can silently create a fresh ledger. Use the existing approved client UI and preserve its configuration. Stop and drain the previous worker, back up the persistent volume and Marinara data, retain your existing private .env, and validate the new build with doctor.mjs, compatibility.mjs and volume-audit.mjs before enabling monitoring. The local source package uses the same Dockerfile and Compose configuration as the branch. No automatic live upgrade or provider requests are performed by CI.
+
+### Acceptance checklist
+
+- [ ] Verified source archive checksum and matching commit; retained previous image/configuration and data backups.
+- [ ] Existing Compose project and volume names confirmed; previous worker stopped; no concurrent replica.
+- [ ] Docker build from staged worker source completed.
+- [ ] Read-only doctor, compatibility and volume audit completed with findings reviewed.
+- [ ] Client extension approved, matching configuration present; worker heartbeat visible in standby.
+- [ ] Live application behavior checked manually on the installation before promoting changes. CI proves only synthetic tests and packaged runtime build, not real provider or Slurp compatibility.
+
+If a preflight fails, leave monitoring disabled or paused, preserve the ledger and investigate; do not delete the volume to get a clean start. Roll back by rebuilding the prior verified source version against the existing compatible volume after checking its schema compatibility. This milestone adds distribution and acceptance checks, not new generation/provider capabilities.
