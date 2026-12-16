@@ -112,7 +112,9 @@ export async function processLikeness(worker,ext,shared,control,chats,config,fet
     if(!await unchanged()){await ledger.mark(id,"cancelled");return finish(cancelled(await api.storage(ext))?"cancelled":"feedback changed");}
     if(!cached)await ledger.mark(req.jobId,"done",{likeness:{...comparison,model:config.vision}});
     const keys=req.direction==="down"?comparison.differ:comparison.match;
-    const rating={direction:req.direction,keys,anchorRevision:a.revision};
+    const history=vote?[{direction:vote.direction,keys:vote.keys,at:vote.at||0},...(Array.isArray(vote.history)?vote.history:[])].slice(0,5):[];
+    const rating={direction:req.direction,keys,anchorRevision:a.revision,at:Date.now(),history,
+      ...(source.editor?{editor:source.editor,angles:source.angles||[]}:{} )};
     const patch={ratings:{[path]:rating}};
     const extensions=slot?{chromaLikenessFriends:{[slot]:{profile:patch}}}:{chromaLikenessProfile:patch};
     await api.request("/api/characters/"+encodeURIComponent(owner),"PATCH",{

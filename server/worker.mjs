@@ -2,7 +2,7 @@ import {visible,tracker,sceneState,wardrobeCommand,applyCommand,discover,prepare
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
-import { validate, profile, profiles, initialPortrait, plan, image, imageRequest } from "./providers.mjs";
+import { referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MEDIA_DIR, ready, exchange, takeResult, acknowledge } from "./media-exchange.mjs";
 import { PhotoSpool } from "./recovery.mjs";
@@ -373,7 +373,7 @@ export class Worker {
             await this.ledger.mark(id,"skipped",{stage:"heart changed"});return;
           }
           available.push(person);
-        }else available.push(...profiles(card,this.providers.profile,s["state/"+chat.id]?.outfitKeys||{}));
+        }else available.push(...profiles(card,this.providers.profile,s["state/"+chat.id]?.outfitKeys||{},editorId(cfg)));
       }
       const people=direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
@@ -456,7 +456,8 @@ export class Worker {
       await this.ledger.mark(id,"uploading");
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
       const solo=cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
-      const feedback=solo?{solo:cast[0].id,anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
+      const feedback=solo?{solo:cast[0].id,editor:editorId(cfg),
+        angles:cast[0].refs.slice(1,Math.min(3,spicy?.refs??3)).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
         imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
       await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback});
       if(!await allowed()){await this.ledger.mark(id,"gallery-only");return;}

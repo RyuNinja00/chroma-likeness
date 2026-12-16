@@ -169,3 +169,20 @@ test("pair references and learned corrections stay with the right person even wh
     assert.match(solo.prompt,/Images 1 through 2.*last image only for the clothing/);
   }
 });
+
+test("editor evidence resolves conflicts, ranks extras and keeps the primary heart fixed",async()=>{
+  const {referenceId,editorId}=await import("../providers.mjs");
+  const ref=bytes=>({bytes,mime:"image/png"}),editor=editorId({edit:"a"});
+  const p={version:1,anchor:{...ref("YQ=="),revision:"r"},extras:[ref("Yg=="),ref("Yw==")],ratings:{
+    a:{editor,at:1,direction:"down",keys:["eyes","eyes"],angles:[referenceId("data:image/png;base64,Yg==")]},
+    b:{editor,at:2,direction:"up",keys:["eyes"],angles:[referenceId("data:image/png;base64,Yw==")]},
+    c:{editor,at:3,direction:"down",keys:["hair"]},
+    d:{editor,anchorRevision:"old",direction:"down",keys:["nose"]}
+  }};
+  const card={id:"p",data:{extensions:{chromaLikenessProfile:p}}};
+  const learned=profile(card,null,{},editor);
+  assert.deepEqual(learned.focus,["hair","eyes"]);assert.ok(learned.confidence.eyes>learned.confidence.hair);
+  assert.deepEqual(learned.refs.map(x=>x.slice(-4)),["YQ==","Yw==","Yg=="]);
+  const other=profile(card,null,{},editorId({edit:"b"}));
+  assert.deepEqual(other.focus,[]);assert.equal(other.refs[1].slice(-4),"Yg==");
+});
