@@ -82,7 +82,8 @@ export class Worker {
   }
   async heartbeat(ext,mode) {
     this.mode=mode;
-    await this.api.patch(ext,{serverWorkerStatus:{at:Date.now(),mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{}}});
+    const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
+    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
