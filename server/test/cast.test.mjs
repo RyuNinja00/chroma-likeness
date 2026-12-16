@@ -4,7 +4,7 @@ import { mkdtemp,rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Ledger,jobKey } from "../ledger.mjs";
-import { Worker } from "../worker.mjs";
+import { Worker,nextChat } from "../worker.mjs";
 import { profile,profiles,wardrobeState,plan } from "../providers.mjs";
 const friendId="owner~friend~f123";
 const card={id:"owner",data:{name:"Morgan",extensions:{
@@ -56,4 +56,14 @@ test("friend scene uses owning character as speaker and mirrors once per owner",
   assert.deepEqual(shared["copied/owner"],["/api/gallery/file/chat/g.png"]);
   assert.equal(ledger.state.jobs[jobKey("scene","chat","q")].status,"done");
  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test("stable round-robin survives changed chat list activity order and new chats",()=>{
+ const a={id:"a"},b={id:"b"},c={id:"c"},d={id:"d"};
+ assert.equal(nextChat([c,b,a],"").id,"a");
+ assert.equal(nextChat([a,c,b],"a").id,"b");
+ assert.equal(nextChat([d,a,c,b],"b").id,"c");
+ assert.equal(nextChat([a,b,c,d],"c").id,"d");
+ assert.equal(nextChat([c,b,a],"d").id,"a");
+ assert.equal(nextChat([],"a"),null);
 });
