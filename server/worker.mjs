@@ -13,7 +13,7 @@ export function candidate(turns,control,chatId,cursor) {
   if(m.id===control.baselines?.[chatId] || m.id===cursor)return null;
   const at=Date.parse(m.createdAt||"");
   if(!Number.isFinite(at)||at<Number(control.enabledAt||Infinity))return null;
-  const extra=parse(m.extra);
+  const extra=parse(m.extra)||{};
   if(extra.chromaLikeness || extra.attachments?.some(a=>a.type==="image") || ["drawing","done"].includes(extra.handyPicture?.state))return null;
   return m;
 }
@@ -67,6 +67,28 @@ export function manualTarget(turns,id,now=Date.now()) {
   if(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done")return {reason:"reply already pictured"};
   if(now-msgTime(m)<15000||extra.handyPicture?.state==="drawing")return {pending:true};
   return {reply:m};
+}
+export function photoRequested(turns) {
+  return turns.slice(-2).some(t=>{
+    const text=String(t.content||"");
+    if(/\b(?:do not|don't|don’t|never|no|without)\b[^.!?\n]{0,35}\b(?:photo|picture|selfie|snapshot|pic)s?\b/i.test(text))return false;
+    return /\b(?:photo|picture|selfie|snapshot|pic|photograph)s?\b/i.test(text) || /\b(?:camera|shutter)\s+(?:clicks?|clicked|snaps?|snapped|fires?|fired)\b/i.test(text);
+  });
+}
+export function automaticEligible(turns,mode,config) {
+  const story=mode!=="conversation";
+  const level=story?(config.story||"moments"):(config.initiative||"off");
+  if(story&&level==="off")return false;
+  if(photoRequested(turns))return true;
+  const gap=({often:story?2:3,moments:3,sometimes:6})[level];
+  if(!gap)return false;
+  let replies=0;
+  for(let i=turns.length-1;i>=0;i--){
+    const row=turns[i], extra=parse(row.extra)||{};
+    if(extra.attachments?.some(a=>a.type==="image"||a.type==="video"))return replies>=gap;
+    if(replyRoles.has(row.role))replies++;
+  }
+  return true;
 }
 export function dailyKey(date) {
   const h=date.getHours();
@@ -129,7 +151,7 @@ export class Worker {
     if(manual?.expired){await finishManual("expired");return;}
     const cursor=this.ledger.state.cursors[chat.id];
     const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
-    const history=manual?{messages:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
+    const history=manual?{messages:direct?[]:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
     if(!history.complete){await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
     const turns=history.messages;
     const direct=manual?.req.kind==="scene";
@@ -154,8 +176,7 @@ export class Worker {
     if(!current || current.serverRuntime.paused===true)return;
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     // Skip non-requested conversations and disabled story photos before consuming a job slot.
-    const requested=context.slice(-2).some(t=>/\b(photo|picture|selfie|snapshot)\b/i.test(t.content||""));
-    if(!manual&&reply&&!requested&&((chat.mode==="conversation"&&(s.config.initiative||"off")==="off")||(chat.mode!=="conversation"&&s.config.story==="photos"))){
+    if(!manual&&reply&&!automaticEligible(context,chat.mode,s.config)){
       await this.ledger.cursor(chat.id,messageCursor(reply));return;
     }
     if(reply&&Object.hasOwn(this.ledger.state.jobs,id)){
