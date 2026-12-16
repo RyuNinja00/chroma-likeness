@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.13";
+const manifestVersion = "4.5.1-server.14";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5261,6 +5261,24 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
   await store("settings","put",key,scene.slice(0,1800));
   if (id === chatId) await refreshRows();
 });
+// Native sets are independent everyday scenes, each with its own persistent job.
+const nativeSetScenes=label(create,"Server photo set: 2–3 everyday scenes, one per line",node("textarea"));
+nativeSetScenes.rows=3;
+nativeSetScenes.placeholder="At a café window\nWalking through a park\nReading in a library";
+button(create,"Queue everyday photo set on server",async()=>{
+  const id=chatId,c=cards.find(x=>x.id===characterSelect.value),other=cards.find(x=>x.id===companion.value);
+  if(!id||!c||!serverStore)throw Error("Select a character and enable native server monitoring.");
+  if(await chatArena(id)!=="conversation")throw Error("Native photo sets currently support Conversation mode.");
+  const scenes=nativeSetScenes.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  if(scenes.length<2||scenes.length>3||scenes.some(x=>x.length>600))throw Error("Enter 2–3 scenes, up to 600 characters each.");
+  const shared=await serverStore.get(),control=shared.serverRuntime;
+  if(!control?.enabled||control.protocol!=="native-v1"||control.paused)throw Error("Enable or resume native server monitoring.");
+  if(control.scope!=="all"&&!control.chatIds?.includes(id))throw Error("Chat is outside server scope.");
+  const key="serverManual/"+id,old=shared[key],result=shared["serverManualResult/"+id];
+  if(old?.revision===control.revision&&!old.receipt&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request is already queued.");
+  await serverStore.patch({[key]:{id:uid(),kind:"set",scenes,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now()}});
+  note("Set queued: up to "+scenes.length+" planning and image calls. Individual photos post as they finish.");
+});
 // Photo sets: one escalating sequence, same person, same place, posted together.
 const setSize = label(create, "Photo set size", node("select"));
 options(setSize, [["3", "3 photos"], ["4", "4 photos"]]);
@@ -6514,6 +6532,8 @@ async function serverModeGate() {
     if(reset?.revision===control.revision)lines.push("Backlog reset: "+(resetResult?.id===reset.id?resetResult.status:"queued"));
     serverJobLine.textContent=lines.join("\n");
     const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
+    const progress=fresh["serverSetProgress/"+id];
+    if(request?.kind==="set"&&progress?.id===request.id)serverModeLine.textContent+=" Set frames: "+progress.completed+"/"+progress.total+".";
     if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : request.receipt===true ? request.status : "queued")+".";
     const at = Number(status.results?.[id] || (status.resultChat === id ? status.resultAt : 0) || 0);
     if (id && at > (lastServerRefresh.get(id) || 0)) {
