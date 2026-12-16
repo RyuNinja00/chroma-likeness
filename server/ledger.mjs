@@ -11,16 +11,17 @@ export class Ledger {
     await mkdir(this.dir,{recursive:true,mode:0o700});
     try { this.state=JSON.parse(await readFile(this.path,"utf8")); }
     catch(e) { if(e.code!=="ENOENT") throw e; }
-    if(!this.state.jobs || !this.state.cursors) throw new Error("Invalid job ledger");
+    if(!this.state.jobs || typeof this.state.jobs!=="object" || Array.isArray(this.state.jobs) || !this.state.cursors || typeof this.state.cursors!=="object" || Array.isArray(this.state.cursors)) throw new Error("Invalid job ledger");
   }
   async save() {
+    if(this.failed)throw new LedgerWriteError(new Error("Ledger already failed"));
     try{
     await writeFile(this.path+".tmp",JSON.stringify(this.state),{mode:0o600});
     const handle=await open(this.path+".tmp","r+");
     try { await handle.sync(); } finally { await handle.close(); }
     await rename(this.path+".tmp",this.path);
     const dir=await open(this.dir,"r");try{await dir.sync();}finally{await dir.close();}
-    }catch(e){throw new LedgerWriteError(e);}
+    }catch(e){this.failed=true;throw new LedgerWriteError(e);}
   }
   async claim(id, metadata={}) {
     if (Object.hasOwn(this.state.jobs,id)) return false;
