@@ -1,6 +1,6 @@
 {
   "name": "chroma-server-worker",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "status": "node status.mjs",
     "doctor": "node doctor.mjs",
     "compatibility": "node compatibility.mjs",
-    "wardrobe": "node wardrobe.mjs"
+    "wardrobe": "node wardrobe.mjs",
+    "volume-audit": "node volume-audit.mjs"
   }
 }

@@ -49,3 +49,11 @@ async function workerTest(dir,fail){
 }
 test("upload failure retains photo without retrying provider",async()=>temp(dir=>workerTest(dir,true)));
 test("successful delivery removes saved photo",async()=>temp(dir=>workerTest(dir,false)));
+
+test("spool capacity includes existing image and temporary file bytes",async()=>temp(async dir=>{
+ const spool=new PhotoSpool(dir),id=jobKey("capacity");
+ await spool.save(id,png());
+ await writeFile(spool.path(jobKey("temporary"))+".tmp",Buffer.alloc(7));
+ assert.equal(await spool.capacity(),16);
+ await assert.rejects(new PhotoSpool(dir,30*1024*1024+15).capacity(),/capacity/);
+}));

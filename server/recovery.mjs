@@ -9,7 +9,7 @@ export class PhotoSpool {
  async capacity(){
   await mkdir(this.dir,{recursive:true,mode:0o700});
   let used=0;
-  for(const file of await readdir(this.dir)){if(/^[a-f0-9]{64}\\.image(?:\\.tmp)?$/.test(file))used+=(await stat(join(this.dir,file))).size;}
+  for(const file of await readdir(this.dir)){if(/^[a-f0-9]{64}\.image(?:\.tmp)?$/.test(file))used+=(await stat(join(this.dir,file))).size;}
   const fs=await statfs(this.dir),free=Number(fs.bavail)*Number(fs.bsize);
   if(used+MAX>this.maxBytes||free<MAX+16*1024*1024)throw Error("Photo recovery spool capacity reached");
   return used;
