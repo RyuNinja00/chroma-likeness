@@ -113,7 +113,7 @@ export class Marinara {
   async deliveryConfirmed(chatId,jobId,url){
     return Boolean(await this.findMessage(chatId,m=>parse(m.extra)?.chromaServerJob===jobId&&parse(m.extra)?.attachments?.some(a=>a.url===url)));
   }
-  async deliver(chat, reply, person, row, prompt, jobId, pictured=[person]) {
+  async deliver(chat, reply, person, row, prompt, jobId, pictured=[person], text="") {
     const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt};
     const extra = {chromaLikeness:true,likenessCast:pictured,chromaServerJob:jobId};
     const path = "/api/chats/" + enc(chat.id) + "/messages";
@@ -130,7 +130,7 @@ export class Marinara {
       if (old.attachments?.some(a=>a.type==="image")||["drawing","done"].includes(old.handyPicture?.state)) throw new Error("Reply already has an image or pending native image; picture retained in gallery");
       await this.request(path + "/" + enc(target.id) + "/extra","PATCH",{...extra,attachments:[...(old.attachments || []),attachment]});
     } else {
-      await this.request(path,"POST",{role:"assistant",characterId:person,content:"",extra:{...extra,attachments:[attachment]}});
+      await this.request(path,"POST",{role:"assistant",characterId:person,content:chat.mode==="conversation"&&typeof text==="string"?text.replace(/[\u0000-\u001f]/g," ").trim().slice(0,300):"",extra:{...extra,attachments:[attachment]}});
     }
     const confirmed = await this.deliveryConfirmed(chat.id,jobId,row.url);
     if (!confirmed) throw new Error("Delivery unconfirmed; inspect gallery before retrying");

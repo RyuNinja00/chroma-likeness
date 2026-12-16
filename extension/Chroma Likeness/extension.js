@@ -3948,6 +3948,10 @@ options(handoffSelect, [
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
+const serverSetsSelect = label(settings, "Server · Conversation photo sets", node("select"));
+options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two or three photos (one paid job each)"]]);
+const serverReturnSelect = label(settings, "Server · when a linked scene ends", node("select"));
+options(serverReturnSelect, [["off", "Return outfit and mood only"], ["on", "Also share the last scene photo in the original chat"]]);
 const serverMemorySelect = label(settings, "Server · remember changes between photos", node("select"));
 options(serverMemorySelect, [
   ["off", "Photo checks, tracker updates and wardrobe commands only"],
@@ -4082,6 +4086,8 @@ function fillForm() {
   explicitSelect.value = config.explicitRoute || "uncensored";
   ageGuardSelect.value = config.ageGuard || "on";
   ageModeSelect.value = config.ageMode || "real";
+  serverSetsSelect.value = config.serverSets || "off";
+  serverReturnSelect.value = config.serverReturn || "off";
   serverMemorySelect.value = config.serverMemory || "off";
   autoFriendsSelect.value = config.autoFriends || "on";
   appearanceModeSelect.value = config.appearanceMode || "card";
@@ -4130,6 +4136,8 @@ button(controls, "Save settings", async () => {
     ageGuard: ageGuardSelect.value,
     ageMode: ageModeSelect.value,
     serverMemory: serverMemorySelect.value,
+    serverSets: serverSetsSelect.value,
+    serverReturn: serverReturnSelect.value,
     autoFriends: autoFriendsSelect.value,
     refusesExplicit: handoffSelect.value === "reset" ? [] : config.refusesExplicit || [],
     appearanceMode: appearanceModeSelect.value,

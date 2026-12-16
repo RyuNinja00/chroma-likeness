@@ -47,7 +47,7 @@ async function fixture(mode,fn){
  try{
   const api=new Marinara({origin:"http://127.0.0.1:"+server.address().port,secret:"fake-admin",user:"",pass:""});
   const ledger=new Ledger(dir);await ledger.init();
-  const providers={validate:()=>({}),profile:c=>({id:c.id}),plan:async(_cfg,turns)=>{assert.deepEqual(turns,[]);counts.plan++;return{characterId:"p",prompt:"Garden portrait"};},image:async()=>{counts.image++;return{blob:pic(),model:"mock"};}};
+  const providers={validate:()=>({}),profile:c=>({id:c.id}),plan:async(_cfg,turns)=>{assert.deepEqual(turns,[]);counts.plan++;return{characterId:"p",prompt:"Garden portrait",text:"Here is the garden!"};},image:async()=>{counts.image++;return{blob:pic(),model:"mock"};}};
   const worker=new Worker(api,ledger,providers);worker.spool=new PhotoSpool(dir);
   await fn({api,ledger,worker,shared,reply,messages,counts});
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});}
@@ -55,6 +55,7 @@ async function fixture(mode,fn){
 test("actual HTTP worker path posts one conversation image with persistent job marker",async()=>fixture("conversation",async({worker,shared,messages,counts,ledger})=>{
  await worker.tick();const id=jobKey("scene","a","q");
  assert.equal(ledger.state.jobs[id].status,"done");
+ assert.equal(messages.at(-1).content,"Here is the garden!");
  assert.equal(messages.at(-1).extra.chromaServerJob,id);
  assert.equal(messages.at(-1).extra.attachments[0].url,"/api/gallery/file/a/g.png");
  assert.equal(shared["serverManualResult/a"].status,"done");

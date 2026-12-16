@@ -1,3 +1,4 @@
+import {request as photoIntent,continuation,syncScene} from "./continuity.mjs";
 import {visible,tracker,sceneState,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse } from "./api.mjs";
@@ -95,12 +96,13 @@ export function automaticEligible(turns,mode,config) {
   const story=mode!=="conversation";
   const level=story?(config.story||"moments"):(config.initiative||"off");
   if(story&&level==="off")return false;
-  if(photoRequested(turns))return true;
+  if(photoRequested(visible(turns)))return true;
   const gap=({often:story?2:3,moments:3,sometimes:6})[level];
   if(!gap)return false;
   let replies=0;
   for(let i=turns.length-1;i>=0;i--){
     const row=turns[i], extra=parse(row.extra)||{};
+    if(extra.hiddenFromAI||extra.hiddenFromAICharacterIds?.length)continue;
     if(extra.attachments?.some(a=>a.type==="image"||a.type==="video"))return replies>=gap;
     if(replyRoles.has(row.role))replies++;
   }
@@ -254,6 +256,13 @@ export class Worker {
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
     const chat=manual?.chat||nextChat(chats,this.lastChatId);
     if(!manual)this.lastChatId=chat.id;
+    const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
+    if(!manual&&chat.mode!=="conversation"&&parse(chat.metadata)?.sceneOriginChatId){
+      await syncScene(this.api,ext,s,chats,chat,this.ledger,active);
+      if(parse(chat.metadata)?.sceneStatus==="concluded"){
+        await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
+      }
+    }
     const retry=manual?.req.kind==="retry";
     const retryId=retry?jobKey("retry",chat.id,manual.req.id):null;
     const isSet=manual?.req.kind==="set"&&!manual.receipt;
@@ -286,7 +295,8 @@ export class Worker {
     if(!history.complete){this.setBlocked(chat.id,"history exceeds catch-up limit");await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
     this.setBlocked(chat.id,null);
     const turns=history.messages;
-    const selected=sceneReply?manualTarget(turns,manual.req.replyId):direct?{}:manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
+    const more=!manual&&continuation(s,chat,turns,this.ledger.state.jobs);
+    const selected=more?{reply:more.reply}:sceneReply?manualTarget(turns,manual.req.replyId):direct?{}:manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
     if(manual && selected.reason){await finishManual(selected.reason);return;}
     if(manual && selected.pending){await this.heartbeat(ext,"manual request waiting for reply to settle");return;}
     if(!manual && selected.advance)await this.ledger.cursor(chat.id,selected.advance);
@@ -298,7 +308,13 @@ export class Worker {
     if(latest&&storyOff){await this.ledger.cursor(chat.id,messageCursor(latest));}
     const reply=latest&&!storyOff?latest:null;
     const dailyId=dayKey&&!s[dayKey]?jobKey("daily",chat.id,daily):null;
-    const automaticId=reply?jobKey("reply",chat.id,reply.id):null;
+    const automaticId=more?.id||(reply?jobKey("reply",chat.id,reply.id):null);
+    const frameKey="nativeFrame/"+chat.id,previous=s[frameKey];
+    const intent=!manual&&reply&&chat.mode==="conversation"?photoIntent(context,previous,s.config.serverSets==="on"):{};
+    const frame=more?.frame||1;
+    const series=intent.total>1;
+    const continuing=more||intent.follow;
+    const sourceCurrent=async()=>photoIntent(await this.api.turns(chat.id,32),previous,true).source===intent.source;
     // An explicit request may re-plan a reply skipped before image generation,
     // but never replay a completed or ambiguous paid image request.
     const id=retry?retryId:isSet?setIds[setIndex]:direct?jobKey("scene",chat.id,manual.req.id):reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):!manual&&dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
@@ -308,10 +324,9 @@ export class Worker {
     if(manual&&current["serverManual/"+chat.id]?.id!==manual.req.id)return;
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     const stateKey="state/"+chat.id;
-    const stateOnly=!manual&&reply&&!automaticEligible(visible(context),chat.mode,s.config);
+    const stateOnly=!!(!manual&&reply&&!continuing&&!automaticEligible(context,chat.mode,s.config));
     const world=!manual&&reply?await tracker(this.api,chat,reply,s.config):undefined;
     const command=!manual&&reply&&wardrobeCommand(context);
-    const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
     if(command||world){
       const details=await this.api.chat(chat.id),members=parse(details.characterIds,[]);
       const roster=[];
@@ -332,8 +347,12 @@ export class Worker {
       await this.ledger.cursor(chat.id,messageCursor(reply));await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
     if(Object.hasOwn(this.ledger.state.jobs,id)){
-      if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
+      if(reply&&!manual&&!more)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id].status);await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
+    }
+    if((series||intent.follow)&&!await sourceCurrent()){
+      if(!more)await this.ledger.cursor(chat.id,messageCursor(reply));
+      return;
     }
     if(await this.nativeBusy(chat.id)){this.setBlocked(chat.id,"Marinara generating");await this.heartbeat(ext,"waiting for Marinara generation to finish");return;}
     if(reservedTime(this.quiet)){await this.heartbeat(ext,"reserved provider quiet hours");return;}
@@ -345,15 +364,15 @@ export class Worker {
     }
     const allowed=async()=>{
       const now=await this.control(ext,c.revision);
-      return !!now&&!now.serverRuntime.paused&&(!manual||(now["serverManual/"+chat.id]?.id===manual.req.id&&
+      return !!now&&!now.serverRuntime.paused&&(!series||now.config.serverSets==="on")&&(!manual||(now["serverManual/"+chat.id]?.id===manual.req.id&&
         now["serverManualCancel/"+chat.id]?.id!==manual.req.id));
     };
-    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:retry?"retry":isSet?"set-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(isSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{})})) {
-      if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
+    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:retry?"retry":series?"auto-frame":isSet?"set-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(series?{frame,total:intent.total}:{}),...(isSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{})})) {
+      if(reply&&!manual&&!more)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
     }
     try {
-      if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
+      if(reply&&!manual&&!more)await this.ledger.cursor(chat.id,messageCursor(reply));
       const details=await this.api.chat(chat.id);
       const ids=parse(details.characterIds,[]);
       if(!Array.isArray(ids)||!ids.length){await this.ledger.mark(id,"skipped");return;}
@@ -392,16 +411,31 @@ export class Worker {
         isSet?manual.req.scenes[setIndex]:manual?.req.scene;
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
-      const options={capture,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
+      const options={capture,
+        frame:series?{index:frame,total:intent.total}:undefined,
+        previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};
       const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,retry?{}:s[stateKey]||{},Boolean(manual),direct?{scene,characterIds:manual.req.characterIds}:null,options);
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
+      if(continuing&&p&&p.picture!==false){
+        const target=p.characterIds||[p.characterId];
+        if(previous.cast?.length!==target.length||target.some(x=>!previous.cast.includes(x))){
+          await this.ledger.mark(id,"skipped",{stage:"follow-up cast changed"});return;
+        }
+      }
       if(capture&&p?.updates){
         const fresh=await this.control(ext,c.revision);
         if(!fresh||fresh.serverRuntime.paused){await this.ledger.mark(id,"cancelled");return;}
         const patch=rememberLooks(people,p.updates.looks,fresh);
         const before=fresh[stateKey]||{};
         const next=sceneState(before,people,p.updates);
+        if(command&&command.action==="wear"&&command.speaker&&before.outfitKeys?.[command.speaker]){
+          const id=command.speaker;
+          const item=people.find(x=>x.id===id)?.closet?.find(x=>x.key===before.outfitKeys[id]);
+          if(item&&item.title.toLowerCase()===command.title.toLowerCase()){
+            next.outfits[id]=item.outfit;next.outfitKeys[id]=item.key;
+          }
+        }
         if(JSON.stringify(before)!==JSON.stringify(next))patch[stateKey]=next;
         if(Object.keys(patch).length)await this.api.patch(ext,patch);
         await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
@@ -439,6 +473,11 @@ export class Worker {
       if(spicy){
         cfg={...cfg,jobId:id,allowed:async()=>!reservedTime(this.quiet)&&await allowed()};
       }
+      if(series||intent.follow){
+        if(!await sourceCurrent()){
+          await this.ledger.mark(id,"cancelled",{stage:"conversation changed"});return;
+        }
+      }
       const request=cfg.shared?imageRequest(cfg,p,cast):null;
       if(!await allowed()||reservedTime(this.quiet)){await this.ledger.mark(id,"cancelled");return;}
       await this.ledger.mark(id,"generating",{imageSubmittedAt:Date.now(),sharedMedia:!!cfg.shared});
@@ -460,7 +499,7 @@ export class Worker {
         angles:cast[0].refs.slice(1,Math.min(3,spicy?.refs??3)).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
         imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
       await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback});
-      if(!await allowed()){await this.ledger.mark(id,"gallery-only");return;}
+      if(!await allowed()||((series||intent.follow)&&!await sourceCurrent())){await this.ledger.mark(id,"gallery-only");return;}
       if(retry){
         // Gallery only. Never advance a cursor, update a wardrobe or post to chat.
         await this.ledger.mark(id,"done");
@@ -471,14 +510,15 @@ export class Worker {
       await this.ledger.mark(id,"delivering");
       const speaker=people.find(x=>x.id===p.characterId);
       if(!speaker)throw new Error("Unknown speaking character");
-      await this.api.deliver(chat,reply,speaker.owner||speaker.id,row,p.prompt,id,pictured);
+      await this.api.deliver(chat,reply,speaker.owner||speaker.id,row,p.prompt,id,pictured,options.caption?p.text:"");
       await this.ledger.mark(id,"done");
       this.resultAt=Date.now();this.resultChat=chat.id;
       this.results.delete(chat.id);this.results.set(chat.id,this.resultAt);
       while(this.results.size>64)this.results.delete(this.results.keys().next().value);
       const fresh=await this.control(ext,c.revision);
       if(fresh){
-        const patch={};
+        const patch={[frameKey]:{job:id,cast:pictured,scene:p.prompt.slice(0,900),at:Date.now(),
+          ...(series?{frame,total:intent.total,source:intent.source,reply:reply.id,revision:c.revision}:{})}};
         for(const person of pictured){
           const key="photos/"+person;
           const list=Array.isArray(fresh[key])?fresh[key]:[];

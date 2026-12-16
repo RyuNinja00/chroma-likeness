@@ -77,3 +77,54 @@ test("opt-in memory can never turn a non-photo turn into an image",()=>fixture(a
  providers.plan=async()=>({characterId:"p",prompt:"garden",updates:{location:"Park",mood:{level:4}}});
  await worker.tick();assert.equal(s["state/chat"].location,"Park");assert.equal(deliveries.length,0);
 }));
+
+import {syncScene,request} from "../continuity.mjs";
+test("explicit set persists across restarts, changes framing and stops at requested count",()=>fixture(async({worker,s,rows,providers,ledger,api,deliveries})=>{
+ s.config.serverSets="on";
+ rows[0]=user("Send me three photos at the pier");
+ const options=[];
+ providers.plan=async(...args)=>{options.push(args[9]);return {characterId:"p",prompt:"Pier "+options.length,text:"Hi"};};
+ await worker.tick();
+ assert.equal(deliveries.length,1);
+ const restarted=new Ledger(ledger.dir);await restarted.init();
+ const w=new Worker(api,restarted,providers);
+ await w.tick();await w.tick();await w.tick();
+ assert.deepEqual(options.map(o=>o.frame.index),[1,2,3]);
+ assert.equal(options[1].previousPhoto.scene,"Pier 1");
+ assert.equal(deliveries.length,3);assert.equal(new Set(deliveries.map(d=>d[5])).size,3);
+ assert.equal(restarted.usage().image,3);
+}));
+test("only explicit opt-in permits a set, later messages cancel remaining frames",()=>fixture(async({worker,s,rows,providers,deliveries})=>{
+ rows[0]=user("Send two photos");
+ assert.equal(request(rows,null,false).total,1);
+ assert.equal(request([user("Do not send two photos"),reply],null,true).total,undefined);
+ s.config.serverSets="on";providers.plan=async()=>({characterId:"p",prompt:"Garden"});
+ await worker.tick();rows.push({...user("stop"),id:"later",createdAt:new Date(4000).toISOString()});
+ await worker.tick();assert.equal(deliveries.length,1);
+}));
+test("follow-up keeps cast, photo text respects switch, mismatched cast stops before rendering",()=>fixture(async({worker,s,rows,providers,deliveries})=>{
+ s.config.photoText="off";s["nativeFrame/chat"]={cast:["p"],scene:"In the park"};
+ rows[0]=user("Another one please");
+ providers.plan=async(...args)=>({characterId:"p",prompt:args[9].previousPhoto.scene,text:"Hello"});
+ await worker.tick();assert.equal(deliveries[0][4],"In the park");assert.equal(deliveries[0][7],"");
+ rows.push({...user("Different angle"),id:"again",createdAt:new Date(3000).toISOString()},{...reply,id:"next",createdAt:new Date(4000).toISOString()});
+ providers.plan=async()=>({characterId:"q",prompt:"Different person"});
+ await worker.tick();assert.equal(deliveries.length,1);
+}));
+test("only reciprocal in-scope scenes carry shared state, preserve home edits and return one verified photo",()=>fixture(async({s,chat,api,ledger,deliveries})=>{
+ chat.metadata={activeSceneChatId:"scene"};chat.characterIds.push("q");
+ const scene={id:"scene",mode:"roleplay",characterIds:["p","q"],metadata:{sceneOriginChatId:"chat",sceneStatus:"active"}};
+ s["state/chat"]={outfits:{p:"Red coat",q:"Hat",z:"Private"},mood:{level:1}};
+ const sync=(chats=[chat,scene])=>syncScene(api,{},s,chats,scene,ledger,enabled);
+ await sync([scene]);assert.equal(s["state/scene"],undefined);
+ await sync();assert.deepEqual(s["state/scene"].outfits,{p:"Red coat",q:"Hat"});
+ s["state/scene"].outfits={p:"Blue coat",q:"New hat"};s["state/scene"].mood={level:4};
+ s["state/chat"].outfits.q="Home hat";
+ s.config.serverReturn="on";s["nativeFrame/scene"]={job:"j",cast:["p"]};
+ await ledger.claim("j",{chat:"scene",galleryUrl:"url",galleryId:"g"});await ledger.mark("j","done");
+ api.findMessage=async(_,check)=>check({extra:{chromaServerJob:"j",attachments:[{url:"url",galleryId:"g"}]}});
+ scene.metadata.sceneStatus="concluded";delete chat.metadata.activeSceneChatId;
+ await sync();await sync();
+ assert.equal(s["state/chat"].outfits.q,"Home hat");assert.equal(s["state/chat"].outfits.p,"Blue coat");
+ assert.equal(s["state/chat"].mood.level,4);assert.equal(deliveries.length,1);
+}));

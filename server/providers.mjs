@@ -195,7 +195,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     options.discover?"For recurring named adult fictional speakers only, return newPeople as [{host:card ID,name,appearance}]. Exclude the player.":"",
     options.stateOnly?"State update only. Always return picture false.":"",
     options.caption?"Include text, one brief in-character line accompanying a photo.":"",
-    options.frame?"Keep the cast, setting and wardrobe consistent with the previous frame. Vary camera angle and pose.":""
+    options.previousPhoto?"Keep the cast, setting and wardrobe consistent with the previous frame. Vary camera angle and pose.":""
   ].join(" ");
   state=wardrobeState(state,people);
   const editor=cfg.imageProvider==="spicyapi"&&people.some(p=>p.refs?.length)&&spicyEditProfile(cfg.edit);
