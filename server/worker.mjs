@@ -1,6 +1,6 @@
 import { Marinara, parse } from "./api.mjs";
 import { Ledger, lock, jobKey } from "./ledger.mjs";
-import { validate, profile, plan, image } from "./providers.mjs";
+import { validate, profile, profiles, plan, image } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) && !(parse(c.metadata)||{}).internalAssistant;
@@ -194,11 +194,18 @@ export class Worker {
       const details=await this.api.chat(chat.id);
       const ids=parse(details.characterIds,[]);
       if(!Array.isArray(ids)||!ids.length){await this.ledger.mark(id,"skipped");return;}
-      const people=[];
-      if(direct&&manual.req.characterIds.some(id=>!ids.includes(id))){
+      const roots=direct?[...new Set(manual.req.characterIds.map(id=>id.split("~friend~")[0]))]:ids.slice(0,8);
+      if(roots.some(id=>!ids.includes(id))){
         await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;
       }
-      for(const cid of (direct?manual.req.characterIds:ids.slice(0,8)))people.push(this.providers.profile(await this.api.character(cid)));
+      const available=[];
+      for(const cid of roots){
+        const card=await this.api.character(cid);
+        if(card.id!==cid)throw new Error("Unexpected character identity");
+        available.push(...profiles(card,this.providers.profile));
+      }
+      const people=direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
+      if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
       const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:manual.req.scene,characterIds:manual.req.characterIds}:null);
@@ -218,7 +225,9 @@ export class Worker {
       await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url});
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"gallery-only");return;}
       await this.ledger.mark(id,"delivering");
-      await this.api.deliver(chat,reply,p.characterId,row,p.prompt,id,pictured);
+      const speaker=people.find(x=>x.id===p.characterId);
+      if(!speaker)throw new Error("Unknown speaking character");
+      await this.api.deliver(chat,reply,speaker.owner||speaker.id,row,p.prompt,id,pictured);
       await this.ledger.mark(id,"done");
       this.resultAt=Date.now();this.resultChat=chat.id;
       this.results.delete(chat.id);this.results.set(chat.id,this.resultAt);
@@ -234,7 +243,12 @@ export class Worker {
         if(p.outfits&&Object.keys(p.outfits).length){
           const stateKey="state/"+chat.id, before=fresh[stateKey]||{};
           const keys={...before.outfitKeys};
-          for(const [person,outfit] of Object.entries(p.outfits))if(before.outfits?.[person]!==outfit)delete keys[person];
+          for(const [person,outfit] of Object.entries(p.outfits)){
+            const selected=p.outfitKeys?.[person];
+            const saved=people.find(x=>x.id===person)?.closet?.find(x=>x.key===selected&&x.outfit===outfit);
+            if(saved)keys[person]=saved.key;
+            else if(before.outfits?.[person]!==outfit)delete keys[person];
+          }
           patch[stateKey]={...before,outfits:{...before.outfits,...p.outfits},outfitKeys:keys};
         }
         if(!manual&&!reply&&dayKey)patch[dayKey]={at:Date.now()};
@@ -242,9 +256,16 @@ export class Worker {
         await this.api.patch(ext,patch);
       }
       if(s.config.charGallery!=="off"&&this.api.mirrorCharacter){
-        for(const person of pictured){
-          try{await this.api.mirrorCharacter(person,result.blob);}
-          catch(e){await this.ledger.mark(id,"done",{mirrorFailed:true});}
+        const owners=[...new Set(pictured.map(id=>{const person=people.find(p=>p.id===id);return person.owner||person.id;}))];
+        for(const owner of owners){
+          try{
+            const latest=await this.control(ext,c.revision);
+            if(!latest)break;
+            const key="copied/"+owner, copied=Array.isArray(latest[key])?latest[key]:[];
+            if(copied.includes(row.url))continue;
+            await this.api.mirrorCharacter(owner,result.blob);
+            await this.api.patch(ext,{[key]:[row.url,...copied].slice(0,400)});
+          }catch(e){await this.ledger.mark(id,"done",{mirrorFailed:true});}
         }
       }
       await this.heartbeat(ext,"monitoring "+chats.length+" chats");
