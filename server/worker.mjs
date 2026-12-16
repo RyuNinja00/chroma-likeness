@@ -109,34 +109,48 @@ export class Worker {
       for(const cid of ids.slice(0,8))people.push(this.providers.profile(await this.api.character(cid)));
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
-      const p=await this.providers.plan(cfg,context,people,chat.mode,reply?null:daily);
+      const p=await this.providers.plan(cfg,context,people,chat.mode,reply?null:daily,undefined,s["state/"+chat.id]||{});
       if(!p){await this.ledger.mark(id,"skipped");return;}
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
       await this.ledger.mark(id,"generating");
       await this.heartbeat(ext,"generating image");
-      const result=await this.providers.image(cfg,p,people.find(x=>x.id===p.characterId));
+      const pictured=p.characterIds||[p.characterId];
+      const cast=pictured.map(id=>people.find(x=>x.id===id));
+      if(cast.some(x=>!x))throw new Error("Unknown planned character");
+      const result=await this.providers.image(cfg,p,cast.length===1?cast[0]:cast);
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled-after-generation");return;}
       await this.ledger.mark(id,"uploading");
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
       await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url});
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"gallery-only");return;}
       await this.ledger.mark(id,"delivering");
-      await this.api.deliver(chat,reply,p.characterId,row,p.prompt,id);
+      await this.api.deliver(chat,reply,p.characterId,row,p.prompt,id,pictured);
       await this.ledger.mark(id,"done");
       this.resultAt=Date.now();this.resultChat=chat.id;
       this.results.delete(chat.id);this.results.set(chat.id,this.resultAt);
       while(this.results.size>64)this.results.delete(this.results.keys().next().value);
       const fresh=await this.control(ext,c.revision);
       if(fresh){
-        const key="photos/"+p.characterId;
-        const list=Array.isArray(fresh[key])?fresh[key]:[];
-        const patch={[key]:[{path:row.url,id:row.id,caption:p.prompt,chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80)};
+        const patch={};
+        for(const person of pictured){
+          const key="photos/"+person;
+          const list=Array.isArray(fresh[key])?fresh[key]:[];
+          patch[key]=[{path:row.url,id:row.id,caption:p.prompt,chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80);
+        }
+        if(p.outfits&&Object.keys(p.outfits).length){
+          const stateKey="state/"+chat.id, before=fresh[stateKey]||{};
+          const keys={...before.outfitKeys};
+          for(const [person,outfit] of Object.entries(p.outfits))if(before.outfits?.[person]!==outfit)delete keys[person];
+          patch[stateKey]={...before,outfits:{...before.outfits,...p.outfits},outfitKeys:keys};
+        }
         if(!reply&&dayKey)patch[dayKey]={at:Date.now()};
         await this.api.patch(ext,patch);
       }
       if(s.config.charGallery!=="off"&&this.api.mirrorCharacter){
-        try{await this.api.mirrorCharacter(p.characterId,result.blob);}
-        catch(e){await this.ledger.mark(id,"done",{mirrorFailed:true});}
+        for(const person of pictured){
+          try{await this.api.mirrorCharacter(person,result.blob);}
+          catch(e){await this.ledger.mark(id,"done",{mirrorFailed:true});}
+        }
       }
       await this.heartbeat(ext,"monitoring "+chats.length+" chats");
     } catch(e) {
