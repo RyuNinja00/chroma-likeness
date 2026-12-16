@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.11";
+const manifestVersion = "4.5.1-server.12";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5233,7 +5233,15 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
     if(scene.length>1800)throw Error("Keep the server scene request within 1800 characters.");
     const key="serverManual/"+id, old=shared[key], result=shared["serverManualResult/"+id];
     if(old?.revision===control.revision&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request for this chat is already queued.");
-    const req={id:uid(),kind:"scene",scene,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now()};
+    const arena=await chatArena(id);
+    let replyId;
+    if(arena!=="conversation"){
+      const latest=(await recentTurns(id)).at(-1);
+      const extra=parse(latest?.extra,{})||{};
+      if(!latest?.id||!isReply(latest)||!latest.content?.trim()||extra.hiddenFromAI||extra.hiddenFromAICharacterIds?.length||extra.attachments?.some(a=>a.type==="image"))throw Error("Wait for an unpictured completed reply before queuing a roleplay or game scene.");
+      replyId=latest.id;
+    }
+    const req={id:uid(),kind:"scene",scene,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now(),...(replyId?{replyId}:{})};
     await serverStore.patch({[key]:req});
     serverModeLine.textContent="Scene request queued on server.";
     note("Queued on the server (one text planning call and at most one image call). You can close this browser.");
