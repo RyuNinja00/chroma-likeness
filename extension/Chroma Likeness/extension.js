@@ -6422,9 +6422,11 @@ async function serverModeGate() {
   serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   const active = control.enabled === true;
-  const recent = status.runtime === "node" && Date.now() - Number(status.at || 0) < 120000;
+  const now = Date.now(), age = now - Number(status.at || 0);
+  const recent = status.runtime === "node" && age >= 0 && age < 120000;
+  const inFlight = status.runtime === "node" && age >= 0 && Number(status.busyUntil || 0) > now;
   serverModeLine.textContent = active
-    ? "Server mode: " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
+    ? "Server mode: " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : inFlight ? (status.mode || "working") + " (last update stale; request may still be in flight)" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
     : "Browser mode" + (recent ? " · native worker standing by" : "");
   if (active) {
     const counts = status.jobs || {};
