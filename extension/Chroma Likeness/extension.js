@@ -6504,6 +6504,7 @@ async function serverModeGate() {
     const budget=status.budget, jobs=Array.isArray(status.recentJobs)?status.recentJobs.slice(0,8):[];
     const lines=[];
     if(budget&&Number.isFinite(budget.used)&&Number.isFinite(budget.limit))lines.push("Rolling 24-hour job allowance: "+budget.used+" / "+budget.limit);
+    if(budget?.text&&budget?.image)lines.push("Provider attempts (24h): text "+budget.text.used+"/"+budget.text.limit+" · image "+budget.image.used+"/"+budget.image.limit);
     for(const j of jobs)lines.push(String(j.id||"").slice(0,12)+" · "+String(j.kind||"job")+" · "+String(j.status||"unknown")+(j.stage?" ("+j.stage+")":"")+(j.httpStatus?" · HTTP "+j.httpStatus:"")+(j.mirrorFailed?" · gallery copy failed":"")+(j.postDeliveryWarning?" · post-delivery sync warning":"")+(j.recoverablePhoto?" · local recovery copy":""));
     const id = currentChat();
     const blocked=status.blocked||{}, blockedCount=Object.keys(blocked).length;
