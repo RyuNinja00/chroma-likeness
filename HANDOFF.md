@@ -1,60 +1,89 @@
 # Chroma Likeness server development handoff
 
-## Current milestone
+Updated December 16, 2026 · Client **4.5.1-server.22** · Native worker **0.3.3**
 
-Client 4.5.1-server.22 and native worker 0.3.3. Develop on `server-side` and fast-forward `feature/picture-test` only after verifying CI. Leave `main` unchanged pending approval. Check the remote heads and the [worker workflow](.github/workflows/server-worker-check.yml) at the start of the next session. The Git commit containing this document identifies the milestone.
+**Start with shared scheduling on the installed Marinara revision.** The queue bridge, ComfyUI adapter and character wardrobe learning are implemented and tested offline. The next milestone is to verify that they work together with the browser closed. Production deployment and live provider results remain unverified.
 
-The [worker guide](server/README.md) covers setup, ownership, data protection, and the new controls. Keep the original Compose project and persistent ledger volume. Preserve client approval and card data. No browser runtime, extra HTTP port, or privileged container is required.
+## Where to resume
 
-## Implemented
+| Branch | Role | Checkpoint before this documentation update |
+| --- | --- | --- |
+| [server-side](https://github.com/RyuNinja00/chroma-likeness/tree/server-side) | Develop and run CI here | [6dd30b3](https://github.com/RyuNinja00/chroma-likeness/commit/6dd30b341f36054c883fe3dbe4b52cd791aa4db1) |
+| [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test) | Integration testing after CI passes | Same code as `server-side` at `6dd30b3` |
+| [main](https://github.com/RyuNinja00/chroma-likeness/tree/main) | Requires owner approval before changes | `3050c63` |
 
-- Opt-in shared Docker exchange with a build-time registration in Marinara's connections plugin. Venice multi-edit and Runware use the Engine's in-process provider lanes, background permits and connection admission. ComfyUI goes through the Engine's native image service once. Active queue settings, a matching Engine endpoint/account and the same server process matter. This cannot serialize external processes. Text and vision calls remain independent.
-- Saved ComfyUI connections support basic text-to-image, custom API graphs, reference slots, proxy credentials, cancellation and output retrieval. Worker restart can recover output bytes for review. Ambiguous generation and delivery are never automatically replayed. Engine loss during an upstream render may require manual history inspection.
-- Native solo shots record the saved outfit key. A confirmed rating can file and analyze the latest shot, or compare linked photos. Venice vision returns a bounded garment vocabulary. Positive targets, negative comparisons, approval, dismissal, description history, selected outfit synchronization and optional provider-bound clothing photo reuse are implemented. Existing legacy votes and photos are retained. Analysis uses full images and one text allowance per attempt.
+Check the latest remote heads and [worker workflow](.github/workflows/server-worker-check.yml) before editing. [Run #173](https://github.com/RyuNinja00/chroma-likeness/actions/runs/49819209628) passed on the code checkpoint. All 188 offline tests passed. CI checked Node 22 syntax, verified the reproducible source package, built the default Docker image and ran container smoke checks. Artifact publication is optional.
 
-## SpicyAPI editing in 0.3.3
+The later draft changes to prompt filtering in `extension/Chroma Likeness/extension.js` and `server/providers.mjs` were interrupted and never pushed. Start from the committed files. This handoff changes documentation only. The published native path remains scoped to ordinary non-sexual photos.
 
-- [Model-specific editing](server/README.md#spicyapi-image-editing) now covers Seedream 5.0 Pro, Seedream 5.5 and Qwen Image Edit Spicy. Client and worker share the prompt code. Regenerate the embedded copy with `node scripts/sync-spicy-prompts.mjs` after changes.
-- The native direct path requires `CHROMA_SPICYAPI_KEY` on the server and explicit saved models. It supports one Qwen source, numbered Seedream references, approved outfit guidance and text-to-image for initial portraits. It does not use the shared Marinara exchange. The existing shared providers are unchanged.
-- The new tests exercise prompt routing, trimming, upload order, cancellation and task handling using mocks. Live model output and signed storage hosts need verification on an authorized test account. Compare the same portrait and request with all three editors before judging visual gains.
+## Runtime and data ownership
 
-## Card versions and first portraits in 0.3.2
+The [worker guide](server/README.md) covers installation and upgrades. The approved extension provides settings, manual actions and review. A single unprivileged Node.js worker polls Marinara through authenticated REST and shared extension storage. It needs no browser, exposed worker port or Docker socket. Browser automation for photos pauses while server monitoring owns the work.
 
-- [Transfer learning](server/README.md#transfer-learning-to-a-new-card) uses an explicit earlier card ID or character JSON export and the new main card in the selected chat. The client checks paused ownership, previews the copy, rereads both cards and verifies the nested patch. Only current likeness and missing wardrobe items travel. Existing conflicting learning, provider authorizations and worker memory stay separate.
-- [Retry first appearance](server/README.md#retry-first-appearance) uses a confirmed native solo job. The worker ignores old references, outfit state and shared Chroma appearance, then uploads a gallery candidate without posting. The latest candidate per chat is stored as IDs and a local path. Accepting starts a new heart revision with a one-level restore on the card. The scene field also accepts /retry.
-- Offline coverage in server/test/card-learning.test.mjs and server/test/portrait-retry.test.mjs exercises the actual client handlers with mock storage, nested card updates and the native worker with mock providers. Test both controls on an installed Marinara instance before treating them as live verified.
+- Keep the original Compose project name, persistent data volume, extension configuration and card data. Back up Marinara and the worker volume before upgrades. Use an isolated copy for staging. Keep credentials out of Git and the shared media volume.
+- Pause monitoring and drain active jobs before changing ownership or deployment settings. Start the worker with Compose or `npm start` so the exclusive lock is held. Never clear the ledger, lock or recovery files to force a restart.
+- [worker.mjs](server/worker.mjs) handles chat cursors, scheduling and delivery. [ledger.mjs](server/ledger.mjs) records job claims and allowances. [recovery.mjs](server/recovery.mjs) retains output for review. Inspect ambiguous submissions and partial deliveries before retrying. Replaying a request can duplicate a charge or a post.
+- Automatic monitoring covers selected chats, an explicit list or all eligible chats. Conversation photos post separately. Roleplay and Game photos attach to the intended reply. Native sets support two or three independent frames in Conversation only. Full scene continuity, broader set support and native video remain open.
 
-## Feedback learning in 0.3.1
+## Provider routing
 
-- Server likeness ratings are opt-in per session. New solo photos up to 4 MiB record a job ID, reference revision and image hashes. The worker verifies the gallery bytes, character, heart, chat, previous vote and active ownership before applying a rating. It stores only a bounded set of labels per comparison. A repeated comparison with the same model can reuse the result. Existing ratings without revision markers remain available.
-- Clothing learning combines observations across rated photos for one chat, character and saved outfit. Compare up to four photos per confirmed action. The worker retains structured clothing observations and hashes in the local ledger. Newly analyzed observations can affect a proposal. Only approval changes the description or generation guidance. Photo reuse needs its own explicit approval.
-- Review conflicting attributes, restore previous descriptions, or clear saved observations. A worn outfit stays in planner context even with a large wardrobe. Approved clothing text reaches solo and pair prompts. Reference photo reuse remains solo only.
-- Check `server/likeness-learning.mjs`, `server/clothing-memory.mjs`, `server/clothing-learning.mjs` and the associated tests first when extending this work. The client request builders are exercised with Node and mock storage. No browser or paid model was used for verification.
+| Worker configuration | What happens | Scope |
+| --- | --- | --- |
+| Default direct mode | Venice, Runware or opt-in SpicyAPI runs from the worker | Serializes Chroma jobs only |
+| Shared Venice or Runware | A derived Engine image consumes the shared volume and enters Marinara's provider lane, background permit and connection admission | Requires queueing enabled and competing jobs in the same Engine process with a matching account and endpoint |
+| Shared ComfyUI | Marinara's native image service uses a saved connection, credentials, proxy headers and workflow | Marinara takes its own lane and GPU turn once. ComfyUI must be reachable from the Engine container. |
 
-## Verification
+Follow [shared scheduling setup](server/README.md#shared-marinara-media-scheduling-and-comfyui) for the derived image, `chroma-media` volume and `compose.shared.yaml` overlay. Stock Marinara keeps the queue inside its process. Text and vision calls remain separate. Slurp schedules its own posts. Only matching media jobs can share a lane. A missing host heartbeat or disabled queue defers work without a direct fallback.
 
-From the repository root run the following commands.
+The bridge uses [install-media.mjs](server/install-media.mjs), [media-exchange.mjs](server/media-exchange.mjs) and [marinara-media.mjs](server/marinara-media.mjs). The exchange has a 15-minute deadline including queue wait. Cancellation can stop waiting while an external render continues. A restarted worker can collect completed bytes for review. Engine loss after submission may require checking provider history manually.
+
+## Learning and card controls
+
+Learning changes future prompts and reference choices. Model weights stay unchanged.
+
+| Feature | Current behavior | Data boundary |
+| --- | --- | --- |
+| [Likeness ratings](server/README.md#server-likeness-ratings) | Opt in per session for tracked solo worker photos up to 4 MiB. Positive ratings reinforce matches and poor ratings identify corrections. | The worker verifies the chat, job, heart revision and image hashes. Reversing an unchanged comparison can reuse cached results. Older unversioned ratings remain available. |
+| [Wardrobe learning](server/README.md#learning-from-character-clothing-ratings) | Compare up to four rated photos of one character and outfit. Review conflicts, dismiss, approve or restore a description. | Approved text can guide solo and pair prompts. Sending the positive example for future solo generation requires separate, revocable approval. |
+| [Transfer learning](server/README.md#transfer-learning-to-a-new-card) | Select the new main card, pause and drain, then preview the old card ID or a compatible JSON export. Copy current likeness and missing outfits selectively. | No automatic name match. Existing conflicting learning wins. Gallery links still rely on the original albums. Local caches, pending proposals and photo permissions stay behind. Keep the source until the copy is verified. |
+| [Retry first appearance](server/README.md#retry-first-appearance) | Enter `/retry` or `retry` alone in Chroma's **Scene or image prompt** field, or use the Gallery control. Confirm a fresh solo candidate from authored card details. | The candidate stays in the gallery without a chat post. Only acceptance changes the heart. Acceptance starts a clean likeness revision and retains the wardrobe. One prior heart set can be restored if it existed. |
+
+A new vision comparison sends full photos to Venice and uses one job and one text attempt. Plain wardrobe ratings do not call a provider. Review [likeness-learning.mjs](server/likeness-learning.mjs), [clothing-learning.mjs](server/clothing-learning.mjs) and [clothing-memory.mjs](server/clothing-memory.mjs) before extending feedback. Card transfer and retry coverage lives in [card-learning.test.mjs](server/test/card-learning.test.mjs) and [portrait-retry.test.mjs](server/test/portrait-retry.test.mjs).
+
+## SpicyAPI editing
+
+[Native SpicyAPI](server/README.md#spicyapi-image-editing) requires direct mode, explicitly saved models and a separate `CHROMA_SPICYAPI_KEY` in the worker environment. It rejects shared mode. Seedream 5.0 Pro anchors identity to the first reference. Seedream 5.5 leads with the intended result and assigns numbered roles. Qwen Image Edit Spicy uses one source and text guidance for clothing. Pair edits require a compatible Seedream model.
+
+Edit [spicy-prompts.mjs](server/spicy-prompts.mjs) and run `node scripts/sync-spicy-prompts.mjs` to refresh the embedded client copy. [spicy-api.mjs](server/spicy-api.mjs) handles uploads and task polling. Mock tests cover prompt routing, trimming, reference order and transport. No paid provider calls were made for this checkpoint. Output quality, latency and signed download hosts still need live verification.
+
+## Next work in priority order
+
+Use a staging copy and obtain authorization before any billable tests. Record the Engine revision, workflow, job IDs and observed result without credentials or private images. Fix failures in the corresponding implementation and add a regression test before moving on.
+
+1. **Shared scheduling.** Compare the installed Engine with the tested revision. Build the derived image and check the shared mount and connection IDs. Run a Chroma job alongside foreground generation and a matching Slurp media job. Verify foreground priority, no provider overlap on the same lane and release after cancellation. With all browsers closed, check two monitored chats for exactly one delivery per eligible request.
+2. **ComfyUI.** Test a basic graph, then an authenticated reference graph with likeness first and approved clothing last. Verify missing slots fail before submission. Cancel a queued job and interrupt the worker during another render. Confirm completed output is recoverable without a second submission. Inspect upstream history if the Engine loses a prompt ID.
+3. **Character learning.** Rate positive and poor ordinary clothing examples. Repeat a comparison and check that cached evidence costs no extra text allowance. Dismiss a proposal, approve another, verify the worn selection and next prompt, then restore and revoke reuse. Reverse a likeness vote and change the heart during a pending comparison to check stale results are discarded.
+4. **Card lifecycle.** Test both transfer sources with an edited card under a new ID. Check destination conflicts, retained ratings, gallery links and large card limits. Try a primary character and a recurring friend for retry. Verify preview, acceptance and one-step restore without a chat post.
+5. **Editor fidelity.** Compare the same ordinary portrait and requested edit across the three editors. Check identity, clothing and framing against the source. Record any provider response or storage-host mismatch before changing the adapter.
+
+## Reproduce the checks
+
+Run from the repository root in a clean checkout. The worker packaging test reads committed files from `HEAD`. The client ZIP uses the working tree.
 
 ```sh
-node --test server/test/*.test.mjs
 node --input-type=module --check < "extension/Chroma Likeness/extension.js"
+node --test server/test/*.test.mjs
 bash scripts/test-native-worker-package.sh
+mkdir -p releases
 sh scripts/package.sh
 ```
 
-The milestone has 188 offline tests. GitHub Actions runs the Node 22 suite, source package checks and the default worker Docker build. Artifact publication stays optional. The optional host compatibility check uses Node 24 and a trusted Marinara checkout.
+For the optional upstream check, use Node 24 with a trusted Engine checkout.
 
 ```sh
 node scripts/test-marinara-media.mjs /path/to/Marinara-Engine
 ```
 
-Checked against [Marinara 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5). The script exercises the upstream queue with a same-account competitor and the upstream ComfyUI adapter with mocked upload, prompt, history and view responses. It substitutes the network and selected surrounding dependencies. This does not start a full Engine.
+The check against [Marinara 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5) serialized a same-account Venice competitor and exercised ComfyUI upload, submission, history polling and output download with a mocked network. It loads selected upstream modules. Full Engine startup, the derived image, installed Slurp interoperability and real provider behavior remain unverified.
 
-## Next integration work
-
-1. Test the derived Engine Docker build against the installed Engine revision. Stage with a separate test copy of user data. Verify the volume ownership, connection IDs and shared queue switch. Check a Chroma request alongside foreground generation and a Slurp media job using the same account.
-2. Run a basic ComfyUI workflow, then a reference workflow. Check authenticated proxy access, cancellation while queued, worker interruption and collection of completed output without duplicate submission. The current bridge aborts the Engine request. It cannot guarantee cancellation of an already running external render.
-3. Check one positive and one poor ordinary character photo through the UI. Review, dismiss, approve and revoke. Confirm card merge behavior for a primary character and a friend. Run a solo image only with explicit operator consent for provider charges. Verify the resulting clothes and retained likeness.
-4. With an approved test account, verify an eligible solo thumbs-down, reversal, cancellation and heart change. Compare several rated photos twice. Check that a repeat with unchanged inputs uses no new text allowance. Verify the new controls and prompt quality with a real model.
-5. On test copies of an edited card, compare direct copy and JSON import. Verify existing destination fields, copied ratings, the gallery preview, acceptance and restore. Check actual card size limits when previous references are large.
-6. Live provider fidelity, the optional derived Engine container and Slurp coexistence remain unverified. Do not claim production readiness or deploy to the user's server on the basis of mocked tests.
+Group related changes into one commit on `server-side`, verify GitHub Actions and fast-forward `feature/picture-test` only for a verified integration milestone. Leave `main` unchanged pending explicit approval.
