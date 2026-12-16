@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.6";
+const manifestVersion = "4.5.1-server.7";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5208,7 +5208,6 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
     if(control.protocol!=="native-v1")throw Error("Update native server monitoring first.");
     if(control.paused)throw Error("Resume server jobs before requesting a picture.");
     if(control.scope!=="all"&&!control.chatIds?.includes(id))throw Error("This chat is outside the worker's selected scope.");
-    if(c.owner||other?.owner)throw Error("Native scene requests currently support main chat characters only.");
     if(scene.length>1800)throw Error("Keep the server scene request within 1800 characters.");
     const key="serverManual/"+id, old=shared[key], result=shared["serverManualResult/"+id];
     if(old?.revision===control.revision&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request for this chat is already queued.");
