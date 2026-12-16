@@ -17,6 +17,28 @@ export function candidate(turns,control,chatId,cursor) {
   if(extra.chromaLikeness || extra.attachments?.some(a=>a.type==="image") || ["drawing","done"].includes(extra.handyPicture?.state))return null;
   return m;
 }
+const replyRoles=new Set(["assistant","character","model","narrator"]);
+const msgTime=m=>Date.parse(m?.createdAt||"");
+const messageCursor=m=>({id:m.id,createdAt:m.createdAt});
+export function nextReply(messages,control,chatId,cursor,now=Date.now()){
+  const baseline=Number(control.enabledAt||Infinity);
+  const cursorTime=typeof cursor==="object"&&cursor?msgTime(cursor):NaN;
+  const legacyIndex=typeof cursor==="string"?messages.findIndex(m=>m.id===cursor):-1;
+  let advance=null;
+  for(let i=0;i<messages.length;i++){
+    const m=messages[i], at=msgTime(m);
+    if(!m.id||!Number.isFinite(at)||at<baseline||i<=legacyIndex||
+       (Number.isFinite(cursorTime)&&(at<cursorTime||(at===cursorTime&&String(m.id)<=String(cursor.id)))))continue;
+    if(m.id===control.baselines?.[chatId]){advance=messageCursor(m);continue;}
+    if(!replyRoles.has(m.role)||!String(m.content||"").trim()){advance=messageCursor(m);continue;}
+    const extra=parse(m.extra)||{};
+    if(extra.hiddenFromAI===true||extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done"){advance=messageCursor(m);continue;}
+    if(now-at<15000 || (extra.handyPicture?.state==="drawing"&&now-Number(extra.handyPicture.at||at)<600000))return {advance,reply:null,pending:true};
+    if(extra.handyPicture?.state==="drawing"){advance=messageCursor(m);continue;}
+    return {advance,reply:m,pending:false};
+  }
+  return {advance,reply:null,pending:false};
+}
 export function dailyKey(date) {
   const h=date.getHours();
   const slot=h>=6&&h<11?"morning":h>=21||h<1?"night":"";
@@ -38,7 +60,7 @@ export class Worker {
     return s.serverRuntime?.enabled===true && s.serverRuntime?.protocol==="native-v1" && s.serverRuntime.revision===revision ? s : null;
   }
   async heartbeat(ext,mode) {
-    await this.api.patch(ext,{serverWorkerStatus:{at:Date.now(),mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node"}});
+    await this.api.patch(ext,{serverWorkerStatus:{at:Date.now(),mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",jobs:this.ledger.summary?.()||{}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -48,33 +70,46 @@ export class Worker {
     const chats=scopeChats(await this.api.chats(),c);
     if(!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
     const chat=chats[this.index++%chats.length];
-    const turns=await this.api.turns(chat.id);
-    const latest=candidate(turns,c,chat.id,this.ledger.state.cursors[chat.id]);
+    const cursor=this.ledger.state.cursors[chat.id];
+    const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
+    const history=this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
+    if(!history.complete){await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
+    const turns=history.messages;
+    const selected=nextReply(turns,c,chat.id,cursor);
+    if(selected.advance)await this.ledger.cursor(chat.id,selected.advance);
+    const latest=selected.reply;
+    const context=latest?turns.slice(0,turns.findIndex(m=>m.id===latest.id)+1):turns;
     const daily=s.config.daily==="on"&&chat.mode==="conversation"?dailyKey(new Date()):null;
     const dayKey=daily?"daily/"+chat.id+"/"+daily:null;
-    const reply=latest && !(chat.mode!=="conversation"&&s.config.story==="off") ? latest : null;
-    const id=reply?jobKey("reply",chat.id,reply.id):dayKey&&!s[dayKey]?jobKey("daily",chat.id,daily):null;
+    const storyOff=chat.mode!=="conversation"&&s.config.story==="off";
+    if(latest&&storyOff){await this.ledger.cursor(chat.id,messageCursor(latest));}
+    const reply=latest&&!storyOff?latest:null;
+    const dailyId=dayKey&&!s[dayKey]?jobKey("daily",chat.id,daily):null;
+    const id=reply?jobKey("reply",chat.id,reply.id):dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
     if(!id){await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     if(!await this.control(ext,c.revision))return;
+    // Skip non-requested conversations and disabled story photos before consuming a job slot.
+    const requested=context.slice(-2).some(t=>/\b(photo|picture|selfie|snapshot)\b/i.test(t.content||""));
+    if(reply&&!requested&&((chat.mode==="conversation"&&(s.config.initiative||"off")==="off")||(chat.mode!=="conversation"&&s.config.story==="photos"))){
+      await this.ledger.cursor(chat.id,messageCursor(reply));return;
+    }
+    if(reply&&Object.hasOwn(this.ledger.state.jobs,id)){await this.ledger.cursor(chat.id,messageCursor(reply));return;}
     const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
     if(used>=this.limit){await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:reply?"reply":"daily"})) {
-      if(reply)await this.ledger.cursor(chat.id,reply.id);
+      if(reply)await this.ledger.cursor(chat.id,messageCursor(reply));
       return;
     }
     try {
-      if(reply)await this.ledger.cursor(chat.id,reply.id);
+      if(reply)await this.ledger.cursor(chat.id,messageCursor(reply));
       const details=await this.api.chat(chat.id);
       const ids=parse(details.characterIds,[]);
       if(!Array.isArray(ids)||!ids.length){await this.ledger.mark(id,"skipped");return;}
       const people=[];
       for(const cid of ids.slice(0,8))people.push(this.providers.profile(await this.api.character(cid)));
-      // Conversation initiative off means explicit everyday picture requests only.
-      if(reply&&chat.mode==="conversation"&&(s.config.initiative||"off")==="off"&&!turns.slice(-2).some(t=>/\b(photo|picture|selfie|snapshot)\b/i.test(t.content||""))){await this.ledger.mark(id,"skipped");return;}
-      if(reply&&chat.mode!=="conversation"&&s.config.story==="photos"&&!turns.slice(-2).some(t=>/\b(photo|picture|selfie|snapshot)\b/i.test(t.content||""))){await this.ledger.mark(id,"skipped");return;}
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
-      const p=await this.providers.plan(cfg,turns,people,chat.mode,reply?null:daily);
+      const p=await this.providers.plan(cfg,context,people,chat.mode,reply?null:daily);
       if(!p){await this.ledger.mark(id,"skipped");return;}
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
       await this.ledger.mark(id,"generating");
@@ -83,10 +118,12 @@ export class Worker {
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled-after-generation");return;}
       await this.ledger.mark(id,"uploading");
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
-      await this.ledger.mark(id,"uploaded",{galleryId:row.id});
+      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url});
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"gallery-only");return;}
+      await this.ledger.mark(id,"delivering");
       await this.api.deliver(chat,reply,p.characterId,row,p.prompt,id);
       await this.ledger.mark(id,"done");
+      this.resultAt=Date.now();this.resultChat=chat.id;
       const fresh=await this.control(ext,c.revision);
       if(fresh){
         const key="photos/"+p.characterId;
@@ -95,7 +132,10 @@ export class Worker {
         if(!reply&&dayKey)patch[dayKey]={at:Date.now()};
         await this.api.patch(ext,patch);
       }
-      this.resultAt=Date.now();this.resultChat=chat.id;
+      if(s.config.charGallery!=="off"&&this.api.mirrorCharacter){
+        try{await this.api.mirrorCharacter(p.characterId,result.blob);}
+        catch(e){await this.ledger.mark(id,"done",{mirrorFailed:true});}
+      }
       await this.heartbeat(ext,"monitoring "+chats.length+" chats");
     } catch(e) {
       // No automatic retries of ambiguous paid submissions or writes.
@@ -113,7 +153,7 @@ async function main(){
   let stopping=false;
   process.on("SIGTERM",()=>{stopping=true;});process.on("SIGINT",()=>{stopping=true;});
   try{
-    const ledger=new Ledger(dir);await ledger.init();
+    const ledger=new Ledger(dir);await ledger.init();await ledger.recoverInterrupted();
     const worker=new Worker(new Marinara(),ledger);
     console.log("Native Chroma worker started (Node.js, no browser)");
     while(!stopping){
