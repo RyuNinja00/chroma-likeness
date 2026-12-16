@@ -39,14 +39,22 @@ export function nextReply(messages,control,chatId,cursor,now=Date.now()){
   }
   return {advance,reply:null,pending:false};
 }
-// A manual contextual request is immutable and scoped to one existing reply.
+// A manual request is immutable and scoped to a selected chat.
 export function manualRequest(shared, chats, revision, now=Date.now()) {
   const requests=[];
   for(const chat of chats) {
     const req=shared["serverManual/"+chat.id], result=shared["serverManualResult/"+chat.id];
     if(!req || typeof req.id!=="string" || !req.id || req.id.length>128 ||
-       typeof req.replyId!=="string" || !req.replyId || req.replyId.length>512 ||
        req.revision!==revision || result?.id===req.id)continue;
+    const kind=req.kind||"context";
+    if(kind==="context"){
+      if(typeof req.replyId!=="string"||!req.replyId||req.replyId.length>512)continue;
+    }else if(kind==="scene"){
+      if(typeof req.scene!=="string"||!req.scene.trim()||req.scene.length>1800||
+         !Array.isArray(req.characterIds)||req.characterIds.length<1||req.characterIds.length>2||
+         new Set(req.characterIds).size!==req.characterIds.length||
+         req.characterIds.some(id=>typeof id!=="string"||!id||id.length>512))continue;
+    }else continue;
     if(!Number.isFinite(req.at)||req.at>now+60000)continue;
     requests.push({chat,req,expired:now-req.at>1800000,cancelled:shared["serverManualCancel/"+chat.id]?.id===req.id});
   }
@@ -124,7 +132,8 @@ export class Worker {
     const history=manual?{messages:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
     if(!history.complete){await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
     const turns=history.messages;
-    const selected=manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
+    const direct=manual?.req.kind==="scene";
+    const selected=direct?{}:manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
     if(manual && selected.reason){await finishManual(selected.reason);return;}
     if(manual && selected.pending){await this.heartbeat(ext,"manual request waiting for reply to settle");return;}
     if(!manual && selected.advance)await this.ledger.cursor(chat.id,selected.advance);
@@ -139,7 +148,7 @@ export class Worker {
     const automaticId=reply?jobKey("reply",chat.id,reply.id):null;
     // An explicit request may re-plan a reply skipped before image generation,
     // but never replay a completed or ambiguous paid image request.
-    const id=reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
+    const id=direct?jobKey("scene",chat.id,manual.req.id):reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):!manual&&dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
     if(!id){await finishManual("no eligible reply");await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     const current=await this.control(ext,c.revision);
     if(!current || current.serverRuntime.paused===true)return;
@@ -155,7 +164,7 @@ export class Worker {
     }
     const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
     if(used>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
-    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:manual?"manual":reply?"reply":"daily"})) {
+    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:direct?"scene":manual?"manual":reply?"reply":"daily"})) {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
     }
@@ -165,16 +174,20 @@ export class Worker {
       const ids=parse(details.characterIds,[]);
       if(!Array.isArray(ids)||!ids.length){await this.ledger.mark(id,"skipped");return;}
       const people=[];
-      for(const cid of ids.slice(0,8))people.push(this.providers.profile(await this.api.character(cid)));
+      if(direct&&manual.req.characterIds.some(id=>!ids.includes(id))){
+        await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;
+      }
+      for(const cid of (direct?manual.req.characterIds:ids.slice(0,8)))people.push(this.providers.profile(await this.api.character(cid)));
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
-      const p=await this.providers.plan(cfg,context,people,chat.mode,reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual));
+      const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:manual.req.scene,characterIds:manual.req.characterIds}:null);
       if(!p){await this.ledger.mark(id,"skipped");return;}
       const beforeImage=await this.control(ext,c.revision);
       if(!beforeImage||(manual&&beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id)){await this.ledger.mark(id,"cancelled");return;}
       await this.ledger.mark(id,"generating");
       await this.heartbeat(ext,"generating image");
       const pictured=p.characterIds||[p.characterId];
+      if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x))throw new Error("Unknown planned character");
       const result=await this.providers.image(cfg,p,cast.length===1?cast[0]:cast);
@@ -203,7 +216,8 @@ export class Worker {
           for(const [person,outfit] of Object.entries(p.outfits))if(before.outfits?.[person]!==outfit)delete keys[person];
           patch[stateKey]={...before,outfits:{...before.outfits,...p.outfits},outfitKeys:keys};
         }
-        if(!reply&&dayKey)patch[dayKey]={at:Date.now()};
+        if(!manual&&!reply&&dayKey)patch[dayKey]={at:Date.now()};
+        if(direct)patch["lastScene/"+chat.id+"/"+pictured.slice().sort().join("|")]=p.prompt.slice(0,1800);
         await this.api.patch(ext,patch);
       }
       if(s.config.charGallery!=="off"&&this.api.mirrorCharacter){
