@@ -24,9 +24,14 @@ export function dailyKey(date) {
   const d=new Date(date);if(h<1)d.setDate(d.getDate()-1);
   return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")+"/"+slot;
 }
+export function budgetLimit(value) {
+  const n=Number(value ?? 24);
+  if(!Number.isInteger(n)||n<1||n>1000)throw new Error("MAX_JOBS_PER_24H must be an integer from 1 to 1000");
+  return n;
+}
 export class Worker {
-  constructor(api,ledger,providers={validate,profile,plan,image}) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";
+  constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
+    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.limit=limit;
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
@@ -51,6 +56,8 @@ export class Worker {
     const id=reply?jobKey("reply",chat.id,reply.id):dayKey&&!s[dayKey]?jobKey("daily",chat.id,daily):null;
     if(!id){await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     if(!await this.control(ext,c.revision))return;
+    const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
+    if(used>=this.limit){await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:reply?"reply":"daily"})) {
       if(reply)await this.ledger.cursor(chat.id,reply.id);
       return;
