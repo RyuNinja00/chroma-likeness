@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.16";
+const manifestVersion = "4.5.1-server.17";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3325,8 +3325,37 @@ const nativeWardrobeTitle=label(nativeWardrobeBox,"Outfit title",node("input"));
 nativeWardrobeTitle.maxLength=60;
 const nativeWardrobeText=label(nativeWardrobeBox,"Clothing description",node("textarea"));
 nativeWardrobeText.maxLength=1200;
-const nativeRefGallery=label(nativeWardrobeBox,"Gallery image ID (current chat)",node("input"));
-nativeRefGallery.maxLength=512;
+const nativeRefGallery=label(nativeWardrobeBox,"Gallery still image (current chat)",node("select"));
+options(nativeRefGallery,[["","Load current chat gallery first"]]);
+let nativeRefGalleryChat=null;
+const nativeGalleryFilter=label(nativeWardrobeBox,"Filter image IDs",node("input"));
+nativeGalleryFilter.maxLength=100;
+let nativeGalleryRows=[];
+function renderNativeGallery(){
+ const term=nativeGalleryFilter.value.trim().toLowerCase(),previous=nativeRefGallery.value;
+ const rows=nativeGalleryRows.filter(r=>r.id.toLowerCase().includes(term)).slice(0,250);
+ options(nativeRefGallery,[["","Select gallery image"],...rows.map(r=>[r.id,r.label])]);
+ if(rows.some(r=>r.id===previous))nativeRefGallery.value=previous;
+}
+nativeGalleryFilter.oninput=renderNativeGallery;
+button(nativeWardrobeBox,"Load current chat gallery",async()=>{
+ const chat=chatId;if(!chat)throw Error("Select a chat first.");
+ const rows=await host("/gallery/"+enc(chat));
+ if(!Array.isArray(rows))throw Error("Unexpected gallery response");
+ const found=[];
+ for(const row of rows){
+  if(typeof row?.id!=="string"||typeof row.url!=="string"||(row.mediaType&&row.mediaType!=="image"))continue;
+  try{
+   const url=new URL(row.url,location.origin),p=url.pathname.split("/");
+   if(url.origin!==location.origin||p.length!==6||p[1]!=="api"||p[2]!=="gallery"||p[3]!=="file"||decodeURIComponent(p[4])!==chat||!/\.(png|jpe?g|webp)$/i.test(p[5])||url.search||url.hash)continue;
+   found.push({id:row.id,label:(Number.isFinite(Date.parse(row.createdAt))?new Date(row.createdAt).toLocaleString()+" · ":"")+row.id});
+  }catch{}
+ }
+ if(chatId!==chat)throw Error("Chat changed; reload gallery.");
+ nativeRefGalleryChat=chat;nativeGalleryRows=found;
+ nativeGalleryFilter.value="";renderNativeGallery();
+ note(found.length+" local still-image records. Filter by ID if more than 250. Inspect the image in your gallery before linking.");
+});
 const nativeRefItems=label(nativeWardrobeBox,"Clothing reference",node("select"));
 const nativeRefInfo=node("small");nativeWardrobeBox.append(nativeRefInfo);
 const nativeRefNote=label(nativeWardrobeBox,"Clothing reference note",node("textarea"));nativeRefNote.maxLength=240;
@@ -3350,6 +3379,7 @@ async function loadNativeWardrobe(){
   if(!chat||!person)throw Error("Select a chat and character first.");
   const items=await readCloset(person);
   nativeWardrobeLoaded={chat,person,items};
+  if(nativeRefGalleryChat!==chat){nativeRefGalleryChat=null;nativeGalleryRows=[];nativeGalleryFilter.value="";renderNativeGallery();}
   options(nativeWardrobeItems,[["","Select outfit"],...items.map(x=>[x.key,x.title||x.key])]);
   nativeWardrobeTitle.value="";nativeWardrobeText.value="";refreshNativeRefs(null);
   nativeWardrobeStatus.textContent=items.length+" saved outfits. Select an item to edit.";
@@ -3369,21 +3399,25 @@ async function queueWardrobe(actionName){
   if((isRef||["edit","remove","wear"].includes(actionName))&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
   if(actionName==="remove"&&!window.confirm("Remove the selected saved outfit? Existing gallery pictures are not deleted."))return;
   const refId=nativeRefItems.value;
-  if(isRef&&!["reference-add","reference-clear-preferred"].includes(actionName)&&!refId)throw Error("Select a reference first.");
-  if(actionName==="reference-add"&&(!nativeRefGallery.value.trim()||!window.confirm("Link this existing ordinary clothing reference image?")))return;
+  if(isRef&&!["reference-add","reference-clear-preferred","reference-audit","reference-prune"].includes(actionName)&&!refId)throw Error("Select a reference first.");
+  if(actionName==="reference-add"){
+    if(nativeRefGalleryChat!==chat||!nativeRefGallery.value)throw Error("Load the current chat gallery and select an image.");
+    if(!window.confirm("Link this existing ordinary clothing reference image?"))return;
+  }
+  if(actionName==="reference-prune"&&!window.confirm("Remove only links missing from the current chat gallery? Existing images and links in other chats will not be deleted."))return;
   if(actionName==="reference-remove"&&!window.confirm("Remove this reference link only?"))return;
   const req={id:uid(),revision:c.revision,pauseToken:c.pauseToken,at:Date.now(),person,action:actionName,
     ...((isRef||["edit","remove","wear"].includes(actionName))?{key}:{}),
     ...(isRef?{referenceId:refId,galleryId:nativeRefGallery.value.trim(),rating:nativeRefRating.value,note:nativeRefNote.value.trim()}:{}),
     ...(["save","edit"].includes(actionName)?{title:nativeWardrobeTitle.value.trim(),outfit:nativeWardrobeText.value.trim()}:{}),
-    ...(["remove","reference-add","reference-remove"].includes(actionName)?{confirm:true}:{})};
+    ...(["remove","reference-add","reference-remove","reference-prune"].includes(actionName)?{confirm:true}:{})};
   if(["save","edit"].includes(actionName)&&req.outfit.length<4)throw Error("Enter a clothing description.");
   await serverStore.patch({["serverWardrobe/"+chat]:req});
   nativeWardrobeStatus.textContent="Maintenance queued. Keep worker paused until acknowledged, then refresh wardrobe.";
 }
 for(const [actionName,labelText] of [["save","Save new outfit"],["edit","Save selected outfit edits"],["wear","Select worn outfit"],["clear","Clear worn outfit"],["remove","Remove selected outfit"],["audit","Audit wardrobe consistency"],["repair","Repair wardrobe consistency"]])
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
-for(const [actionName,labelText] of [["reference-add","Link gallery clothing reference"],["reference-prefer","Mark preferred reference"],["reference-clear-preferred","Clear preferred reference"],["reference-rate","Save reference rating"],["reference-note","Save reference note"],["reference-remove","Remove reference link"]])
+for(const [actionName,labelText] of [["reference-add","Link gallery clothing reference"],["reference-prefer","Mark preferred reference"],["reference-clear-preferred","Clear preferred reference"],["reference-rate","Save reference rating"],["reference-note","Save reference note"],["reference-remove","Remove reference link"],["reference-audit","Check reference availability"],["reference-prune","Remove missing gallery links"]])
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 const settings = section("Settings and diagnostics", true);
 const imageProviderSelect = label(settings, "Picture provider", node("select"));

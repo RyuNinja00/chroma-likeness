@@ -3,7 +3,7 @@ import {Marinara,parse} from "./api.mjs";
 import {scopeChats} from "./worker.mjs";
 import {randomUUID} from "node:crypto";
 import {pathToFileURL} from "node:url";
-import {readLibrary,referenceActions,galleryReference,changeLibrary} from "./outfit-references.mjs";
+import {readLibrary,referenceActions,galleryReference,changeLibrary,auditLibrary} from "./outfit-references.mjs";
 const validKey=k=>typeof k==="string"&&/^o[a-z0-9]+$/i.test(k);
 const safeId=k=>typeof k==="string"&&k.length>0&&k.length<=512&&!["__proto__","constructor","prototype"].includes(k);
 const norm=s=>String(s||"").trim().toLowerCase().replace(/\s+/g," ");
@@ -38,7 +38,11 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
    selectedKey:selected||null,status:!selected?(current?"unsaved description":"not selected"):!item||typeof item.outfit!=="string"?"missing outfit":current!==item.outfit?"description differs":"synchronized"};
  };
  if(action==="audit")return inspect(shared[stateKey],cl.map);
- if(action==="reference-list"){if(!validKey(key)||!cl.map[key])throw Error("Unknown outfit");return readLibrary(cl.map[key]);}
+ if(action==="reference-list"||action==="reference-audit"){
+  if(!validKey(key)||!cl.map[key])throw Error("Unknown outfit");
+  if(action==="reference-list")return readLibrary(cl.map[key]);
+  return auditLibrary(cl.map[key],await api.gallery(chatId),chatId,api.config.origin);
+ }
  if(!c?.enabled||c.paused!==true||!c.pauseToken||shared.serverWorkerStatus?.drainedToken!==c.pauseToken||shared.serverWorkerStatus?.drainedRevision!==c.revision||Date.now()-Number(shared.serverWorkerStatus?.at||0)>120000)throw Error("Pause native worker and wait for drain confirmation first");
  const check=async()=>{const s=await api.storage(ext),control=s.serverRuntime,worker=s.serverWorkerStatus;const age=Date.now()-Number(worker?.at||0);
   if(!control?.enabled||control.revision!==c.revision||!control.paused||control.pauseToken!==c.pauseToken||worker?.drainedToken!==c.pauseToken||worker?.drainedRevision!==c.revision||age<0||age>120000)throw Error("Worker ownership or drain confirmation changed");
@@ -61,15 +65,17 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
   if(!validKey(key)||!cl.map[key])throw Error("Unknown outfit");
   const before=structuredClone(cl.map[key]);
   const gallery=action==="reference-add"?galleryReference(await api.gallery(chatId),chatId,galleryId,api.config.origin):undefined;
-  const next=changeLibrary(before,action,{referenceId,gallery,note,rating,confirm});
+  const audit=action==="reference-prune"?auditLibrary(before,await api.gallery(chatId),chatId,api.config.origin):undefined;
+  const next=changeLibrary(before,action,{referenceId,gallery,note,rating,confirm,audit});
   const current=await reread();
   if(!same(current[key],before))throw Error("Outfit changed while editing references");
   await check();
+  if(action==="reference-prune"&&same(readLibrary(before),next))return {ok:true,key,status:"No missing links to remove",count:next.items.length};
   // The catalog is deliberately separate from legacy generator-facing picture/vote fields.
   await api.request("/api/characters/"+encodeURIComponent(owner),"PATCH",closetPatch(card,person,{[key]:{nativeOutfitReferences:next}}).body);
   const actual=(await reread())[key];
   if(!same(readLibrary(actual),next))throw Error("Reference library write not confirmed");
-  return {ok:true,key,status:"Reference library updated",count:next.items.length};
+  return {ok:true,key,status:action==="reference-prune"?(readLibrary(before).items.length-next.items.length)+" missing links removed":"Reference library updated",count:next.items.length};
  }
  let patch,selected=key;
  if(action==="save"||action==="edit"){

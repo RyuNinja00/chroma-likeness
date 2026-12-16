@@ -3,17 +3,19 @@ import {randomUUID} from "node:crypto";
 const MAX=24;
 const clean=(v,max)=>{if(typeof v!=="string"||v.trim().length>max)throw Error("Invalid reference note");return v.trim();};
 const identifier=v=>typeof v==="string"&&v.length>0&&v.length<=512&&!/[\x00-\x1f]/.test(v);
-export const referenceActions=new Set(["reference-add","reference-remove","reference-prefer","reference-rate","reference-note","reference-clear-preferred"]);
+export const referenceActions=new Set(["reference-add","reference-remove","reference-prefer","reference-rate","reference-note","reference-clear-preferred","reference-prune"]);
 export function readLibrary(item){
  const raw=item?.nativeOutfitReferences;
  if(raw==null)return {version:1,items:[],preferredId:null};
  if(raw.version!==1||!Array.isArray(raw.items)||raw.items.length>MAX)throw Error("Invalid outfit reference library; inspect before editing");
- const ids=new Set();
+ const ids=new Set(),links=new Set();
  for(const r of raw.items){
   if(!identifier(r?.id)||!identifier(r.chatId)||!identifier(r.galleryId)||!["unrated","up","down"].includes(r.rating)||typeof r.note!=="string"||r.note.length>240||ids.has(r.id))throw Error("Invalid outfit reference record");
-  ids.add(r.id);
+  const link=JSON.stringify([r.chatId,r.galleryId]);
+  if(links.has(link))throw Error("Duplicate outfit reference record");
+  links.add(link);ids.add(r.id);
  }
- if(raw.preferredId!=null&&!ids.has(raw.preferredId))throw Error("Invalid preferred reference");
+ if(raw.preferredId!=null&&(!ids.has(raw.preferredId)||raw.items.find(r=>r.id===raw.preferredId)?.rating==="down"))throw Error("Invalid preferred reference");
  return {version:1,items:raw.items.map(r=>({...r})),preferredId:raw.preferredId??null};
 }
 export function galleryReference(rows,chatId,galleryId,origin){
@@ -25,13 +27,34 @@ export function galleryReference(rows,chatId,galleryId,origin){
  if(row.mediaType&&row.mediaType!=="image")throw Error("Select a still image");
  return {chatId,galleryId};
 }
-export function changeLibrary(item,action,{referenceId,gallery,note,rating,confirm}={}){
+// Availability means a valid gallery metadata record exists, not that image bytes were read.
+export function auditLibrary(item,rows,chatId,origin){
+ const lib=readLibrary(item);
+ if(!Array.isArray(rows)||rows.some(r=>!r||typeof r.id!=="string"))throw Error("Invalid gallery listing; no cleanup performed");
+ const seen=new Set();
+ for(const r of rows){if(seen.has(r.id))throw Error("Ambiguous gallery listing; no cleanup performed");seen.add(r.id);}
+ const entries=lib.items.map(r=>{
+  if(r.chatId!==chatId)return {id:r.id,status:"other chat"};
+  if(!seen.has(r.galleryId))return {id:r.id,status:"missing"};
+  try{galleryReference(rows,chatId,r.galleryId,origin);return {id:r.id,status:"available"};}
+  catch{return {id:r.id,status:"invalid metadata"};}
+ });
+ const counts={available:0,missing:0,invalid:0,otherChat:0};
+ for(const row of entries)counts[{"available":"available","missing":"missing","invalid metadata":"invalid","other chat":"otherChat"}[row.status]]++;
+ return {counts,entries,preferredStatus:entries.find(r=>r.id===lib.preferredId)?.status||"not selected",status:counts.available+" available; "+counts.missing+" missing; "+counts.invalid+" invalid; "+counts.otherChat+" in other chats"};
+}
+export function changeLibrary(item,action,{referenceId,gallery,note,rating,confirm,audit}={}){
  const lib=readLibrary(item),index=lib.items.findIndex(r=>r.id===referenceId);
  if(action==="reference-add"){
   if(!confirm||!identifier(gallery?.chatId)||!identifier(gallery?.galleryId))throw Error("Confirm the selected ordinary clothing reference");
   if(lib.items.some(r=>r.chatId===gallery.chatId&&r.galleryId===gallery.galleryId))throw Error("Image already linked");
   if(lib.items.length>=MAX)throw Error("Reference library is full (24)");
   lib.items.push({id:randomUUID(),...gallery,rating:"unrated",note:"",at:Date.now()});
+ }else if(action==="reference-prune"){
+  if(!confirm||!Array.isArray(audit?.entries))throw Error("Confirm cleanup of missing references");
+  const missing=new Set(audit.entries.filter(x=>x.status==="missing").map(x=>x.id));
+  lib.items=lib.items.filter(r=>!missing.has(r.id));
+  if(missing.has(lib.preferredId))lib.preferredId=null;
  }else if(action==="reference-clear-preferred")lib.preferredId=null;
  else{
   if(index<0)throw Error("Unknown reference");
