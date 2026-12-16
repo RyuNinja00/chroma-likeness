@@ -40,6 +40,11 @@ export class Marinara {
   }
   chats() { return this.request("/api/chats"); }
   chat(id) { return this.request("/api/chats/" + enc(id)); }
+  async generationStatus(id) {
+    const value=await this.request("/api/generate/status/"+enc(id));
+    if(typeof value?.active!=="boolean" || (value.translating!==undefined&&typeof value.translating!=="boolean"))throw new Error("Unexpected generation status response");
+    return {active:value.active,translating:value.translating===true};
+  }
   async page(id, limit=64, before=null) {
     const query = new URLSearchParams({limit:String(limit)});
     if(before) query.set("before",before.createdAt+"|"+enc(before.id));
@@ -108,7 +113,8 @@ export class Marinara {
       if (!target) throw new Error("Target reply missing; picture retained in gallery");
       if(target.content!==reply.content)throw new Error("Target reply changed; picture retained in gallery");
       const old = parse(target.extra) || {};
-      if (old.attachments?.some(a=>a.type==="image")) throw new Error("Reply already has an image; picture retained in gallery");
+      if (old.hiddenFromAI===true||old.hiddenFromAICharacterIds?.length)throw new Error("Target reply became hidden; picture retained in gallery");
+      if (old.attachments?.some(a=>a.type==="image")||["drawing","done"].includes(old.handyPicture?.state)) throw new Error("Reply already has an image or pending native image; picture retained in gallery");
       await this.request(path + "/" + enc(target.id) + "/extra","PATCH",{...extra,attachments:[...(old.attachments || []),attachment]});
     } else {
       await this.request(path,"POST",{role:"assistant",characterId:person,content:"",extra:{...extra,attachments:[attachment]}});
