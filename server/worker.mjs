@@ -1,3 +1,4 @@
+import {visible,tracker,sceneState,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
@@ -306,8 +307,28 @@ export class Worker {
     if(!current || current.serverRuntime.paused===true)return;
     if(manual&&current["serverManual/"+chat.id]?.id!==manual.req.id)return;
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
-    // Skip non-requested conversations and disabled story photos before consuming a job slot.
-    if(!manual&&reply&&!automaticEligible(context,chat.mode,s.config)){
+    const stateKey="state/"+chat.id;
+    const stateOnly=!manual&&reply&&!automaticEligible(visible(context),chat.mode,s.config);
+    const world=!manual&&reply?await tracker(this.api,chat,reply,s.config):undefined;
+    const command=!manual&&reply&&wardrobeCommand(context);
+    const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
+    if(command||world){
+      const details=await this.api.chat(chat.id),members=parse(details.characterIds,[]);
+      const roster=[];
+      if(Array.isArray(members))for(const cid of members.slice(0,8)){
+        const card=await this.api.character(cid);
+        if(card.id!==cid)throw Error("Unexpected character identity");
+        roster.push(...profiles(card,profile,s[stateKey]?.outfitKeys||{}));
+      }
+      let next=sceneState(s[stateKey]||{},roster,{},world);
+      if(command)next=await applyCommand(this.api,command,roster,next,active);
+      if(!await active())return;
+      if(JSON.stringify(next)!==JSON.stringify(s[stateKey])){
+        await this.api.patch(ext,{[stateKey]:next});
+        s[stateKey]=next;
+      }
+    }
+    if(stateOnly&&s.config.serverMemory!=="on"){
       await this.ledger.cursor(chat.id,messageCursor(reply));await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
     if(Object.hasOwn(this.ledger.state.jobs,id)){
@@ -318,8 +339,8 @@ export class Worker {
     if(reservedTime(this.quiet)){await this.heartbeat(ext,"reserved provider quiet hours");return;}
     const usage=this.usage();
     if(usage.claims>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
-    if(usage.text>=this.providerLimits.text||usage.image>=this.providerLimits.image){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
-    if(cfg.shared&&!await ready(this.mediaDir,cfg.imageProvider)){
+    if(usage.text>=this.providerLimits.text||(!stateOnly&&usage.image>=this.providerLimits.image)){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
+    if(!stateOnly&&cfg.shared&&!await ready(this.mediaDir,cfg.imageProvider)){
       await this.heartbeat(ext,"waiting for Marinara shared media connection");return;
     }
     const allowed=async()=>{
@@ -369,9 +390,23 @@ export class Worker {
       }:{})});
       const scene=retry?"Create a fresh, solo, fully clothed head-and-shoulders portrait of this fictional adult against a simple backdrop. Respect stated features and age. Choose a distinct interpretation of unspecified facial details. Variation "+id.slice(0,12)+" (do not draw text).":
         isSet?manual.req.scenes[setIndex]:manual?.req.scene;
-      const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,retry?{}:s["state/"+chat.id]||{},Boolean(manual),direct?{scene,characterIds:manual.req.characterIds}:null);
-      if(!p){await this.ledger.mark(id,"skipped");return;}
+      if(!retry)prepareLooks(people,s);
+      const capture=Boolean(!manual&&reply);
+      const options={capture,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
+        caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};
+      const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,retry?{}:s[stateKey]||{},Boolean(manual),direct?{scene,characterIds:manual.req.characterIds}:null,options);
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
+      if(capture&&p?.updates){
+        const fresh=await this.control(ext,c.revision);
+        if(!fresh||fresh.serverRuntime.paused){await this.ledger.mark(id,"cancelled");return;}
+        const patch=rememberLooks(people,p.updates.looks,fresh);
+        const before=fresh[stateKey]||{};
+        const next=sceneState(before,people,p.updates);
+        if(JSON.stringify(before)!==JSON.stringify(next))patch[stateKey]=next;
+        if(Object.keys(patch).length)await this.api.patch(ext,patch);
+        await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
+      }
+      if(!p||p.picture===false||stateOnly){await this.ledger.mark(id,"skipped");return;}
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();
@@ -379,7 +414,7 @@ export class Worker {
       const pictured=p.characterIds||[p.characterId];
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
       const cast=pictured.map(id=>people.find(x=>x.id===id));
-      if(cast.some(x=>!x))throw new Error("Unknown planned character");
+      if(cast.some(x=>!x||x.group))throw new Error("Unknown planned character");
       let filedOutfit;
       if(!retry&&!p.changeOutfit)for(const [index,person] of cast.entries()){
         const state=s["state/"+chat.id]||{};

@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.23";
+const manifestVersion = "4.5.1-server.24";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3948,6 +3948,11 @@ options(handoffSelect, [
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
+const serverMemorySelect = label(settings, "Server · remember changes between photos", node("select"));
+options(serverMemorySelect, [
+  ["off", "Photo checks, tracker updates and wardrobe commands only"],
+  ["on", "Analyze each eligible reply (uses extra writer calls and daily jobs)"],
+]);
 const autoFriendsSelect = label(settings, "Other characters in a chat", node("select"));
 options(autoFriendsSelect, [
   ["on", "Find them automatically and give each their own heart and wardrobe"],
@@ -4077,6 +4082,7 @@ function fillForm() {
   explicitSelect.value = config.explicitRoute || "uncensored";
   ageGuardSelect.value = config.ageGuard || "on";
   ageModeSelect.value = config.ageMode || "real";
+  serverMemorySelect.value = config.serverMemory || "off";
   autoFriendsSelect.value = config.autoFriends || "on";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
@@ -4123,6 +4129,7 @@ button(controls, "Save settings", async () => {
     explicitRoute: explicitSelect.value,
     ageGuard: ageGuardSelect.value,
     ageMode: ageModeSelect.value,
+    serverMemory: serverMemorySelect.value,
     autoFriends: autoFriendsSelect.value,
     refusesExplicit: handoffSelect.value === "reset" ? [] : config.refusesExplicit || [],
     appearanceMode: appearanceModeSelect.value,
