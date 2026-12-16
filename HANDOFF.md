@@ -1,20 +1,17 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.22** · Native worker **0.3.3**
+Updated December 16, 2026 · Client **4.5.1-server.23** · Native worker **0.3.4**
 
-**Start with shared scheduling on the installed Marinara revision.** The queue bridge, ComfyUI adapter and character wardrobe learning are implemented and tested offline. The next milestone is to verify that they work together with the browser closed. Production deployment and live provider results remain unverified.
+**Next step is staging on the installed Marinara revision.** Rebuild both the worker and the optional derived Engine image. The foreground cooldown fix runs inside the Engine. Preserve the existing Compose project name, volume, configuration and cards.
 
 ## Where to resume
 
-| Branch | Role | Checkpoint before this documentation update |
-| --- | --- | --- |
-| [server-side](https://github.com/RyuNinja00/chroma-likeness/tree/server-side) | Develop and run CI here | [6dd30b3](https://github.com/RyuNinja00/chroma-likeness/commit/6dd30b341f36054c883fe3dbe4b52cd791aa4db1) |
-| [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test) | Integration testing after CI passes | Same code as `server-side` at `6dd30b3` |
-| [main](https://github.com/RyuNinja00/chroma-likeness/tree/main) | Requires owner approval before changes | `3050c63` |
+- Develop on [server-side](https://github.com/RyuNinja00/chroma-likeness/tree/server-side). Verify the [workflow](https://github.com/RyuNinja00/chroma-likeness/actions/workflows/server-worker-check.yml) for the latest push before fast-forwarding [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test). Leave `main` at `3050c63` unless the owner approves a change.
+- [Scheduling and ComfyUI](https://github.com/RyuNinja00/chroma-likeness/commit/3f31de49ab2c1dc7cd24e29472dce92b99c0c12d) release the lane and permit during a background admission refusal. Only a typed Engine busy error before the attempt starts can re-enter the queue. The original deadline and single job claim still apply. Graph validation checks input values and rejects duplicate references that would shift slots.
+- [Character and clothing feedback](https://github.com/RyuNinja00/chroma-likeness/commit/cb4eb6b9dcae0e5c7ac10c2fd51b31c23a8e1f0a) checks gallery bytes again after vision and binds new wardrobe approvals to the contributing evidence. A refusal invalidates the affected observations. Existing proposals only have a primary photo hash. Earlier approvals and ratings remain readable. Reviews and subsequent prompts can emphasize specific colors, fabrics and patterns.
+- Paired prompts map each reference to its actual owner, including a lone second-person heart on compatible providers. Seedream and Qwen preserve local edit intent across writer paraphrases. Explicit wardrobe changes suppress stale outfit guidance. The native path remains scoped to ordinary non-sexual photos.
 
-Check the latest remote heads and [worker workflow](.github/workflows/server-worker-check.yml) before editing. [Run #173](https://github.com/RyuNinja00/chroma-likeness/actions/runs/49819209628) passed on the code checkpoint. All 188 offline tests passed. CI checked Node 22 syntax, verified the reproducible source package, built the default Docker image and ran container smoke checks. Artifact publication is optional.
-
-The later draft changes to prompt filtering in `extension/Chroma Likeness/extension.js` and `server/providers.mjs` were interrupted and never pushed. Start from the committed files. This handoff changes documentation only. The published native path remains scoped to ordinary non-sexual photos.
+**Verified offline** on Node 24 with 200 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
 
 ## Runtime and data ownership
 
@@ -31,7 +28,7 @@ The [worker guide](server/README.md) covers installation and upgrades. The appro
 | --- | --- | --- |
 | Default direct mode | Venice, Runware or opt-in SpicyAPI runs from the worker | Serializes Chroma jobs only |
 | Shared Venice or Runware | A derived Engine image consumes the shared volume and enters Marinara's provider lane, background permit and connection admission | Requires queueing enabled and competing jobs in the same Engine process with a matching account and endpoint |
-| Shared ComfyUI | Marinara's native image service uses a saved connection, credentials, proxy headers and workflow | Marinara takes its own lane and GPU turn once. ComfyUI must be reachable from the Engine container. |
+| Shared ComfyUI | Marinara's native image service uses a saved connection, credentials, proxy headers and workflow | Marinara manages the lane and GPU turn. ComfyUI must be reachable from the Engine container. |
 
 Follow [shared scheduling setup](server/README.md#shared-marinara-media-scheduling-and-comfyui) for the derived image, `chroma-media` volume and `compose.shared.yaml` overlay. Stock Marinara keeps the queue inside its process. Text and vision calls remain separate. Slurp schedules its own posts. Only matching media jobs can share a lane. A missing host heartbeat or disabled queue defers work without a direct fallback.
 
@@ -84,6 +81,6 @@ For the optional upstream check, use Node 24 with a trusted Engine checkout.
 node scripts/test-marinara-media.mjs /path/to/Marinara-Engine
 ```
 
-The check against [Marinara 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5) serialized a same-account Venice competitor and exercised ComfyUI upload, submission, history polling and output download with a mocked network. It loads selected upstream modules. Full Engine startup, the derived image, installed Slurp interoperability and real provider behavior remain unverified.
+The expanded check against [Marinara 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5) used the upstream queue, connection admission, image orchestration and ComfyUI code. It covered same-account serialization, foreground cooldown with a virtual clock, cancellation, the basic graph and an authenticated four-reference graph. Upload bytes, slot order, history polling and download were checked with mock transport. The GPU turn, credentials, storage and some service dependencies were simulated.
 
-Group related changes into one commit on `server-side`, verify GitHub Actions and fast-forward `feature/picture-test` only for a verified integration milestone. Leave `main` unchanged pending explicit approval.
+Group related changes into atomic commits and push once per milestone. Check the latest remote heads and CI before promoting the integration branch.
