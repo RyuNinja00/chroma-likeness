@@ -1,5 +1,5 @@
 import { Marinara, parse } from "./api.mjs";
-import { Ledger, jobKey } from "./ledger.mjs";
+import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { validate, profile, profiles, plan, image } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -128,7 +128,7 @@ export class Worker {
           while(this.results.size>64)this.results.delete(this.results.keys().next().value);
           count++;
         }
-      }catch(e){console.warn("Delivery verification unavailable:",e.status||e.name);}
+      }catch(e){if(e instanceof LedgerWriteError)throw e;console.warn("Delivery verification unavailable:",e.status||e.name);}
     }
     return count;
   }
@@ -271,11 +271,12 @@ export class Worker {
             if(copied.includes(row.url))continue;
             await this.api.mirrorCharacter(owner,result.blob);
             await this.api.patch(ext,{[key]:[row.url,...copied].slice(0,400)});
-          }catch(e){await this.ledger.mark(id,"done",{mirrorFailed:true});}
+          }catch(e){if(e instanceof LedgerWriteError)throw e;await this.ledger.mark(id,"done",{mirrorFailed:true});}
         }
       }
       await this.heartbeat(ext,"monitoring "+chats.length+" chats");
     } catch(e) {
+      if(e instanceof LedgerWriteError)throw e;
       // No automatic retries of ambiguous paid submissions or writes.
       const previous=this.ledger.state.jobs[id]?.status;
       if(previous!=="done")await this.ledger.mark(id,"needs-review",{stage:previous||"unknown",httpStatus:e.status||null});
@@ -299,7 +300,7 @@ async function main(){
     const worker=new Worker(new Marinara(),ledger);
     console.log("Native Chroma worker started (Node.js, no browser)");
     while(!stopping){
-      try{await worker.tick();}catch(e){console.warn("Worker check failed:",e.status||e.name);}
+      try{await worker.tick();}catch(e){if(e instanceof LedgerWriteError)throw e;console.warn("Worker check failed:",e.status||e.name);}
       if(!stopping)await sleep(6000);
     }
   }finally{console.log("Native worker stopped");}
