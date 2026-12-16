@@ -3240,7 +3240,7 @@ const serverPauseButton = button(serverSection, "Pause / resume server jobs", as
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
   const shared=await serverStore.get(), control=shared?.serverRuntime;
   if(!control?.enabled || control.protocol!=="native-v1")throw Error("Enable native server monitoring first.");
-  const next={...control,paused:!control.paused,pauseRequestedAt:control.paused?null:Date.now()};
+  const next={...control,paused:!control.paused,pauseRequestedAt:control.paused?null:Date.now(),pauseToken:control.paused?null:uid()};
   await serverStore.patch({serverRuntime:next});
   if(serverData)serverData.serverRuntime=next;
   note(next.paused?"Pause requested. The current job may finish; browser automatic jobs remain disabled.":"Server jobs resumed.");
@@ -3261,7 +3261,7 @@ serverSection.append(node("small", "All mode checks Conversation, Roleplay and G
 function serverDrained(shared){
   const control=shared?.serverRuntime, status=shared?.serverWorkerStatus;
   return control?.paused===true&&status?.runtime==="node"&&status.drainedRevision===control.revision&&
-    Number(status.drainedAt||0)>=Number(control.pauseRequestedAt||Infinity)&&
+    typeof control.pauseToken==="string"&&status.drainedToken===control.pauseToken&&
     Date.now()-Number(status.at||0)<120000;
 }
 button(serverSection, "Enable / update server monitoring", async () => {
