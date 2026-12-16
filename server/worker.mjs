@@ -179,8 +179,8 @@ export class Worker {
     if(!manual&&reply&&!automaticEligible(context,chat.mode,s.config)){
       await this.ledger.cursor(chat.id,messageCursor(reply));return;
     }
-    if(reply&&Object.hasOwn(this.ledger.state.jobs,id)){
-      if(!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
+    if(Object.hasOwn(this.ledger.state.jobs,id)){
+      if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id].status);return;
     }
     const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
