@@ -71,7 +71,7 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
 }
 export function manualTarget(turns,id,now=Date.now()) {
   const m=turns.find(x=>x.id===id), extra=parse(m?.extra)||{};
-  if(!m||!replyRoles.has(m.role)||!String(m.content||"").trim())return {reason:"reply missing or empty"};
+  if(!m||!replyRoles.has(m.role)||!String(m.content||"").trim()||!Number.isFinite(msgTime(m)))return {reason:"reply missing or empty"};
   if(extra.hiddenFromAI===true||extra.hiddenFromAICharacterIds?.length)return {reason:"reply is hidden"};
   if(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done")return {reason:"reply already pictured"};
   if(now-msgTime(m)<15000||extra.handyPicture?.state==="drawing")return {pending:true};
@@ -203,11 +203,12 @@ export class Worker {
     const direct=manual?.req.kind==="scene";
     const cursor=this.ledger.state.cursors[chat.id];
     const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
-    const history=manual?{messages:direct?[]:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
+    const sceneReply=direct&&chat.mode!=="conversation";
+    const history=manual?{messages:direct&&!sceneReply?[]:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
     if(!history.complete){this.setBlocked(chat.id,"history exceeds catch-up limit");await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
     this.setBlocked(chat.id,null);
     const turns=history.messages;
-    const selected=direct?{}:manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
+    const selected=sceneReply?manualTarget(turns,manual.req.replyId):direct?{}:manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
     if(manual && selected.reason){await finishManual(selected.reason);return;}
     if(manual && selected.pending){await this.heartbeat(ext,"manual request waiting for reply to settle");return;}
     if(!manual && selected.advance)await this.ledger.cursor(chat.id,selected.advance);
