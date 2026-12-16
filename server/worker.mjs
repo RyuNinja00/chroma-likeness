@@ -146,7 +146,7 @@ export class Worker {
     while(this.blocked.size>32)this.blocked.delete(this.blocked.keys().next().value);
   }
   async resetBacklog(ext,shared,control){
-    const requests=Object.entries(shared).filter(([key,req])=>key.startsWith("serverReset/")&&req&&typeof req.id==="string"&&req.id.length<=128&&req.id&&req.revision===control.revision&&req.pauseToken===control.pauseToken&&typeof control.pauseToken==="string"&&shared["serverResetResult/"+key.slice(12)]?.id!==req.id);
+    const requests=Object.entries(shared).filter(([key,req])=>key.startsWith("serverReset/")&&req&&typeof req.id==="string"&&req.id.length<=128&&req.id&&req.revision===control.revision&&req.pauseToken===control.pauseToken&&typeof control.pauseToken==="string"&&typeof req.messageId==="string"&&req.messageId.length<=512&&Number.isFinite(Date.parse(req.createdAt))&&shared["serverResetResult/"+key.slice(12)]?.id!==req.id);
     if(!requests.length)return;
     const chats=scopeChats(await this.api.chats(),control);
     for(const [key,req] of requests.slice(0,1)){
@@ -154,12 +154,12 @@ export class Worker {
       let receipt=this.ledger.state.resets?.[id];
       if(!chats.some(c=>c.id===id))receipt={id:req.id,revision:control.revision,status:"outside scope",at:Date.now()};
       else if(receipt?.id!==req.id||receipt.revision!==control.revision){
-        const latest=(await this.api.page(id,1)).at(-1);
+        const latest=await this.api.findMessage(id,m=>m.id===req.messageId&&m.createdAt===req.createdAt);
         const current=await this.control(ext,control.revision);
         if(!current?.serverRuntime.paused||current.serverRuntime.pauseToken!==control.pauseToken||current[key]?.id!==req.id)return;
-        receipt=latest?await this.ledger.resetCursor(id,req.id,control.revision,messageCursor(latest)):{id:req.id,revision:control.revision,status:"no messages",at:Date.now()};
+        receipt=latest?await this.ledger.resetCursor(id,req.id,control.revision,messageCursor(latest)):{id:req.id,revision:control.revision,status:"target no longer available",at:Date.now()};
       }
-      this.setBlocked(id,null);
+      if(["advanced","already current"].includes(receipt.status))this.setBlocked(id,null);
       await this.api.patch(ext,{[resultKey]:receipt});
     }
   }
