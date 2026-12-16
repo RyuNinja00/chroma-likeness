@@ -1,7 +1,7 @@
 import { Marinara } from "./api.mjs";
 import { settings } from "./probe.mjs";
 import { validate } from "./providers.mjs";
-import { budgetLimit,scopeChats } from "./worker.mjs";
+import { budgetLimit,providerLimits,scopeChats } from "./worker.mjs";
 import { access,readFile,statfs } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
@@ -42,7 +42,7 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
    }
   }
  }catch(e){add("chat / message API",false,e.status?"HTTP "+e.status:"Unexpected API response");}
- try{add("job allowance",true,String(budgetLimit(env.MAX_JOBS_PER_24H))+" claims per rolling 24 hours");}
+ try{const jobs=budgetLimit(env.MAX_JOBS_PER_24H),limits=providerLimits(env,jobs);add("job allowance",true,jobs+" claims / "+limits.text+" text / "+limits.image+" image attempts per rolling 24 hours");}
  catch(e){add("job allowance",false,e.message);}
  const dir=env.DATA_DIR||"/data";
  try{
