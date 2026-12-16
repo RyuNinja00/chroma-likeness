@@ -3,6 +3,11 @@ on:
   push:
     branches: [server-side]
   workflow_dispatch:
+    inputs:
+      publish_bundle:
+        description: Upload native worker source bundle (uses Actions storage)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -24,6 +29,7 @@ jobs:
           bundle="$(bash scripts/package-native-worker.sh "${RUNNER_TEMP}/native-worker-release" "${GITHUB_SHA}")"
           mkdir -p "${RUNNER_TEMP}/native-worker-unpacked"
           tar -xzf "$bundle" -C "${RUNNER_TEMP}/native-worker-unpacked" --no-same-owner --no-same-permissions
+          { echo "### Native worker source bundle SHA-256"; echo "```"; cat "$bundle.sha256"; echo "```"; } >> "$GITHUB_STEP_SUMMARY"
       - name: Build native Docker image from packaged source and verify runtime
         run: |
           docker build -t chroma-worker-ci "${RUNNER_TEMP}/native-worker-unpacked/server"
@@ -32,7 +38,8 @@ jobs:
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check recovery.mjs
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check recover-photo.mjs
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check volume-audit.mjs
-      - name: Publish verified native worker source bundle
+      - name: Publish verified native worker source bundle (optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_bundle }}
         uses: actions/upload-artifact@v4
         with:
           name: native-worker-source-${{ github.sha }}

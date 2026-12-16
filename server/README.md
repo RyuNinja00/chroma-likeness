@@ -208,7 +208,7 @@ Run `docker compose exec -T chroma-worker node volume-audit.mjs` to inspect pers
 
 ## Native worker deployment bundle (0.2.12)
 
-The CI workflow now produces a reproducible, checksummed **native-worker source bundle** after the regression suite and a Docker build from the extracted bundle pass. In GitHub Actions, select a successful Server worker checks run and download its native-worker-source artifact (repository access required; 14-day retention). This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.18. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
+The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.18. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
 
 To build the same bundle from a local clone:
 
