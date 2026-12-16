@@ -21,7 +21,15 @@ export function spicyLocalEdit(scene) {
 }
 
 export function spicyWardrobeChange(scene) {
-  return spicyLocalEdit(scene)&&/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers)\b/i.test(scene);
+  // Look at the object of the edit. A lighting change followed by "keep
+  // the blue coat" should retain the approved coat and its reference.
+  const garment=/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|raincoat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers|belt|cardigan|shorts|blazer)\b/i;
+  return String(scene||"").split(/[.!?;\n]/).some(clause=>{
+    const edit=clause.match(/\b(?:change|replace|remove|add|recolor|adjust|swap|make|turn|move|update|switch|put on|wear|dress (?=the subject|him|her|them|\w+ in))\b/i);
+    if(!edit||/\b(?:do not|don't|never)\s*$/i.test(clause.slice(0,edit.index)))return false;
+    const target=clause.slice(edit.index).split(/\b(?:keep|keeping|retain|retaining|preserve|preserving|leave|leaving|without changing)\b/i)[0];
+    return garment.test(target)&&!/^wear (?:the |their |his |her )?same\b/i.test(target);
+  });
 }
 
 export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,anchor="",limit=Infinity}) {
@@ -52,7 +60,9 @@ export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continu
     if(!people[g.index])throw Error("Missing outfit owner.");
     const owner=pair?names[g.index]:"the subject";
     if(g.photo)roles.push("Image "+(++ref)+" supplies only "+owner+"'s garments and accessories. Match their cut, material and colors.");
-    const clothing=[g.description,...(g.notes||[]).slice(0,3)].map(compact).filter(s=>s&&!compact(scene).toLowerCase().includes(s.toLowerCase()));
+    const corrections=(g.corrections||[]).slice(0,3).map(compact).filter(Boolean);
+    if(corrections.length)focus.push([pair?owner+" — Preserve ":"Preserve ",corrections.join(", ")]);
+    const clothing=[g.description,...(corrections.length?[]:(g.notes||[]).slice(0,3))].map(compact).filter(s=>s&&!compact(scene).toLowerCase().includes(s.toLowerCase()));
     if(clothing.length)details.push([pair?"Match "+owner+"'s outfit — ":"Match the outfit — ",clothing.join(", ")]);
   }
   for(const [i,p] of people.entries()){
@@ -60,7 +70,7 @@ export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continu
     const prefix=pair?names[i]+" — ":"";
     const emphasis=compact(learned||p.focus?.join(", ")).replace(/[.]+$/,"");
     if(emphasis)focus.push([prefix+"Match ",emphasis]);
-    if(base&&!compact(scene).toLowerCase().includes(base.toLowerCase()))details.push([prefix+"Retain ",base]);
+    if(base.trim()&&!compact(scene).toLowerCase().includes(base.toLowerCase()))details.push([prefix+"Retain ",base.trim()]);
   }
   const target=compact(scene);
   if(!target)throw Error("Enter a visible change for the edit.");

@@ -1,8 +1,8 @@
 // Drained wardrobe maintenance. Only confirmed learning actions may use vision.
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import {Marinara,parse} from "./api.mjs";
-import {learningActions,learnClothing,approveClothing,selectEvidence} from "./clothing-learning.mjs";
-import {scopeKey} from "./clothing-memory.mjs";
+import {learningActions,learnClothing,approveClothing,verifyProposal,selectEvidence} from "./clothing-learning.mjs";
+import {scopeKey,guidanceHash} from "./clothing-memory.mjs";
 import {jobKey} from "./ledger.mjs";
 import {scopeChats} from "./worker.mjs";
 import {randomUUID} from "node:crypto";
@@ -117,8 +117,10 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
    const {ledger}=learning,p=before.nativeProposal;
    const delta=approveClothing(before,{chat:chatId,person,key,proposalId,ledger,conditionProvider});
    if(entries.some(([k,v])=>k!==key&&norm(v.outfit)===norm(delta.outfit)))throw Error("Duplicate outfit");
+   await verifyProposal(api,before,ledger);
+   await stable();
    await ledger.mark(p.id,"done",{
-    guidanceHash:delta.nativeGuidance?jobKey(chatId,person,key,delta.outfit,delta.nativeGuidance.emphasis):null,
+    guidanceHash:delta.nativeGuidance?guidanceHash(chatId,person,key,delta.outfit,delta.nativeGuidance):null,
     ...(conditionProvider?{imageDigest:p.digest,approvedGalleryId:p.galleryId,
       conditioning:jobKey(chatId,person,key,delta.outfit,p.primary,conditionProvider,p.digest)}:{})
    });

@@ -201,3 +201,18 @@ test("raw manual prompt goes through without model wording or invented reference
   await c.renderPictureOnce("Adjust lighting.","heart","3:4","key",qwen,"glasses",null,true,"",null,["side"]);
   assert.equal(c.sent.prompt,"Adjust lighting.");assert.equal(c.sent.body.image_url,"heart");
 });
+
+test("a local lighting edit keeps the approved coat even when the writer paraphrases the instruction",async()=>{
+  const {spicyWardrobeChange}=await import("../spicy-prompts.mjs");
+  for(const scene of ["Change the lighting and keep the brown coat.","A person in a dress.","Do not replace her coat.","Wear the same jacket."])
+    assert.equal(spicyWardrobeChange(scene),false,scene);
+  for(const scene of ["Have Sam swap the jacket for a blazer.","At the park. Replace the scarf.","Wear a green raincoat."])
+    assert.equal(spicyWardrobeChange(scene),true,scene);
+  const cfg=worker(pro);
+  const p=await plan(cfg,[],[person],"conversation",null,async()=>Response.json({choices:[
+    {message:{content:JSON.stringify({picture:true,characterId:"p",prompt:"Soft light from the left."})}}
+  ]}),{},true,{scene:"Change the light. Keep the coat.",characterIds:["p"]});
+  const out=imageRequest(cfg,{...p,clothing:{data:"coat",description:"blue coat"}},person);
+  assert.deepEqual(out.references,["heart","angle","coat"]);
+  assert.match(out.prompt,/Preserve all other details of Image 1/);
+});

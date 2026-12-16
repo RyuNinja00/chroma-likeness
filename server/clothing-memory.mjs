@@ -16,7 +16,7 @@ export function summarize(samples,preferred=false){
   if(!positives.length)throw Error("Missing positive photo");
   const target=positives[0],garments=structuredClone(target.garments);
   const categories=new Set(positives.flatMap(p=>p.garments.map(g=>g.category)));
-  const disagreements=[],emphasis=[];
+  const disagreements=[],emphasis=[],corrections=[];
   for(const category of categories){
     const matches=positives.map(p=>uniqueMatch(p,category)).filter(Boolean);
     let garment=uniqueMatch({garments},category);
@@ -34,17 +34,24 @@ export function summarize(samples,preferred=false){
       if(winner&&(!preferred||garment[field]==="unknown"))garment[field]=winner[0];
     }
     // A poor example may be cropped. Only emphasize a visible contradictory detail.
-    const mismatches=negatives.filter(p=>{
-      const other=uniqueMatch(p,category);
-      return other&&fields.some(k=>other[k]!=="unknown"&&garment[k]!=="unknown"&&other[k]!==garment[k]);
-    }).length;
+    const counts=new Map();
+    let mismatches=0;
+    for(const photo of negatives){
+      const other=uniqueMatch(photo,category);
+      if(!other)continue;
+      const different=fields.filter(k=>other[k]!=="unknown"&&garment[k]!=="unknown"&&other[k]!==garment[k]);
+      if(different.length)mismatches++;
+      for(const field of different)counts.set(field,(counts.get(field)||0)+1);
+    }
     if(mismatches)emphasis.push({category,count:mismatches});
+    for(const [field,count] of counts)corrections.push({category,field,value:garment[field],count});
   }
   const study=normalized(garments);
   if(!study)throw Error("Invalid garment memory");
   return {description:study.description,garments:study.garments,summary:{
     positive:positives.length,negative:negatives.length,disagreements,
-    emphasis:emphasis.sort((a,b)=>b.count-a.count)
+    emphasis:emphasis.sort((a,b)=>b.count-a.count),
+    corrections:corrections.sort((a,b)=>b.count-a.count).slice(0,3)
   }};
 }
 
@@ -74,11 +81,16 @@ export function combine(item,chat,primary,entries){
   return summarize(samples,primary.id===lib.preferredId);
 }
 
+// Preserve the original hash format for approvals made before field-level feedback.
+export function guidanceHash(chat,person,key,outfit,record){
+  return jobKey(chat,person,key,outfit,record.emphasis,...(record.corrections==null?[]:[record.corrections]));
+}
+
 // Only the human-approved, ledger-bound vocabulary can go directly to an image prompt.
 export function approvedGuidance(ledger,item,chat,person,key){
   const record=item?.nativeGuidance;
   if(!record||record.chat!==chat)return null;
   const job=ledger.state.jobs[record.jobId];
-  if(!job?.guidanceHash||job.guidanceHash!==jobKey(chat,person,key,item.outfit,record.emphasis))return null;
-  return {description:item.outfit,emphasis:record.emphasis};
+  if(!job?.guidanceHash||job.guidanceHash!==guidanceHash(chat,person,key,item.outfit,record))return null;
+  return {description:item.outfit,emphasis:record.emphasis,corrections:record.corrections||[]};
 }

@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.22";
+const manifestVersion = "4.5.1-server.23";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -258,7 +258,15 @@ function spicyLocalEdit(scene) {
 }
 
 function spicyWardrobeChange(scene) {
-  return spicyLocalEdit(scene)&&/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers)\b/i.test(scene);
+  // Look at the object of the edit. A lighting change followed by "keep
+  // the blue coat" should retain the approved coat and its reference.
+  const garment=/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|raincoat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers|belt|cardigan|shorts|blazer)\b/i;
+  return String(scene||"").split(/[.!?;\n]/).some(clause=>{
+    const edit=clause.match(/\b(?:change|replace|remove|add|recolor|adjust|swap|make|turn|move|update|switch|put on|wear|dress (?=the subject|him|her|them|\w+ in))\b/i);
+    if(!edit||/\b(?:do not|don't|never)\s*$/i.test(clause.slice(0,edit.index)))return false;
+    const target=clause.slice(edit.index).split(/\b(?:keep|keeping|retain|retaining|preserve|preserving|leave|leaving|without changing)\b/i)[0];
+    return garment.test(target)&&!/^wear (?:the |their |his |her )?same\b/i.test(target);
+  });
 }
 
 function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,anchor="",limit=Infinity}) {
@@ -289,7 +297,9 @@ function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=fal
     if(!people[g.index])throw Error("Missing outfit owner.");
     const owner=pair?names[g.index]:"the subject";
     if(g.photo)roles.push("Image "+(++ref)+" supplies only "+owner+"'s garments and accessories. Match their cut, material and colors.");
-    const clothing=[g.description,...(g.notes||[]).slice(0,3)].map(compact).filter(s=>s&&!compact(scene).toLowerCase().includes(s.toLowerCase()));
+    const corrections=(g.corrections||[]).slice(0,3).map(compact).filter(Boolean);
+    if(corrections.length)focus.push([pair?owner+" — Preserve ":"Preserve ",corrections.join(", ")]);
+    const clothing=[g.description,...(corrections.length?[]:(g.notes||[]).slice(0,3))].map(compact).filter(s=>s&&!compact(scene).toLowerCase().includes(s.toLowerCase()));
     if(clothing.length)details.push([pair?"Match "+owner+"'s outfit — ":"Match the outfit — ",clothing.join(", ")]);
   }
   for(const [i,p] of people.entries()){
@@ -297,7 +307,7 @@ function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=fal
     const prefix=pair?names[i]+" — ":"";
     const emphasis=compact(learned||p.focus?.join(", ")).replace(/[.]+$/,"");
     if(emphasis)focus.push([prefix+"Match ",emphasis]);
-    if(base&&!compact(scene).toLowerCase().includes(base.toLowerCase()))details.push([prefix+"Retain ",base]);
+    if(base.trim()&&!compact(scene).toLowerCase().includes(base.toLowerCase()))details.push([prefix+"Retain ",base.trim()]);
   }
   const target=compact(scene);
   if(!target)throw Error("Enter a visible change for the edit.");
@@ -3525,6 +3535,7 @@ function refreshNativeRefs(item){
    proposal?"Original · "+proposal.previous+"\nProposed · "+proposal.description+"\nPositive gallery image · "+proposal.galleryId:"No pending correction.",
    proposal?.summary?proposal.summary.positive+" positive · "+proposal.summary.negative+" poor · "+proposal.summary.newPhotos+" newly analyzed":"",
    proposal?.summary?.disagreements?.length?"Check conflicting details · "+proposal.summary.disagreements.join(", "):"",
+   proposal?.summary?.corrections?.length?"Keep these details · "+proposal.summary.corrections.map(c=>c.category+" "+c.field+" = "+c.value).join(", "):"",
    proposal?.summary?.emphasis?.length?"Details to reinforce · "+proposal.summary.emphasis.map(e=>e.category+" ("+e.count+")").join(", "):"",
    comparison?"Only in the target · "+traits(comparison.onlyTarget)+"\nOnly in the "+(comparison.rating==="down"?"poor":"second positive")+" example · "+traits(comparison.onlyExample):""
  ].filter(Boolean).join("\n");

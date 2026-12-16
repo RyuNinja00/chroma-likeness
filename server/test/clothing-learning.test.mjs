@@ -263,3 +263,52 @@ test("batch confirms the exact set, compares four in one call and excludes unrat
   assert.equal(item.nativeProposal.summary.positive,3);assert.equal(item.nativeProposal.summary.negative,1);
   assert.equal(ledger.usage().text,1);
 }));
+
+test("a poor photo reinforces only the differing approved attributes, bound to the approval",()=>fixture(async f=>{
+  const {approvedGuidance}=await import("../clothing-memory.mjs");
+  const {run,ledger,item}=f;
+  await run("rate-learn");
+  assert.deepEqual(item.nativeProposal.summary.corrections,[{category:"coat",field:"color",value:"blue",count:1}]);
+  await run("approve");
+  const read=()=>approvedGuidance(ledger,item,"a","p","o1");
+  assert.deepEqual(read().corrections,["coat color = blue"]);
+  for(const edit of ["bytedance/seedream-5.0-pro/edit","bytedance/seedream-5.5/edit","alibaba/qwen-image-spicy-edit/edit"]){
+    const req=imageRequest({imageProvider:"spicyapi",edit},{prompt:"A park",guidance:[{index:0,...read()}]},{refs:["heart"]});
+    assert.match(req.prompt,/coat color = blue/);assert.doesNotMatch(req.prompt,/red/);
+  }
+  item.nativeGuidance.corrections[0]="wrong color";
+  assert.equal(read(),null);
+}));
+test("changed bytes at the same URL block approval and drop unselected stale evidence without rebilling",()=>fixture(async f=>{
+  const {api,item,run,calls,ledger}=f;
+  await run("rate-learn");
+  const fetcher=api.fetcher;
+  api.fetcher=async(url,options)=>url.endsWith("b.png")?new Response(bytes(7),{headers:{"content-type":"image/png"}}):fetcher(url,options);
+  assert.equal((await run("approve",{conditionProvider:"venice"})).status,"needs-review");
+  assert.equal(item.outfit,"Old coat");assert.equal(item.nativeConditioning,undefined);
+  assert.equal(ledger.state.jobs[item.nativeProposal.id].conditioning,undefined);
+  assert.equal((await run("learn",{referenceId:"good",evidence:[evidence[0]]})).status,"done");
+  assert.equal(item.nativeProposal.summary.negative,0);
+  assert.deepEqual(item.nativeProposal.summary.corrections,[]);
+  assert.equal(calls.length,1);
+  assert.equal((await run("approve")).status,"done");
+}));
+test("replacement during wardrobe analysis keeps ratings but never publishes stale observations",()=>fixture(async f=>{
+  const {api,learning,item,run,ledger}=f;
+  learning.fetcher=async()=>{
+    api.fetcher=async()=>new Response(bytes(5),{headers:{"content-type":"image/png"}});
+    return response(payload);
+  };
+  assert.equal((await run("rate-learn")).status,"needs-review");
+  assert.equal(item.nativeOutfitReferences.items[1].rating,"down");
+  assert.equal(item.nativeProposal,null);assert.equal(ledger.state.clothingMemory,undefined);
+  assert.equal(ledger.usage().text,1);
+}));
+test("a fresh refusal invalidates the earlier cached proposal without losing votes",()=>fixture(async f=>{
+  const {learning,run,item}=f;
+  await run("rate-learn");
+  learning.fetcher=async()=>response({approved:false});
+  assert.match((await run("refresh-learning")).detail,/declined/);
+  assert.equal((await run("approve")).status,"needs-review");
+  assert.equal(item.outfit,"Old coat");assert.equal(item.nativeOutfitReferences.items[1].rating,"down");
+}));

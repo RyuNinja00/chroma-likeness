@@ -64,6 +64,42 @@ export async function compareClothing(images,rating,config,fetcher=fetch){
   const entries=await inspectPhotos(images,config,fetcher);
   return entries?comparison(entries,rating):null;
 }
+// The gallery can replace bytes at a stable URL. Verify every contributing
+// item locally, including previously learned photos outside today's selection.
+// No unselected image is ever included in the provider request.
+async function verifyEvidence(api,item,chat,entries,required){
+  const rows=await api.gallery(chat);
+  for(const row of readLibrary(item).items){
+    if(row.chatId!==chat)continue;
+    const id=jobKey(row.id,row.galleryId),entry=entries[id];
+    if(!entry)continue;
+    const file=rows.find(r=>r.id===row.galleryId);
+    const valid=file&&(!entry.pathHash||jobKey(file.url)===entry.pathHash)&&
+      jobKey(await loadPhoto(api,rows,row))===entry.digest;
+    if(!valid){
+      if(required.has(id))throw Error("Clothing evidence changed");
+      delete entries[id];
+    }
+  }
+}
+
+// Bind the review to the exact cache snapshot without copying the cache
+// into each accounting record. A later refusal can invalidate that snapshot.
+const evidenceHash=entries=>jobKey(Object.keys(entries).sort().map(id=>{
+  const {digest,pathHash,model,garments}=entries[id];
+  return [id,digest,pathHash,model,garments];
+}));
+export async function verifyProposal(api,item,ledger){
+  const p=item.nativeProposal,job=ledger.state.jobs[p.id];
+  const scope=scopeKey(p.chat,p.person,p.key);
+  // Old proposals recorded only their primary image hash.
+  const entries=job.clothingEvidenceHash?ledger.state.clothingMemory?.[scope]:
+    {[jobKey(p.primary,p.galleryId)]:{digest:p.digest}};
+  if(!entries||job.clothingEvidenceHash&&job.clothingEvidenceHash!==evidenceHash(entries))
+    throw Error("Clothing evidence changed");
+  await verifyEvidence(api,item,p.chat,entries,new Set(Object.keys(entries)));
+}
+
 export async function learnClothing({api,item,chat,person,key,referenceId,evidence,context,check,refresh=false,batch=false}){
   const {ledger,limits,quiet,config,fetcher,jobId}=context;
   const wanted=selectEvidence(item,chat,referenceId,batch);
@@ -99,6 +135,8 @@ export async function learnClothing({api,item,chat,person,key,referenceId,eviden
       });
     }
     await check();
+    await verifyEvidence(api,item,chat,cache,new Set(selected.map(s=>s.id)));
+    await check();
     const report=combine(item,chat,wanted[0],cache);
     report.comparison=comparison(selected.map(s=>validateStudy({garmentsOnly:true,garments:cache[s.id].garments})),wanted[1]?.rating).comparison;
     report.summary.newPhotos=pending.length;
@@ -106,7 +144,7 @@ export async function learnClothing({api,item,chat,person,key,referenceId,eviden
       galleryId:wanted[0].galleryId,digest:selected[0].hash,previous:item.outfit,chat,person,key};
     ledger.state.clothingMemory??={};
     ledger.state.clothingMemory[scope]=cache;
-    await ledger.mark(jobId,"done",{proposalHash:digest(proposal)});
+    await ledger.mark(jobId,"done",{proposalHash:digest(proposal),clothingEvidenceHash:evidenceHash(cache)});
     return proposal;
   }catch(e){
     if(!(e instanceof LedgerWriteError))await ledger.mark(jobId,"needs-review",{httpStatus:e.status||null});
@@ -122,7 +160,8 @@ export function approveClothing(item,{chat,person,key,proposalId,ledger,conditio
   const history=item.nativeOutfitHistory??[];
   if(!Array.isArray(history))throw Error("Invalid description history");
   return {outfit:p.description,nativeProposal:null,nativeOutfitHistory:[{description:item.outfit,at:Date.now()},...history].slice(0,12),
-    nativeGuidance:p.summary?{chat,jobId:proposalId,emphasis:p.summary.emphasis.slice(0,3).map(e=>e.category)}:null,
+    nativeGuidance:p.summary?{chat,jobId:proposalId,emphasis:p.summary.emphasis.slice(0,3).map(e=>e.category),
+      corrections:(p.summary.corrections||[]).map(c=>c.category+" "+c.field+" = "+c.value)}:null,
     nativeConditioning:conditionProvider?{jobId:proposalId,referenceId:p.primary,provider:conditionProvider}:null};
 }
 

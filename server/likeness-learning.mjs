@@ -102,9 +102,15 @@ export async function processLikeness(worker,ext,shared,control,chats,config,fet
       await ledger.mark(id,"planning",{textSubmittedAt:Date.now()});
       comparison=await compareLikeness(anchor,photo,config,fetcher);
       if(!comparison){await ledger.mark(id,"skipped");return finish("declined");}
-      await ledger.mark(req.jobId,"done",{likeness:{...comparison,model:config.vision}});
+      const latest=await api.gallery(chat.id);
+      if(latest.find(r=>r.id===req.galleryId)?.url!==path||
+         jobKey(await loadPhoto(api,latest,{chatId:chat.id,galleryId:req.galleryId}))!==source.imageHash){
+        await ledger.mark(id,"cancelled");
+        return finish("gallery image changed");
+      }
     }
     if(!await unchanged()){await ledger.mark(id,"cancelled");return finish(cancelled(await api.storage(ext))?"cancelled":"feedback changed");}
+    if(!cached)await ledger.mark(req.jobId,"done",{likeness:{...comparison,model:config.vision}});
     const keys=req.direction==="down"?comparison.differ:comparison.match;
     const rating={direction:req.direction,keys,anchorRevision:a.revision};
     const patch={ratings:{[path]:rating}};

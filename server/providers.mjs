@@ -1,4 +1,4 @@
-import {spicyEditProfile,spicyEditPrompt,spicyWardrobeChange} from "./spicy-prompts.mjs";
+import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange} from "./spicy-prompts.mjs";
 import { HttpError, parse } from "./api.mjs";
 import { randomUUID } from "node:crypto";
 const roots={nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions"};
@@ -181,14 +181,16 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   }
   const requestedRatio={"portrait":"3:4","landscape":"4:3","square":"1:1"}[p.framing];
   const ratio=["1:1","3:4","4:3","2:3","3:2","9:16","16:9"].includes(cfg.ratio)?cfg.ratio:requestedRatio||(mode==="conversation"?"3:4":"4:3");
-  return {characterId:p.characterId,characterIds:ids,prompt:"Fully clothed, non-sexual everyday portrait. "+p.prompt.trim(),ratio,outfits,outfitKeys,...(editor&&spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{})};
+  return {characterId:p.characterId,characterIds:ids,prompt:"Fully clothed, non-sexual everyday portrait. "+p.prompt.trim(),ratio,outfits,outfitKeys,...(spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{}),
+    ...(editor&&spicyLocalEdit(direct?.scene)?{localEdit:true}:{})};
 }
 function spicyRequest(cfg,p,cast){
   const editing=cast.some(person=>person.refs?.length);
   const model=editing?cfg.edit:cfg.gen;
   const base={provider:"spicyapi",model,ratio:p.ratio||"1:1"};
   if(!editing){
-    const notes=(p.guidance||[]).map(g=>cast[g.index].name+" wears "+g.description);
+    const notes=(p.changeOutfit?[]:p.guidance||[]).map(g=>cast[g.index].name+" wears "+g.description+
+      (g.corrections?.length?". Preserve "+g.corrections.join(", ")+".":""));
     return {...base,prompt:[p.prompt,...notes].join(" "),references:[]};
   }
   const spec=spicyEditProfile(model);
@@ -203,10 +205,10 @@ function spicyRequest(cfg,p,cast){
     const photo=Boolean(single&&p.clothing?.data&&spec.refs>references.length);
     if(photo)references.push(p.clothing.data);
     const description=guidance?.description||p.clothing?.description||p.outfits?.[person.id];
-    if(photo||description)garments.push({index,photo,description,notes:guidance?.emphasis});
+    if(photo||description)garments.push({index,photo,description,notes:guidance?.emphasis,corrections:guidance?.corrections});
   }
   const scene=p.prompt.replace(/^Fully clothed, non-sexual everyday portrait\.\s*/,"");
-  const prompt=spicyEditPrompt({model,scene,people:cast,angles,garments,
+  const prompt=spicyEditPrompt({model,scene,people:cast,angles,garments,local:p.localEdit,
     anchor:"Show only fully clothed adults in an ordinary, non-intimate scene."});
   return {...base,prompt,references};
 }
@@ -215,21 +217,37 @@ export function imageRequest(cfg,p,person) {
   if(!cast.length||cast.some(x=>!x))throw new Error("Missing pictured cast");
   if(cfg.imageProvider==="spicyapi")return spicyRequest(cfg,p,cast);
   const references=cast.length===1?cast[0].refs.slice(0,3):cast.flatMap(x=>x.refs.slice(0,1));
-  if(p.clothing&&cast.length===1)references.push(p.clothing.data);
+  const clothing=!p.changeOutfit&&cast.length===1&&p.clothing;
+  if(clothing)references.push(clothing.data);
   const editing=references.length>0;
   const model=editing?cfg.edit:cfg.gen;
   if(!model&&cfg.imageProvider!=="comfyui")throw new Error("Save a compatible reference editing model before processing a hearted character");
   const ratio=p.ratio||"1:1";
   const sizes={"1:1":[1024,1024],"3:4":[768,1024],"4:3":[1024,768],"2:3":[768,1152],"3:2":[1152,768],"9:16":[576,1024],"16:9":[1024,576]};
   const [width,height]=sizes[ratio]||sizes["1:1"];
-  const identity=cast.length>1?" Exactly "+cast.length+" people, in the supplied reference order where available.":"";
-  const directions=(p.guidance||[]).map(({index,description,emphasis})=>
-    " Keep the approved clothing"+(cast.length>1?" for person "+(index+1):"")+": "+description+"."+
-    (emphasis.length?" Match the "+emphasis.join(", ")+" details especially closely.":"")).join("");
-  const likeness=cast.length===1&&cast[0].refs.length&&cast[0].focus?.length?
-    " Closely match the first reference in these features: "+cast[0].focus.filter(k=>traitKeys.includes(k)).join(", ")+".":"";
-  const prompt=p.prompt+identity+likeness+directions+(p.clothing&&cast.length===1?
-    " Use the last image only for the clothing. Ignore its face, body, setting and text."+(directions?"":" Match these garments: "+p.clothing.description):"");
+  // Reference numbers follow the actual upload order. A pair can have a
+  // single heart, including one belonging only to the second subject.
+  let identity=cast.length>1?" Exactly two people. Keep their identities distinct.":"";
+  let indexOfHeart=0;
+  const owner=i=>"person "+(i+1)+(cast[i].name?" ("+clean(cast[i].name,48)+")":"");
+  for(const [i,person] of cast.entries()){
+    if(!person.refs.length)continue;
+    const features=(person.focus||[]).filter(k=>traitKeys.includes(k)).slice(0,3);
+    if(cast.length>1){
+      identity+=" Image "+(++indexOfHeart)+" supplies only the identity of "+owner(i)+".";
+      if(features.length)identity+=" Match "+owner(i)+"'s "+features.join(", ")+" to that image.";
+    }else{
+      const n=references.length-Number(!!clothing);
+      if(n>1)identity+=" Images 1 through "+n+" are views of the same person. Use Image 1 for identity.";
+      if(features.length)identity+=" Closely match the first reference in these features: "+features.join(", ")+".";
+    }
+  }
+  const directions=(p.changeOutfit?[]:p.guidance||[]).map(({index,description,emphasis=[],corrections=[]})=>
+    " Keep the approved clothing"+(cast.length>1?" for "+owner(index):"")+": "+description+"."+
+    (emphasis.length?" Match the "+emphasis.join(", ")+" details especially closely.":"")+
+    (corrections.length?" Preserve "+corrections.join(", ")+".":"")).join("");
+  const prompt=p.prompt+identity+directions+(clothing?
+    " Use the last image only for the clothing. Ignore its face, body, setting and text."+(directions?"":" Match these garments: "+clothing.description):"");
   return {provider:cfg.imageProvider??"venice",model,ratio,width,height,prompt,references};
 }
 export async function image(cfg,p,person,fetcher=fetch){

@@ -130,3 +130,42 @@ test("a queued cancellation costs nothing and a cancellation during comparison p
   await worker.tick();await worker.tick();
   assert.equal(result().status,"cancelled");assert.equal(ledger.usage().text,2);assert.equal(writes.length,0);
 }));
+
+test("gallery replacement during comparison cannot train a vote or populate the reuse cache",()=>fixture(async f=>{
+  const {worker,api,writes,shared,result,ledger}=f;
+  worker.visionFetcher=async()=>{
+    api.response=async()=>new Response(png(9),{headers:{"content-type":"image/png"}});
+    return vision();
+  };
+  await worker.tick();
+  assert.equal(result().status,"gallery image changed");
+  assert.equal(writes.length,0);
+  assert.equal(ledger.state.jobs[shared["serverLikeness/chat"].jobId].likeness,undefined);
+  assert.deepEqual(ledger.usage(),{claims:2,text:2,image:1});
+}));
+
+test("a new heart during analysis cancels the old comparison",()=>fixture(async f=>{
+  f.worker.visionFetcher=async()=>{f.heart.anchor.revision="v2";return vision();};
+  await f.worker.tick();
+  assert.equal(f.result().status,"feedback changed");assert.equal(f.writes.length,0);
+},true));
+
+test("pair references and learned corrections stay with the right person even when only the second has a heart",()=>{
+  const first={name:"Mae",refs:[],focus:["eyes"]},second={name:"Leo",refs:["leo","side"],focus:["nose","hair"]};
+  for(const imageProvider of ["venice","runware","comfyui"]){
+    const cfg={imageProvider,edit:"edit"};
+    const p={prompt:"Meet at a park",guidance:[{index:1,description:"blue coat",corrections:["coat color = blue"]}]};
+    const one=imageRequest(cfg,p,[first,second]);
+    assert.deepEqual(one.references,["leo"]);
+    assert.match(one.prompt,/Image 1 supplies only the identity of person 2 \(Leo\)/);
+    assert.match(one.prompt,/Leo\)'s nose, hair/);
+    assert.match(one.prompt,/clothing for person 2 \(Leo\): blue coat/);
+    assert.doesNotMatch(one.prompt,/eyes|Image 2/);
+    const two=imageRequest(cfg,p,[{...first,refs:["mae"]},second]);
+    assert.deepEqual(two.references,["mae","leo"]);
+    assert.match(two.prompt,/Mae\)'s eyes.*Image 2.*Leo\)'s nose, hair/);
+    const solo=imageRequest(cfg,{prompt:"Portrait",clothing:{description:"coat",data:"coat"}},second);
+    assert.deepEqual(solo.references,["leo","side","coat"]);
+    assert.match(solo.prompt,/Images 1 through 2.*last image only for the clothing/);
+  }
+});
