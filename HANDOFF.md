@@ -2,7 +2,7 @@
 
 ## Current milestone
 
-Client 4.5.1-server.21 and native worker 0.3.2. Develop on `server-side` and fast-forward `feature/picture-test` only after verifying CI. Leave `main` unchanged pending approval. Check the remote heads and the [worker workflow](.github/workflows/server-worker-check.yml) at the start of the next session. The Git commit containing this document identifies the milestone.
+Client 4.5.1-server.22 and native worker 0.3.3. Develop on `server-side` and fast-forward `feature/picture-test` only after verifying CI. Leave `main` unchanged pending approval. Check the remote heads and the [worker workflow](.github/workflows/server-worker-check.yml) at the start of the next session. The Git commit containing this document identifies the milestone.
 
 The [worker guide](server/README.md) covers setup, ownership, data protection, and the new controls. Keep the original Compose project and persistent ledger volume. Preserve client approval and card data. No browser runtime, extra HTTP port, or privileged container is required.
 
@@ -11,6 +11,12 @@ The [worker guide](server/README.md) covers setup, ownership, data protection, a
 - Opt-in shared Docker exchange with a build-time registration in Marinara's connections plugin. Venice multi-edit and Runware use the Engine's in-process provider lanes, background permits and connection admission. ComfyUI goes through the Engine's native image service once. Active queue settings, a matching Engine endpoint/account and the same server process matter. This cannot serialize external processes. Text and vision calls remain independent.
 - Saved ComfyUI connections support basic text-to-image, custom API graphs, reference slots, proxy credentials, cancellation and output retrieval. Worker restart can recover output bytes for review. Ambiguous generation and delivery are never automatically replayed. Engine loss during an upstream render may require manual history inspection.
 - Native solo shots record the saved outfit key. A confirmed rating can file and analyze the latest shot, or compare linked photos. Venice vision returns a bounded garment vocabulary. Positive targets, negative comparisons, approval, dismissal, description history, selected outfit synchronization and optional provider-bound clothing photo reuse are implemented. Existing legacy votes and photos are retained. Analysis uses full images and one text allowance per attempt.
+
+## SpicyAPI editing in 0.3.3
+
+- [Model-specific editing](server/README.md#spicyapi-image-editing) now covers Seedream 5.0 Pro, Seedream 5.5 and Qwen Image Edit Spicy. Client and worker share the prompt code. Regenerate the embedded copy with `node scripts/sync-spicy-prompts.mjs` after changes.
+- The native direct path requires `CHROMA_SPICYAPI_KEY` on the server and explicit saved models. It supports one Qwen source, numbered Seedream references, approved outfit guidance and text-to-image for initial portraits. It does not use the shared Marinara exchange. The existing shared providers are unchanged.
+- The new tests exercise prompt routing, trimming, upload order, cancellation and task handling using mocks. Live model output and signed storage hosts need verification on an authorized test account. Compare the same portrait and request with all three editors before judging visual gains.
 
 ## Card versions and first portraits in 0.3.2
 
@@ -36,7 +42,7 @@ bash scripts/test-native-worker-package.sh
 sh scripts/package.sh
 ```
 
-The milestone has 172 offline tests. GitHub Actions runs the Node 22 suite, source package checks and the default worker Docker build. Artifact publication stays optional. The optional host compatibility check uses Node 24 and a trusted Marinara checkout.
+The milestone has 188 offline tests. GitHub Actions runs the Node 22 suite, source package checks and the default worker Docker build. Artifact publication stays optional. The optional host compatibility check uses Node 24 and a trusted Marinara checkout.
 
 ```sh
 node scripts/test-marinara-media.mjs /path/to/Marinara-Engine

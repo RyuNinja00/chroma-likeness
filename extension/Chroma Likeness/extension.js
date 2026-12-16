@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.21";
+const manifestVersion = "4.5.1-server.22";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -234,12 +234,121 @@ const spicyChatUrl = "https://api.spicyapi.ai/v1/chat/completions";
 const spicyPublicCatalog = "https://api.spicyapi.ai/console/v1/catalog/models?locale=en";
 const roleNames = { gen: "generation", edit: "reference editing", writer: "writing", vision: "vision", video: "video" };
 // Known-good picks, used until the live catalogue loads and as defaults.
+// BEGIN shared SpicyAPI prompts
+// Shared by the native worker and Marinara's single-script client.
+// Run node scripts/sync-spicy-prompts.mjs after changing this module.
+function spicyEditProfile(model) {
+  switch (model) {
+    case "bytedance/seedream-5.0-pro/edit":
+      return {kind:"pro", refs:10, limit:5000, label:"Seedream 5.0 Pro · source, target, edit and retained details",
+        writer:"Locate the subject and describe the exact edit in ordinary sentences. For a local edit, name the item and its position. For a new setting, give one light direction and camera position. Omit identity descriptions and image numbers."};
+    case "bytedance/seedream-5.5/edit":
+      return {kind:"five", refs:10, limit:5000, label:"Seedream 5.5 · requested result with separate reference roles",
+        writer:"Lead with the requested result. Name each person with their own action and clothing. For two people give distinct positions. Describe the shared setting, light and framing once. Omit identity descriptions and image numbers."};
+    case "alibaba/qwen-image-spicy-edit/edit":
+      // Local brevity target, not a published API limit.
+      return {kind:"qwen", refs:1, limit:800, label:"Qwen Image Edit Spicy · one source, change then preserve",
+        writer:"Use one concise edit instruction for one person. Put the main change first, including the visible clothing details when relevant. Only describe pose, framing, background or light if changing them. Omit reference numbers and camera boilerplate."};
+    default: return null;
+  }
+}
+
+function spicyLocalEdit(scene) {
+  return /^(?:please )?(?:change|replace|remove|add|recolor|adjust|swap|make|turn|move|update|switch)\b/i.test(String(scene).trim());
+}
+
+function spicyWardrobeChange(scene) {
+  return spicyLocalEdit(scene)&&/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers)\b/i.test(scene);
+}
+
+function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,anchor="",limit=Infinity}) {
+  const spec=spicyEditProfile(model);
+  local=local||spicyLocalEdit(scene);
+  if(!spec)throw Error("Unknown SpicyAPI editor.");
+  const qwen=spec.kind==="qwen",pair=people.length===2;
+  const images=people.length+angles+garments.filter(g=>g.photo).length;
+  if(![1,2].includes(people.length)||images>spec.refs||angles<0||pair&&angles)
+    throw Error("Reference layout does not fit this editor.");
+  const compact=text=>String(text||"").replace(/\s+/g," ").trim();
+  const cut=(text,n)=>{
+    const s=compact(text);
+    if(s.length<=n)return s;
+    const head=s.slice(0,n).replace(/[\uD800-\uDBFF]$/,"");
+    const words=head.replace(/\s+\S*$/,"").replace(/[\s,;:.-]+$/,"");
+    return words.length>=n/2?words:head;
+  };
+  const names=people.map((p,i)=>cut(p.name,48)||"person "+(i+1));
+  if(pair&&names[0]===names[1])names.forEach((n,i)=>names[i]=n+" ("+(i+1)+")");
+  const roles=[],details=[],focus=[];
+  if(!qwen){
+    people.forEach((p,i)=>roles.push("Image "+(i+1)+" supplies "+(pair?names[i]+"'s":"the subject's")+" identity."));
+    for(let i=0;i<angles;i++)roles.push("Image "+(people.length+i+1)+" is another angle of the same person in Image 1.");
+  }
+  let ref=people.length+angles;
+  for(const g of garments){
+    if(!people[g.index])throw Error("Missing outfit owner.");
+    const owner=pair?names[g.index]:"the subject";
+    if(g.photo)roles.push("Image "+(++ref)+" supplies only "+owner+"'s garments and accessories. Match their cut, material and colors.");
+    const clothing=[g.description,...(g.notes||[]).slice(0,3)].map(compact).filter(s=>s&&!compact(scene).toLowerCase().includes(s.toLowerCase()));
+    if(clothing.length)details.push([pair?"Match "+owner+"'s outfit — ":"Match the outfit — ",clothing.join(", ")]);
+  }
+  for(const [i,p] of people.entries()){
+    const [base,learned]=compact(p.traits).split(/Match (?:these details of the reference especially closely|reference details):\s*/i);
+    const prefix=pair?names[i]+" — ":"";
+    const emphasis=compact(learned||p.focus?.join(", ")).replace(/[.]+$/,"");
+    if(emphasis)focus.push([prefix+"Match ",emphasis]);
+    if(base&&!compact(scene).toLowerCase().includes(base.toLowerCase()))details.push([prefix+"Retain ",base]);
+  }
+  const target=compact(scene);
+  if(!target)throw Error("Enter a visible change for the edit.");
+  const pov=target.search(/\bfirst-person (?:pov|point-of-view)\b/i);
+  const main=pov>0?target.slice(0,pov).trim():target;
+  const camera=pov>0?cut(target.slice(pov),100):"";
+  const keep=qwen?"Preserve identity. Keep face, hair, build, pose, framing, setting and light except for the requested change.":
+    (pair?"Keep both identities distinct, each with their own face, hair and build.":
+     local?"Preserve the subject's identity.":"Keep the same face, hair, build and identifying marks.")+
+    (continuing?" Continue Image 1's moment, setting, light and clothing except where changed.":
+     local&&!pair?" Preserve all other details of Image 1.":
+     " Use the requested pose, framing and setting. Match perspective and lighting across the whole frame.");
+  const task=continuing?"Continue the same moment. ":qwen||local&&!pair?"":
+    pair?"Place both people together in one photograph. ":"Photograph the same person in this scene. ";
+  const render=(body,notes)=>{
+    const change=task+body+(/[^.!?]$/.test(body)?".":"");
+    const sources=roles.join(" ");
+    return [spec.kind==="pro"?sources:change,spec.kind==="pro"?change:sources,camera,
+      ...notes,keep,anchor].filter(Boolean).join(qwen?" ":"\n");
+  };
+  const budget=Math.floor(Math.min(spec.limit,limit));
+  const space=budget-render("",[]).length-1;
+  const minScene=Math.min(main.length,Math.max(48,Math.floor(space*0.53)));
+  if(space<minScene)throw Error("Prompt limit too short for this edit and its reference roles.");
+  // Preserve the change and the complete reference map. Share room across
+  // both people's feedback before spending spare space on descriptive prose.
+  let room=space-minScene;
+  const notes=[];
+  function allocate(items,cap){
+    for(const [i,[prefix,value]] of items.entries()){
+      const n=Math.min(cap,Math.floor(room/(items.length-i))-prefix.length-2);
+      if(n<Math.min(value.length,12))continue;
+      const note=prefix+cut(value,n).replace(/[.\s]+$/,"")+".";
+      room-=note.length+1;
+      notes.push(note);
+    }
+  }
+  allocate(focus,qwen?95:240);
+  allocate(details,qwen?135:500);
+  const result=render(cut(main,minScene+room),notes);
+  if(result.length>budget)throw Error("Edit prompt exceeds the model limit.");
+  return result;
+}
+// END shared SpicyAPI prompts
 const spicyKnown = [
   ["alibaba/z-image-spicy-pro/text-to-image", "Z-Image Spicy Pro", { gen: true, edit: false, nsfw: true }],
   ["alibaba/z-image-spicy/text-to-image", "Z-Image Spicy", { gen: true, edit: false, nsfw: true }],
   ["bytedance/seedream-5.0-pro/text-to-image", "Seedream 5.0 Pro", { gen: true, edit: false, nsfw: true }],
-  ["bytedance/seedream-5.0-pro/edit", "Seedream 5.0 Pro Edit", { gen: false, edit: true, maxInputs: 10, nsfw: true }],
-  ["alibaba/qwen-image-spicy-edit/edit", "Qwen Image Edit Spicy", { gen: false, edit: true, nsfw: true }],
+  ["bytedance/seedream-5.0-pro/edit", "Seedream 5.0 Pro Edit", { gen: false, edit: true, maxInputs: 10, maxPrompt: 5000, nsfw: true }],
+  ["bytedance/seedream-5.5/edit", "Seedream 5.5 Edit", { gen: false, edit: true, maxInputs: 10, maxPrompt: 5000, nsfw: true }],
+  ["alibaba/qwen-image-spicy-edit/edit", "Qwen Image Edit Spicy", { gen: false, edit: true, maxInputs: 1, nsfw: true }],
   ["alibaba/z-image-turbo-lora/edit", "Z-Image Turbo · repaints the heart", { gen: false, edit: true, nsfw: true }],
   ["alibaba/z-image-base-lora/edit", "Z-Image Base · repaints the heart", { gen: false, edit: true, nsfw: true }],
   ["alibaba/wan-2.2-spicy/image-to-video", "Wan 2.2 Spicy · image to video", { image: false, gen: false, edit: false, video: true, nsfw: true }],
@@ -502,7 +611,7 @@ function seedreamVersion(id) {
 }
 let seedreamNoted = "";
 function newerSeedream(model, role) {
-  if (imageProvider() !== "spicyapi" || role !== "edit" || model !== defaultModels.edit || !catalog.live.size) return model;
+  if (config.models?.edit || imageProvider() !== "spicyapi" || role !== "edit" || model !== defaultModels.edit || !catalog.live.size) return model;
   const best = (catalog.lists.edit || []).map(([id]) => id).filter((id) => catalog.live.has(id) && /\/edit$|edit/i.test(id))
     .sort((a, b) => seedreamVersion(b) - seedreamVersion(a))[0];
   if (!best || seedreamVersion(best) <= seedreamVersion(model)) return model;
@@ -784,6 +893,7 @@ function refCapacity(model) {
     const known = (imageProvider() === "runware" ? runwareCatalog : imageProvider() === "venice" ? veniceCatalog : ouCatalog).meta.get(model);
     return known ? { max: known.maxInputs || 0, stated: true } : { max: 1, stated: false };
   }
+  if (spicyEditProfile(model)?.kind === "qwen") return {max:1,stated:true};
   const meta = catalog.meta.get(model) || {};
   const props = catalog.schemas.get(model)?.properties || {}, names = Object.keys(props);
   const many = names.find((n) => props[n]?.type === "array" && /image|ref/i.test(n) && !/mask/i.test(n));
@@ -849,11 +959,22 @@ function capacityText(model) {
     " · sent for one person: " + alone + " · two people: " + (max >= 2 ? "each main heart" + (max >= 3 ? " + outfit pictures as room allows" : "") : "not possible with this model");
 }
 function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
+  const editor = spicyEditProfile(model);
+  if (editor && (!refs.length || refs.length > editor.refs)) throw Error("Invalid number of SpicyAPI edit references.");
+  if (editor && prompt.length > Math.min(editor.limit, promptLimit(model, schema?.properties?.prompt?.maxLength) || Infinity))
+    throw Error("Shorten the prompt to fit the selected editor.");
+  if (editor?.kind === "qwen") {
+    const seed=schema?.properties?.seed;
+    const input={prompt,image_url:refs[0]};
+    if(seed?.type==="integer"&&seed.maximum>0)input.seed=Math.floor(Math.random()*Math.min(2147483647,seed.maximum));
+    return input;
+  }
   const isVideo = !!catalog.meta.get(model)?.video;
   const props = schema?.properties || {}, names = Object.keys(props);
   if (!names.length) {
-    const input = { prompt: isVideo || !negativePrompt() ? prompt : prompt + anatomyHint };
+    const input = { prompt: editor || isVideo || !negativePrompt() ? prompt : prompt + anatomyHint };
     if (refs.length) input.image_urls = refs;
+    if (editor && ratio) input.aspect_ratio=ratio;
     return input;
   }
   const input = {};
@@ -862,7 +983,7 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   const negKey = names.find((n) => /negative/i.test(n) && props[n]?.type !== "boolean");
   const negative = negativePrompt();
   if (negKey && negative && !isVideo) input[negKey] = negativeFor(model, negative, props[negKey].maxLength || 2000);
-  else if (!negKey && negative && !isVideo && !/five fingers|natural anatomy/.test(prompt) && prompt.length + anatomyHint.length <= (promptLimit(model, props[promptKey]?.maxLength) || Infinity))
+  else if (!editor && !negKey && negative && !isVideo && !/five fingers|natural anatomy/.test(prompt) && prompt.length + anatomyHint.length <= (promptLimit(model, props[promptKey]?.maxLength) || Infinity))
     input[promptKey] = prompt + anatomyHint;
   if (refs.length) {
     const many = names.find((n) => props[n]?.type === "array" && /image|ref/i.test(n) && !/mask/i.test(n));
@@ -1895,9 +2016,7 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
     "Keep the same person as in " + img + " 1 (face, eyes, hair colour, haircut, body type and permanent markings), and keep " + img + " 1’s place, lighting and outfit wherever the scene does not change them. Take the new pose, expression and camera framing from the scene." + look,
     leaveOut,
   ].filter(Boolean).join(" ");
-  // Qwen Image Edit (Qwen Edit Uncensored on Venice, Qwen Image Edit Spicy on SpicyAPI) edits rather than redraws:
-  // it keeps image 1’s pose, place and framing unless told to change them, so the prompt names the changes with
-  // verbs, gives each picture its job, and stays short (its guides: clear change-and-keep instructions, 1–3 pictures).
+  // Generic Qwen editors on other providers. SpicyAPI uses its single-source builder.
   if (family === "qwen") return [
     roles,
     sceneText && "Edit " + img + " 1: change the pose, expression, clothing, background and lighting to show this: " + sceneText,
@@ -1955,7 +2074,8 @@ function modelBrief(ctx = {}) {
   const family = ctx.tags ? "tags" : ctx.family || "natural";
   const model = ctx.model || "the image model";
   const negative = Boolean(ctx.model) && (() => { try { return takesNegative(ctx.model); } catch { return false; } })();
-  const style = (briefFormats[family] || familyWriterHint(family, ctx.hearted).trim() || briefFormats.natural);
+  const editor = ctx.hearted && imageProvider()==="spicyapi" && spicyEditProfile(model);
+  const style = editor?.writer || (briefFormats[family] || familyWriterHint(family, ctx.hearted).trim() || briefFormats.natural);
   return [
     "PICTURE MODEL BRIEF. Read this before the chat: it decides how you write every \"scene\".",
     "- Model: " + model + (ctx.hearted
@@ -1967,7 +2087,7 @@ function modelBrief(ctx = {}) {
       ? "this model has no negative prompt and draws the words it reads, so never write what to leave out (no “no …”, “without …”, “not …” about things to avoid) and name only what should be visible."
       : "Likeness sends this model a separate negative prompt, so leave avoid-lists out of the scene and describe only what should be visible."),
     "- Never use weight syntax such as (word:1.3) or [word], quality tags such as masterpiece, best quality or 8k, or artist names.",
-    "- Say how many people are visible and where each one is in the frame.",
+    editor?.kind==="qwen" ? "- The input is a solo portrait. Describe the requested edit only." : "- Say how many people are visible and where each one is in the frame.",
   ].join("\n");
 }
 // What the chat says now beats what was true before. The writer lists what the newest messages changed, and any
@@ -2290,8 +2410,9 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   if (reference && meta?.edit === false)
     throw Error(model + " makes new pictures only. Choose a reference editing model in Settings.");
   // Never send more pictures than the model takes (see refCapacity and the note under the editing model).
-  if (reference && imageProvider() === "spicyapi") await modelSchema(model).catch(() => null);
-  const cap = reference ? refCapacity(model).max : 0;
+  if (reference && imageProvider() === "spicyapi") await modelSchema(model,token).catch(() => null);
+  const editor = reference && !raw && imageProvider()==="spicyapi" && spicyEditProfile(model);
+  const cap = reference ? Math.min(refCapacity(model).max, editor?.refs || Infinity) : 0;
   if (reference && cap < 1) throw Error(model + " does not take reference pictures. Choose an editing model in Settings.");
   if (pair && cap < 2)
     throw Error(model + " takes only one reference picture, so it cannot picture two saved people together.");
@@ -2304,13 +2425,15 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   // 2nd extra heart; two people get both main hearts, then their outfit pictures.
   let left = cap - (pair ? 2 : 1);
   const moreHearts = [], extras = [];
+  const changingClothes=editor && spicyWardrobeChange(clean);
+  if (changingClothes)outfitRef=null;
   if (reference && !raw && !pair) {
     const hearts = (heartExtras || []).filter(Boolean);
     if (hearts[0] && left > 0) { moreHearts.push(hearts[0]); left--; }
     if (outfitRef?.blob && left > 0) { extras.push(outfitRef); left--; }
     if (hearts[1] && left > 0) { moreHearts.push(hearts[1]); left--; }
-  } else if (reference && !raw && pair) {
-    for (const [i, o] of (pair.outfits || []).entries()) if (o?.blob && left > 0) { extras.push({ ...o, who: i ? pair.second : pair.first }); left--; }
+  } else if (reference && !raw && pair && !changingClothes) {
+    for (const [i, o] of (pair.outfits || []).entries()) if (o?.blob && left > 0) { extras.push({ ...o, index:i, who: i ? pair.second : pair.first }); left--; }
   }
   const firstExtra = (pair ? 3 : 2) + moreHearts.length;
   const heartNote = moreHearts.length ? "Images 1 " + (moreHearts.length > 1 ? "to " : "and ") + (1 + moreHearts.length) + " all show the same person from different angles: use them together for the face, hair and build." : "";
@@ -2346,14 +2469,27 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
     if (raw) return body;
     return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : ageHead(who, alone) + " ") + body + (tagged ? "" : " " + ageTail(who, alone));
   };
-  let submitted = compose(clean, traits, pair?.traits);
-  if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
+  let submitted = editor ? "" : compose(clean, traits, pair?.traits);
+  if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + (editor?.label || promptFamilyNames[family]));
   // Klein gets its anatomy sentence added after this, inside the same 1900 characters: keep room for it here, so
   // nothing is cut off the end of the prompt (where the adults-only line is) later.
   // A model Likeness has no limit for: Runware reads 3000 characters (and its call cuts at 2900); others get a roomy guess, and a limit the provider states in an error is learned.
   const unknownLimit = imageProvider() === "runware" ? 2900 : reference ? 3000 : 4000;
   const limit = (promptLimit(model, meta?.maxPrompt) || unknownLimit) - (onKlein && !/two arms, two legs/.test(submitted) ? kleinAnatomy.length : 0);
-  if (submitted.length > limit) {
+  if (editor) {
+    const people = pair ? [{name:pair.first,traits},{name:pair.second,traits:pair.traits}] : [{traits}];
+    const garments = extras.map(o=>({index:o.index||0,photo:true,description:o.description,notes:o.notes}));
+    // A single-source editor can still use the approved clothing description.
+    // A direct wardrobe change takes precedence over the previous outfit.
+    if (!pair && !extras.length && outfitRef && !clothesChanged(clean)) {
+      garments.push({index:0,description:outfitRef.description||outfitRef.title,notes:outfitRef.notes});
+    }
+    const max = Math.min(editor.limit,limit,catalog.schemas.get(model)?.properties?.prompt?.maxLength||Infinity);
+    const local = sceneChangeOf(clean)==="small" || spicyLocalEdit(clean);
+    const scene = local ? withoutSelfieNote(clean) : editScene(clean) || withoutSelfieNote(clean);
+    submitted = spicyEditPrompt({model,scene,people,angles:moreHearts.length,garments,local,
+      continuing:followOnRefs.has(reference),anchor:ageHead(who,!pair)+" "+ageTail(who,!pair),limit:max});
+  } else if (submitted.length > limit) {
     // Too long: keep the instructions, the image jobs and the likeness details that ratings taught whole;
     // shorten the scene (where long outfit descriptions sit) first, then the general appearance notes.
     const cut = (t, n) => t.length <= n ? t : n < 40 ? "" : clipWords(t, n, "");
@@ -2474,7 +2610,7 @@ async function pictureContext(chat, people = []) {
   const family = promptFamily(model, hearted);
   const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
   // What the prompt spends before the scene: Qwen and repaint wording is short, the others add long keep lists.
-  const wording = hearted ? { qwen: 500, restyle: 450 }[family] || 900 : 300;
+  const wording = hearted && imageProvider()==="spicyapi" && spicyEditProfile(model)?.kind==="qwen" ? 350 : hearted ? { qwen: 500, restyle: 450 }[family] || 900 : 300;
   const maxScene = Math.max(250, Math.min(styleMax, (promptLimit(model, meta.maxPrompt) || 4000) - wording));
   return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family };
 }
@@ -2530,6 +2666,8 @@ function styleSuffix(shot, ctx = { style: styleFor("conversation") }) {
   return lead + words[style];
 }
 function composeScene(scene, shot, ctx) {
+  if (ctx?.hearted && imageProvider()==="spicyapi" && spicyEditProfile(ctx.model) && !shot &&
+      spicyLocalEdit(scene))return String(scene).trim();
   return [String(scene || "").trim().replace(/[.,]$/, ""), styleSuffix(shot, ctx)].filter(Boolean).join(ctx?.tags ? ", " : ". ");
 }
 // Framing: a fixed choice from Settings, else what the writer asked for, else what suits the chat.
@@ -2882,10 +3020,12 @@ async function outfitReference(id, item, likes) {
 // The outfit's reference picture (and what feedback taught it), for the edit model.
 async function outfitPicture(chat, id) {
   const item = await wornItem(chat, id).catch(() => null);
+  if (item && imageProvider()==="spicyapi" && spicyEditProfile(savedModel(true))?.refs===1)
+    return {description:item.outfit,title:item.title,notes:item.notes||[]};
   const path = item && (await outfitReference(id, item).catch(() => item.picture));
   if (!path) return null;
   const blob = await getPicture(path).catch(() => null);
-  return blob ? { blob, title: item.title || "the saved outfit", notes: item.notes || [] } : null;
+  return blob ? { blob, description:item.outfit, title: item.title || "the saved outfit", notes: item.notes || [] } : null;
 }
 // 👍/👎 on a photo of an outfit: the vision model compares it with the outfit's reference picture and
 // rewrites the description so later pictures get the clothes right, keeping a short correction.
@@ -3495,7 +3635,9 @@ async function queueWardrobe(actionName){
       extra.proposalId=proposal.id;
       if(actionName==="approve-photo"){
         extra.conditionProvider=shared.config?.imageProvider;
-        if(!["venice","runware","comfyui"].includes(extra.conditionProvider))throw Error("Choose a supported image provider first.");
+        if(extra.conditionProvider==="spicyapi"&&!(spicyEditProfile(shared.config?.models?.edit)?.refs>1))
+          throw Error("Use approval without photo reuse for a single-image editor.");
+        if(!["venice","runware","comfyui","spicyapi"].includes(extra.conditionProvider))throw Error("Choose a supported image provider first.");
       }
       const confirmation=actionName==="reject"?"Dismiss this proposal?":"Replace the saved description with “"+proposal.description+"”?"+
         (extra.conditionProvider?" Future single-character images of this outfit in this chat will send the full positive photo to "+extra.conditionProvider+".":"");
@@ -3668,8 +3810,8 @@ function modelPicker(role, title, allowNone = false) {
         facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : providerOf(role) === "openuncensored" ? "not in OpenUncensored’s image model list; it will be sent as typed" : providerOf(role) === "venice" ? "not in Venice’s model list; it will be sent as typed" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
       }
       if (role === "edit") facts.push(capacityText(id));
-      if (role === "edit" && newerSeedream(id, "edit") !== id) facts.push("SpicyAPI lists a newer Seedream, so " + newerSeedream(id, "edit") + " is used instead");
-      if (imageRoles.has(role) && imageProvider() !== "comfyui") facts.push("prompts: " + promptFamilyNames[promptFamily(id, role === "edit")]);
+
+      if (imageRoles.has(role) && imageProvider() !== "comfyui") facts.push("prompts: " + ((role==="edit" && imageProvider()==="spicyapi" && spicyEditProfile(id)?.label) || promptFamilyNames[promptFamily(id, role === "edit")]));
       if (role === "gen" && wantsTags(id)) facts.push("tag-style model: scenes are written as tags automatically");
       hint.textContent = facts.join(" · ");
     },
@@ -5139,7 +5281,8 @@ async function pictureOutfit(id, item) {
   await saveSceneState(chatId, { outfits: { [id]: item.outfit }, outfitKeys: { [id]: item.key } });
   const ctx = await pictureContext(chatId, [c]);
   const scene = composeScene(c.name + " standing full-length, showing off the whole outfit: " + item.outfit, "full-body photo", ctx);
-  const outfitRef = item.picture ? { blob: await getPicture(item.picture), title: item.title || "the outfit", notes: item.notes || [] } : null;
+  const singleInput=imageProvider()==="spicyapi"&&spicyEditProfile(savedModel(true))?.refs===1;
+  const outfitRef = item.picture||singleInput ? {blob:singleInput?null:await getPicture(item.picture),description:item.outfit,title:item.title||"the outfit",notes:item.notes||[]} : null;
   const result = await render(ref ? scene : await withIdentity(c, null, scene), ref?.blob, "3:4", undefined, undefined, traitsForEdit(ref), null, false,
     (item.title || "Outfit") + ": full-length photo", outfitRef, ref?.extras?.map((e) => e.blob), id);
   await deliver(chatId, c.owner || c.id, [result], [id], [false]);

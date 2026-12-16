@@ -1,4 +1,5 @@
 // Drained wardrobe maintenance. Only confirmed learning actions may use vision.
+import {spicyEditProfile} from "./spicy-prompts.mjs";
 import {Marinara,parse} from "./api.mjs";
 import {learningActions,learnClothing,approveClothing,selectEvidence} from "./clothing-learning.mjs";
 import {scopeKey} from "./clothing-memory.mjs";
@@ -110,7 +111,8 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
    await write({nativeProposal:null});return {status:"Proposal dismissed"};
   }
   if(action==="approve"){
-   if(conditionProvider&&(!["venice","runware","comfyui"].includes(conditionProvider)||conditionProvider!==shared.config?.imageProvider))
+   if(conditionProvider==="spicyapi"&&!(spicyEditProfile(shared.config?.models?.edit)?.refs>1))throw Error("Editor accepts only the heart");
+   if(conditionProvider&&(!["venice","runware","comfyui","spicyapi"].includes(conditionProvider)||conditionProvider!==shared.config?.imageProvider))
     throw Error("Image provider changed");
    const {ledger}=learning,p=before.nativeProposal;
    const delta=approveClothing(before,{chat:chatId,person,key,proposalId,ledger,conditionProvider});

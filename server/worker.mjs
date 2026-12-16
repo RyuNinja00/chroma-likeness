@@ -1,3 +1,4 @@
+import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { validate, profile, profiles, initialPortrait, plan, image, imageRequest } from "./providers.mjs";
@@ -355,6 +356,11 @@ export class Worker {
       }
       const people=direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
+      const spicy=cfg.imageProvider==="spicyapi"&&spicyEditProfile(cfg.edit);
+      if(spicy&&direct&&people.length>1&&people.some(person=>person.refs?.length)&&
+          (spicy.refs===1||people.some(person=>!person.refs?.length))){
+        await this.ledger.mark(id,"skipped",{stage:"pair needs two hearts and a multi-image editor"});return;
+      }
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
@@ -375,7 +381,7 @@ export class Worker {
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x))throw new Error("Unknown planned character");
       let filedOutfit;
-      if(!retry)for(const [index,person] of cast.entries()){
+      if(!retry&&!p.changeOutfit)for(const [index,person] of cast.entries()){
         const state=s["state/"+chat.id]||{};
         const key=p.outfitKeys?.[person.id]||(!p.outfits?.[person.id]&&state.outfitKeys?.[person.id]);
         if(!key||!person.closet?.some(item=>item.key===key))continue;
@@ -389,11 +395,14 @@ export class Worker {
         const {approvedGuidance}=await import("./clothing-memory.mjs");
         const guidance=approvedGuidance(this.ledger,item,chat.id,person.id,key);
         if(guidance)(p.guidance??=[]).push({...guidance,index});
-        if(cast.length===1&&item.nativeConditioning){
+        if(cast.length===1&&item.nativeConditioning&&(!spicy||spicy.refs>1&&person.refs?.length)){
           const {clothingReference}=await import("./clothing-learning.mjs");
           const data=await clothingReference(this.api,this.ledger,item,chat.id,person.id,key,cfg.imageProvider);
           if(data)p.clothing={data,description:item.outfit};
         }
+      }
+      if(spicy){
+        cfg={...cfg,jobId:id,allowed:async()=>!reservedTime(this.quiet)&&await allowed()};
       }
       const request=cfg.shared?imageRequest(cfg,p,cast):null;
       if(!await allowed()||reservedTime(this.quiet)){await this.ledger.mark(id,"cancelled");return;}
