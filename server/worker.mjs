@@ -152,7 +152,7 @@ export class Worker {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
-    if(c.paused===true){await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now()});return;}
+    if(c.paused===true){await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now(),drainedToken:c.pauseToken||null});return;}
     const storageBytes=Buffer.byteLength(JSON.stringify(s));
     if(storageBytes>=850000){await this.heartbeat(ext,"storage near limit; new jobs paused",{storageBytes});return;}
     let cfg;
