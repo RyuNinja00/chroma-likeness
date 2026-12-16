@@ -1,7 +1,8 @@
 import {wardrobe} from "./wardrobe.mjs";
 import {jobKey,LedgerWriteError} from "./ledger.mjs";
 const prefix="serverWardrobe/";
-const actions=new Set(["save","edit","wear","clear","remove","audit","repair"]);
+import {referenceActions} from "./outfit-references.mjs";
+const actions=new Set(["save","edit","wear","clear","remove","audit","repair",...referenceActions]);
 export async function processWardrobeRequest(api,ledger,ext,shared,control,operate=wardrobe){
  if(!control?.enabled||!control.paused||typeof control.pauseToken!=="string")return false;
  const candidate=Object.entries(shared).find(([key,r])=>key.startsWith(prefix)&&r&&!r.receipt&&r.revision===control.revision&&r.pauseToken===control.pauseToken&&typeof r.id==="string"&&r.id.length>0&&r.id.length<=128&&shared["serverWardrobeResult/"+key.slice(prefix.length)]?.id!==r.id);
@@ -20,7 +21,7 @@ export async function processWardrobeRequest(api,ledger,ext,shared,control,opera
   else{
    await ledger.maintenanceReceipt(hash,{...base,status:"claimed"});
    try{
-    const result=await operate(api,{chatId,person:req.person,action:req.action,key:req.key,title:req.title,outfit:req.outfit,confirm:req.confirm===true,expected:{revision:req.revision,pauseToken:req.pauseToken,id:req.id,storageKey:key}});
+    const result=await operate(api,{chatId,person:req.person,action:req.action,key:req.key,title:req.title,outfit:req.outfit,confirm:req.confirm===true,referenceId:req.referenceId,galleryId:req.galleryId,rating:req.rating,note:req.note,expected:{revision:req.revision,pauseToken:req.pauseToken,id:req.id,storageKey:key}});
     const detail=["audit","repair"].includes(req.action)?String(result?.status||"completed").slice(0,80):"Completed";
     record=await ledger.maintenanceReceipt(hash,{...base,status:"done",detail});
    }catch(e){

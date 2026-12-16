@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.15";
+const manifestVersion = "4.5.1-server.16";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3325,19 +3325,38 @@ const nativeWardrobeTitle=label(nativeWardrobeBox,"Outfit title",node("input"));
 nativeWardrobeTitle.maxLength=60;
 const nativeWardrobeText=label(nativeWardrobeBox,"Clothing description",node("textarea"));
 nativeWardrobeText.maxLength=1200;
+const nativeRefGallery=label(nativeWardrobeBox,"Gallery image ID (current chat)",node("input"));
+nativeRefGallery.maxLength=512;
+const nativeRefItems=label(nativeWardrobeBox,"Clothing reference",node("select"));
+const nativeRefInfo=node("small");nativeWardrobeBox.append(nativeRefInfo);
+const nativeRefNote=label(nativeWardrobeBox,"Clothing reference note",node("textarea"));nativeRefNote.maxLength=240;
+const nativeRefRating=label(nativeWardrobeBox,"Reference rating",node("select"));
+options(nativeRefRating,[["unrated","Unrated"],["up","Good clothing reference"],["down","Poor clothing reference"]]);
 let nativeWardrobeLoaded=null;
+function refreshNativeRefs(item){
+ const lib=item?.nativeOutfitReferences||{},rows=Array.isArray(lib.items)?lib.items:[];
+ options(nativeRefItems,[["","Select reference"],...rows.map((r,i)=>[r.id,"Reference "+(i+1)+(r.id===lib.preferredId?" · preferred":"")+" · "+r.rating])]);
+ nativeRefInfo.textContent=rows.length+" linked references. Existing gallery images are not modified.";
+ nativeRefNote.value="";nativeRefRating.value="unrated";
+}
+nativeRefItems.onchange=()=>{
+ const item=nativeWardrobeLoaded?.items.find(x=>x.key===nativeWardrobeItems.value);
+ const r=item?.nativeOutfitReferences?.items?.find(x=>x.id===nativeRefItems.value);
+ nativeRefNote.value=r?.note||"";nativeRefRating.value=r?.rating||"unrated";
+ nativeRefInfo.textContent=r?"Gallery ID: "+r.galleryId:"Select a reference";
+};
 async function loadNativeWardrobe(){
   const chat=chatId,person=characterSelect.value;
   if(!chat||!person)throw Error("Select a chat and character first.");
   const items=await readCloset(person);
   nativeWardrobeLoaded={chat,person,items};
   options(nativeWardrobeItems,[["","Select outfit"],...items.map(x=>[x.key,x.title||x.key])]);
-  nativeWardrobeTitle.value="";nativeWardrobeText.value="";
+  nativeWardrobeTitle.value="";nativeWardrobeText.value="";refreshNativeRefs(null);
   nativeWardrobeStatus.textContent=items.length+" saved outfits. Select an item to edit.";
 }
 nativeWardrobeItems.onchange=()=>{
   const item=nativeWardrobeLoaded?.items.find(x=>x.key===nativeWardrobeItems.value);
-  nativeWardrobeTitle.value=item?.title||"";nativeWardrobeText.value=item?.outfit||"";
+  nativeWardrobeTitle.value=item?.title||"";nativeWardrobeText.value=item?.outfit||"";refreshNativeRefs(item);
 };
 button(nativeWardrobeBox,"Load / refresh wardrobe",loadNativeWardrobe);
 async function queueWardrobe(actionName){
@@ -3346,18 +3365,25 @@ async function queueWardrobe(actionName){
   const shared=await serverStore?.get(),c=shared?.serverRuntime;
   if(!c?.enabled||!serverDrained(shared))throw Error("Pause server jobs and wait for drain (and any earlier maintenance).");
   if(c.scope!=="all"&&!c.chatIds?.includes(chat))throw Error("Chat is outside server scope.");
-  const key=nativeWardrobeItems.value;
-  if(["edit","remove","wear"].includes(actionName)&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
+  const key=nativeWardrobeItems.value,isRef=actionName.startsWith("reference-");
+  if((isRef||["edit","remove","wear"].includes(actionName))&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
   if(actionName==="remove"&&!window.confirm("Remove the selected saved outfit? Existing gallery pictures are not deleted."))return;
+  const refId=nativeRefItems.value;
+  if(isRef&&!["reference-add","reference-clear-preferred"].includes(actionName)&&!refId)throw Error("Select a reference first.");
+  if(actionName==="reference-add"&&(!nativeRefGallery.value.trim()||!window.confirm("Link this existing ordinary clothing reference image?")))return;
+  if(actionName==="reference-remove"&&!window.confirm("Remove this reference link only?"))return;
   const req={id:uid(),revision:c.revision,pauseToken:c.pauseToken,at:Date.now(),person,action:actionName,
-    ...(["edit","remove","wear"].includes(actionName)?{key}:{}),
+    ...((isRef||["edit","remove","wear"].includes(actionName))?{key}:{}),
+    ...(isRef?{referenceId:refId,galleryId:nativeRefGallery.value.trim(),rating:nativeRefRating.value,note:nativeRefNote.value.trim()}:{}),
     ...(["save","edit"].includes(actionName)?{title:nativeWardrobeTitle.value.trim(),outfit:nativeWardrobeText.value.trim()}:{}),
-    ...(actionName==="remove"?{confirm:true}:{})};
+    ...(["remove","reference-add","reference-remove"].includes(actionName)?{confirm:true}:{})};
   if(["save","edit"].includes(actionName)&&req.outfit.length<4)throw Error("Enter a clothing description.");
   await serverStore.patch({["serverWardrobe/"+chat]:req});
   nativeWardrobeStatus.textContent="Maintenance queued. Keep worker paused until acknowledged, then refresh wardrobe.";
 }
 for(const [actionName,labelText] of [["save","Save new outfit"],["edit","Save selected outfit edits"],["wear","Select worn outfit"],["clear","Clear worn outfit"],["remove","Remove selected outfit"],["audit","Audit wardrobe consistency"],["repair","Repair wardrobe consistency"]])
+  button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
+for(const [actionName,labelText] of [["reference-add","Link gallery clothing reference"],["reference-prefer","Mark preferred reference"],["reference-clear-preferred","Clear preferred reference"],["reference-rate","Save reference rating"],["reference-note","Save reference note"],["reference-remove","Remove reference link"]])
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 const settings = section("Settings and diagnostics", true);
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
