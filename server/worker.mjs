@@ -48,7 +48,7 @@ export function manualRequest(shared, chats, revision, now=Date.now()) {
        typeof req.replyId!=="string" || !req.replyId || req.replyId.length>512 ||
        req.revision!==revision || result?.id===req.id)continue;
     if(!Number.isFinite(req.at)||req.at>now+60000)continue;
-    requests.push({chat,req,expired:now-req.at>1800000});
+    requests.push({chat,req,expired:now-req.at>1800000,cancelled:shared["serverManualCancel/"+chat.id]?.id===req.id});
   }
   return requests.sort((a,b)=>a.req.at-b.req.at||a.req.id.localeCompare(b.req.id))[0]||null;
 }
@@ -88,6 +88,7 @@ export class Worker {
         if(await this.api.deliveryConfirmed(j.chat,id,j.galleryUrl)){
           await this.ledger.mark(id,"done",{reconciled:true});
           this.resultAt=Date.now();this.resultChat=j.chat;this.results.delete(j.chat);this.results.set(j.chat,this.resultAt);
+          while(this.results.size>64)this.results.delete(this.results.keys().next().value);
           count++;
         }
       }catch(e){console.warn("Delivery verification unavailable:",e.status||e.name);}
@@ -114,6 +115,7 @@ export class Worker {
     const finishManual=async(status)=>{
       if(manual)await this.api.patch(ext,{["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
     };
+    if(manual?.cancelled){await finishManual("cancelled");return;}
     if(manual?.expired){await finishManual("expired");return;}
     const cursor=this.ledger.state.cursors[chat.id];
     const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
@@ -139,6 +141,7 @@ export class Worker {
     if(!id){await finishManual("no eligible reply");await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     const current=await this.control(ext,c.revision);
     if(!current || current.serverRuntime.paused===true)return;
+    if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     // Skip non-requested conversations and disabled story photos before consuming a job slot.
     const requested=context.slice(-2).some(t=>/\b(photo|picture|selfie|snapshot)\b/i.test(t.content||""));
     if(!manual&&reply&&!requested&&((chat.mode==="conversation"&&(s.config.initiative||"off")==="off")||(chat.mode!=="conversation"&&s.config.story==="photos"))){
@@ -165,7 +168,8 @@ export class Worker {
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
       const p=await this.providers.plan(cfg,context,people,chat.mode,reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual));
       if(!p){await this.ledger.mark(id,"skipped");return;}
-      if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
+      const beforeImage=await this.control(ext,c.revision);
+      if(!beforeImage||(manual&&beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id)){await this.ledger.mark(id,"cancelled");return;}
       await this.ledger.mark(id,"generating");
       await this.heartbeat(ext,"generating image");
       const pictured=p.characterIds||[p.characterId];
