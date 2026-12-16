@@ -29,8 +29,30 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
  const card=await api.character(owner),cl=closetPatch(card,person);
  const entries=Object.entries(cl.map).filter(([k,v])=>validKey(k)&&typeof v?.outfit==="string");
  if(action==="list")return entries.map(([key,v])=>({key,title:v.title||"",outfit:v.outfit,auto:!!v.auto}));
+ const stateKey="state/"+chatId;
+ const inspect=(state,map)=>{
+  const selected=state?.outfitKeys?.[person], current=state?.outfits?.[person], item=selected&&map[selected];
+  return {savedCount:Object.entries(map).filter(([k,v])=>validKey(k)&&typeof v?.outfit==="string").length,
+   selectedKey:selected||null,status:!selected?(current?"unsaved description":"not selected"):!item||typeof item.outfit!=="string"?"missing outfit":current!==item.outfit?"description differs":"synchronized"};
+ };
+ if(action==="audit")return inspect(shared[stateKey],cl.map);
  if(!c?.enabled||c.paused!==true||!c.pauseToken||shared.serverWorkerStatus?.drainedToken!==c.pauseToken||shared.serverWorkerStatus?.drainedRevision!==c.revision||Date.now()-Number(shared.serverWorkerStatus?.at||0)>120000)throw Error("Pause native worker and wait for drain confirmation first");
- const check=async()=>{const s=await api.storage(ext);if(s.serverRuntime?.revision!==c.revision||!s.serverRuntime.paused||s.serverRuntime.pauseToken!==c.pauseToken)throw Error("Worker ownership changed");return s;};
+ const check=async()=>{const s=await api.storage(ext),control=s.serverRuntime,worker=s.serverWorkerStatus;const age=Date.now()-Number(worker?.at||0);
+  if(!control?.enabled||control.revision!==c.revision||!control.paused||control.pauseToken!==c.pauseToken||worker?.drainedToken!==c.pauseToken||worker?.drainedRevision!==c.revision||age<0||age>120000)throw Error("Worker ownership or drain confirmation changed");
+  return s;};
+ const reread=async()=>closetPatch(await api.character(owner),person).map;
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ if(action==="repair"){
+  const map=await reread(),latest=await check(),state=latest[stateKey]||{},before=inspect(state,map);
+  if(!["missing outfit","description differs"].includes(before.status))return {ok:true,changed:false,...before};
+  const outfits={...state.outfits},outfitKeys={...state.outfitKeys};
+  if(before.status==="missing outfit"){delete outfitKeys[person];}
+  else outfits[person]=map[before.selectedKey].outfit;
+  await api.patch(ext,{[stateKey]:{...state,outfits,outfitKeys}});
+  const after=inspect((await check())[stateKey],map);
+  if(["missing outfit","description differs"].includes(after.status))throw Error("Wardrobe state repair not confirmed");
+  return {ok:true,changed:true,...after};
+ }
  let patch,selected=key;
  if(action==="save"||action==="edit"){
   const nextTitle=text(title,60),nextOutfit=text(outfit,1200,4);
@@ -43,20 +65,25 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
   patch={[key]:null};
  }else if(!["wear","clear"].includes(action))throw Error("Unknown action");
  if(patch){
+  const actualBefore=await reread();
+  if(!same(actualBefore,cl.map))throw Error("Wardrobe changed while editing; reload before retrying");
   await check();
   await api.request("/api/characters/"+encodeURIComponent(owner),"PATCH",closetPatch(card,person,patch).body);
   const actual=closetPatch(await api.character(owner),person).map;
   if(action==="remove"?actual[selected]!=null:actual[selected]?.outfit!==patch[selected].outfit||actual[selected]?.title!==patch[selected].title)throw Error("Wardrobe write not confirmed; inspect card before retrying");
  }
  if(["wear","clear","remove","edit"].includes(action)){
-  const latest=await check(),stateKey="state/"+chatId,state=latest[stateKey]||{},outfits={...state.outfits},keys={...state.outfitKeys};
+  const currentMap=action==="wear"?await reread():null;
+  const latest=await check(),state=latest[stateKey]||{},outfits={...state.outfits},keys={...state.outfitKeys};
   if(action==="wear"){
-   if(!validKey(key)||!cl.map[key]?.outfit)throw Error("Unknown outfit");
-   outfits[person]=cl.map[key].outfit;keys[person]=key;
+   if(!validKey(key)||typeof currentMap[key]?.outfit!=="string")throw Error("Unknown outfit");
+   outfits[person]=currentMap[key].outfit;keys[person]=key;
   }else if(action==="clear"||(action==="remove"&&keys[person]===key)){delete outfits[person];delete keys[person];}
   else if(action==="edit"&&keys[person]===key)outfits[person]=patch[key].outfit;
   else return {ok:true,key:selected};
   await api.patch(ext,{[stateKey]:{...state,outfits,outfitKeys:keys}});
+  const after=(await check())[stateKey]||{};
+  if(after.outfitKeys?.[person]!==keys[person]||after.outfits?.[person]!==outfits[person])throw Error("Worn outfit update not confirmed; inspect state before retrying");
  }
  return {ok:true,key:selected||null};
 }

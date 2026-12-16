@@ -130,7 +130,7 @@ docker compose exec -T chroma-worker node wardrobe.mjs edit CHAT PERSON OUTFIT_K
 docker compose exec -T chroma-worker node wardrobe.mjs wear CHAT PERSON OUTFIT_KEY
 docker compose exec -T chroma-worker node wardrobe.mjs clear CHAT PERSON
 docker compose exec -T chroma-worker node wardrobe.mjs remove CHAT PERSON OUTFIT_KEY --confirm
-````
+```
 
 Edits use narrow nested patches and verify the returned card; removal requires explicit confirmation. Worn-outfit text is updated for the selected chat when the selected item is edited or removed. Other chats reconcile stale wardrobe links when next planning. The existing browser wardrobe interface remains available; outfit-specific reference image rendering, automatic visual learning and a native wardrobe UI are not migrated. CLI arguments can appear in shell history; do not include sensitive information. The API does not offer transactional writes across card and chat state; check the card if a subsequent state update fails.
 
@@ -143,3 +143,7 @@ Select **Server photo set** in the existing Create section. Enter two or three i
 Optional `CHROMA_QUIET_HOURS=08:00-09:00,23:00-01:00` in server/.env reserves daily local-time windows for other workloads. Set TZ to the relevant timezone. No new provider work starts during these windows; if a window begins during planning the image is skipped. Existing in-flight requests may finish. Pending manual requests retain their normal expiry. Invalid time ranges are rejected. This supplements the per-chat generation status check and persistent usage limits.
 
 A true account-wide FIFO with Marinara/Slurp is **not implemented**. Upstream `packages/server/src/services/image/image-generation-queue.ts` exposes an internal in-process `runMediaGenerationRequest` service, not a documented external lease/queue endpoint. The native Gallery selfie route compiles its own prompts and uses configured connections; substituting that route is not equivalent to Chroma's reference workflow. A supported upstream integration contract would be required before sharing that queue; do not assume quiet-hour windows enforce mutual exclusion. Live deployment and actual Slurp tests are still pending.
+
+### Wardrobe consistency maintenance
+
+Use `docker compose exec -T chroma-worker node wardrobe.mjs audit CHAT PERSON` to report whether the selected outfit is synchronized, absent, or stale. No writes or model requests are made. To repair a stale selection, pause and drain the worker, then run `docker compose exec -T chroma-worker node wardrobe.mjs repair CHAT PERSON`. If the saved item still exists, the current description is synchronized. If it was removed, only the obsolete selection key is cleared; the existing description is retained. Other characters and unrelated chat state are preserved. Edits check the closet again before submitting a card patch and verify state after a write. These checks reduce conflicts but cannot replace upstream transactional compare-and-swap; avoid simultaneous wardrobe changes.

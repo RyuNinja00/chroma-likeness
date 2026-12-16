@@ -90,3 +90,30 @@ test("a reserved provider window leaves set queued without a claim",async()=>fix
  await worker.tick();assert.equal(calls.length,0);assert.deepEqual(ledger.state.jobs,{});
  assert.equal(shared["serverManualResult/a"],undefined);
 }));
+
+test("wardrobe audit and repair reconcile only the selected character",async()=>{
+ const shared={serverRuntime:{enabled:true,scope:"all",paused:true,pauseToken:"token",revision:"r"},serverWorkerStatus:{drainedToken:"token",drainedRevision:"r",at:Date.now()},"state/a":{outfits:{p:"Old coat",q:"Gray coat"},outfitKeys:{p:"o1",q:"o3"},location:"Park"}};
+ const api={extension:async()=>({id:"e"}),storage:async()=>shared,chats:async()=>[{id:"a",mode:"conversation"}],chat:async()=>({characterIds:["p","q"]}),character:async()=>card,patch:async(_e,p)=>Object.assign(shared,p)};
+ const args={chatId:"a",person:"p"};
+ assert.equal((await wardrobe(api,{...args,action:"audit"})).status,"description differs");
+ assert.equal((await wardrobe(api,{...args,action:"repair"})).status,"synchronized");
+ assert.equal(shared["state/a"].outfits.p,"Blue wool coat");
+ assert.equal(shared["state/a"].outfits.q,"Gray coat");
+ assert.equal(shared["state/a"].location,"Park");
+ shared["state/a"].outfitKeys.p="omissing";
+ assert.equal((await wardrobe(api,{...args,action:"repair"})).status,"unsaved description");
+ assert.equal(shared["state/a"].outfits.p,"Blue wool coat");
+ assert.equal(shared["state/a"].outfitKeys.p,undefined);
+});
+test("wardrobe state update must be confirmed by a readback",async()=>{
+ const shared={serverRuntime:{enabled:true,scope:"all",paused:true,pauseToken:"t",revision:"r"},serverWorkerStatus:{drainedToken:"t",drainedRevision:"r",at:Date.now()}};
+ const api={extension:async()=>({id:"e"}),storage:async()=>shared,chats:async()=>[{id:"a",mode:"conversation"}],chat:async()=>({characterIds:["p"]}),character:async()=>card,patch:async()=>{}};
+ await assert.rejects(wardrobe(api,{action:"wear",chatId:"a",person:"p",key:"o1"}),/not confirmed/);
+});
+test("wardrobe edit refuses concurrent closet changes",async()=>{
+ const shared={serverRuntime:{enabled:true,scope:"all",paused:true,pauseToken:"t",revision:"r"},serverWorkerStatus:{drainedToken:"t",drainedRevision:"r",at:Date.now()}};
+ let reads=0,writes=0;
+ const api={extension:async()=>({id:"e"}),storage:async()=>shared,chats:async()=>[{id:"a",mode:"conversation"}],chat:async()=>({characterIds:["p"]}),character:async()=>{const row=structuredClone(card);if(++reads>1)row.data.extensions.chromaLikenessCloset.o1.title="New title";return row;},request:async()=>{writes++;}};
+ await assert.rejects(wardrobe(api,{action:"edit",chatId:"a",person:"p",key:"o1",title:"Coat",outfit:"Red wool coat"}),/changed while editing/);
+ assert.equal(writes,0);
+});
