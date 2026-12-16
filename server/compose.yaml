@@ -9,6 +9,7 @@ services:
       MARINARA_BASIC_USER: "${MARINARA_BASIC_USER:-}"
       MARINARA_BASIC_PASS: "${MARINARA_BASIC_PASS:-}"
       DATA_DIR: /data
+      MAX_JOBS_PER_24H: "${MAX_JOBS_PER_24H:-24}"
       TZ: "${TZ:-America/Los_Angeles}"
     volumes:
       - chroma-native-data:/data
