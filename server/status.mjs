@@ -10,6 +10,6 @@ try{
  if(!ledger.state.jobs||!ledger.state.cursors)throw Error("Invalid ledger");
  const now=Date.now();
  console.log(JSON.stringify({jobs:ledger.summary(),trackedChats:Object.keys(ledger.state.cursors).length,
- claimsLast24h:Object.values(ledger.state.jobs).filter(j=>j.at>now-86400000).length,
+ claimsLast24h:ledger.usage(now).claims,providerAttemptsLast24h:ledger.usage(now),
  recent:ledger.recent(25)},null,2));
 }catch(e){console.error("Cannot read worker ledger:",e.code||e.name);process.exitCode=1;}
