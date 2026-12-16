@@ -15,7 +15,8 @@ let watch = null,
   targetImage = null;
 const own = "chroma-likeness";
 // Native Node worker is independently deployed. This client owns UI and manual jobs.
-let serverGateBusy = false, lastServerRefresh = 0;
+let serverGateBusy = false;
+const lastServerRefresh = new Map();
 const workerEligible = c => c?.id && ["conversation", "roleplay", "game"].includes(c.mode);
 const parse = (x, fallback) => {
   if (typeof x !== "string") return x ?? fallback;
@@ -162,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.2";
+const manifestVersion = "4.5.1-server.3";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -6401,15 +6402,23 @@ async function serverModeGate() {
   try { fresh = await serverStore.get(); }
   catch { serverModeLine.textContent = "Could not verify server mode; automatic polling paused."; return false; }
   if (!fresh || typeof fresh !== "object") return false;
+  serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   const active = control.enabled === true;
   const recent = status.runtime === "node" && Date.now() - Number(status.at || 0) < 120000;
   serverModeLine.textContent = active
     ? "Server mode: " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
     : "Browser mode" + (recent ? " · native worker standing by" : "");
-  if (active && status.resultChat && status.resultAt > lastServerRefresh) {
-    if (currentChat() === status.resultChat) refreshChatView(status.resultChat);
-    lastServerRefresh = status.resultAt;
+  if (active) {
+    const counts = status.jobs || {};
+    if (recent) serverModeLine.textContent += " Completed: " + (counts.done || 0) + " · Needs review: " + (counts["needs-review"] || 0) + ".";
+    const id = currentChat();
+    const at = Number(status.results?.[id] || (status.resultChat === id ? status.resultAt : 0) || 0);
+    if (id && at > (lastServerRefresh.get(id) || 0)) {
+      lastServerRefresh.set(id, at);
+      refreshChatView(id);
+      if (panel.open && chatId === id) refreshRows().catch(() => {});
+    }
   }
   return !active;
 }
