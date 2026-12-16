@@ -1,12 +1,13 @@
 {
   "name": "chroma-server-worker",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node worker.mjs",
+    "start": "mkdir -p \"${DATA_DIR:-/data}\" && flock --nonblock --no-fork --conflict-exit-code 75 \"${DATA_DIR:-/data}/worker.lock\" node worker.mjs --kernel-locked",
     "check": "node --test test/*.test.mjs",
     "probe": "node probe.mjs",
-    "status": "node status.mjs"
+    "status": "node status.mjs",
+    "doctor": "node doctor.mjs"
   }
 }
