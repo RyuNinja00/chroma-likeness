@@ -39,17 +39,36 @@ export class Marinara {
   }
   chats() { return this.request("/api/chats"); }
   chat(id) { return this.request("/api/chats/" + enc(id)); }
+  async page(id, limit=64, before=null) {
+    const query = new URLSearchParams({limit:String(limit)});
+    if(before) query.set("before",before.createdAt+"|"+enc(before.id));
+    const rows=await this.request("/api/chats/"+enc(id)+"/messages?"+query);
+    if(!Array.isArray(rows))throw new Error("Unexpected messages response");
+    return rows.sort((a,b)=>String(a.createdAt||"").localeCompare(String(b.createdAt||""))||String(a.id).localeCompare(String(b.id)));
+  }
   async turns(id, limit=32) {
-    const rows = await this.request("/api/chats/" + enc(id) + "/messages?limit=" + limit);
-    return rows.filter(x => ["assistant","character","model","narrator","user"].includes(x.role))
-      .sort((a,b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+    return (await this.page(id,limit)).filter(x=>["assistant","character","model","narrator","user"].includes(x.role));
+  }
+  // Bounded pagination; never silently advance the cursor past a truncated page.
+  async recentHistory(id,since,{pageSize=64,maxPages=5}={}) {
+    let before=null, pages=[], complete=false;
+    for(let n=0;n<maxPages;n++){
+      const page=await this.page(id,pageSize,before);
+      pages=page.concat(pages);
+      if(page.length<pageSize || Date.parse(page[0]?.createdAt||"")<since){complete=true;break;}
+      before=page[0];
+    }
+    const unique=[...new Map(pages.map(m=>[m.id,m])).values()];
+    return {messages:unique,complete};
   }
   character(id) { return this.request("/api/characters/" + enc(id)); }
   async upload(id, image, model, prompt) {
     const f = new FormData();
     f.append("provider","chroma-likeness");
     f.append("model",model); f.append("prompt",prompt);
-    f.append("file",image,"likeness.png");
+    const extension={"image/png":"png","image/jpeg":"jpg","image/webp":"webp"}[image.type];
+    if(!extension)throw new Error("Unsupported image MIME");
+    f.append("file",image,"likeness."+extension);
     const row = await this.request("/api/gallery/" + enc(id) + "/upload","POST",f);
     if (!row?.id || typeof row.url !== "string") throw new Error("Gallery upload unconfirmed");
     const url = new URL(row.url,this.config.origin);
@@ -57,22 +76,29 @@ export class Marinara {
       throw new Error("Unexpected gallery URL");
     return { id: row.id, url: url.pathname };
   }
+  async mirrorCharacter(id, image) {
+    const extension={"image/png":"png","image/jpeg":"jpg","image/webp":"webp"}[image.type];
+    if(!extension)throw new Error("Unsupported image MIME");
+    const form=new FormData();form.append("file",image,"likeness."+extension);
+    return this.request("/api/characters/"+enc(id)+"/gallery/upload","POST",form);
+  }
   async deliver(chat, reply, person, row, prompt, jobId) {
     const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt};
     const extra = {chromaLikeness:true,likenessCast:[person],chromaServerJob:jobId};
     const path = "/api/chats/" + enc(chat.id) + "/messages";
     const turns = await this.turns(chat.id,60);
-    if (turns.some(m => parse(m.extra).chromaServerJob === jobId)) return;
+    if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId && parse(m.extra)?.attachments?.some(a=>a.url===row.url))) return;
+    if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId)) throw new Error("Conflicting delivery marker");
     if (chat.mode !== "conversation" && reply) {
       const target = turns.find(m => m.id === reply.id);
       if (!target) throw new Error("Target reply missing; picture retained in gallery");
-      const old = parse(target.extra);
+      const old = parse(target.extra) || {};
       if (old.attachments?.some(a=>a.type==="image")) throw new Error("Reply already has an image; picture retained in gallery");
       await this.request(path + "/" + enc(target.id) + "/extra","PATCH",{...extra,attachments:[...(old.attachments || []),attachment]});
     } else {
       await this.request(path,"POST",{role:"assistant",characterId:person,content:"",extra:{...extra,attachments:[attachment]}});
     }
-    const confirmed = (await this.turns(chat.id,60)).some(m => parse(m.extra).chromaServerJob === jobId && parse(m.extra).attachments?.some(a=>a.url===row.url));
+    const confirmed = (await this.turns(chat.id,60)).some(m => parse(m.extra)?.chromaServerJob === jobId && parse(m.extra)?.attachments?.some(a=>a.url===row.url));
     if (!confirmed) throw new Error("Delivery unconfirmed; inspect gallery before retrying");
   }
 }
