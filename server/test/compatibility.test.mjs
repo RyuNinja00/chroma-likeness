@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {compatibility} from "../compatibility.mjs";
 import {Marinara} from "../api.mjs";
+import {pollDelay} from "../worker.mjs";
 const modes=["conversation","roleplay","game"];
 const chats=modes.flatMap(mode=>[1,2,3].map(i=>({id:"private-"+mode+i,mode,characterIds:["private-card"]})));
 const m=(id,at)=>({id,createdAt:new Date(at).toISOString(),content:"private transcript"});
@@ -45,4 +46,13 @@ test("API rejects malformed storage and messages",async()=>{
 test("API sorts timestamps and same-time IDs consistently with worker cursor",async()=>{
  const api=new Marinara({origin:"http://local",secret:"",user:"",pass:""},async()=>new Response(JSON.stringify([m("b",1000),m("A",1000),m("z",500)])));
  assert.deepEqual((await api.page("a")).map(x=>x.id),["z","A","b"]);
+});
+
+test("Engine polling backs off after repeated failure and resets after recovery",()=>{
+ assert.deepEqual([0,1,2,3,4,5,10].map(pollDelay),[6000,12000,24000,48000,96000,120000,120000]);
+});
+test("repeated full cursor page remains incomplete",async()=>{
+ const api=new Marinara({origin:"http://local",secret:"",user:"",pass:""},async()=>new Response(JSON.stringify([m("a",1000),m("b",2000)])));
+ const result=await api.recentHistory("a",500,{pageSize:2,maxPages:5});
+ assert.equal(result.complete,false);assert.equal(result.messages.length,2);
 });
