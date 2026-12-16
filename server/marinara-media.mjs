@@ -13,10 +13,17 @@ export function validateWorkflow(raw,count,defaults){
      Object.values(graph).some(node=>typeof node?.class_type!=="string"||!node.class_type||
        !node.inputs||typeof node.inputs!=="object"||Array.isArray(node.inputs)))
     throw Error("Use a ComfyUI API-format graph");
-  const inputs=JSON.stringify(Object.values(graph).map(node=>node.inputs));
+  // Marinara substitutes string values recursively, never property names.
+  const strings=[];
+  function collect(value){
+    if(typeof value==="string")strings.push(value);
+    else if(value&&typeof value==="object")Object.values(value).forEach(collect);
+  }
+  for(const node of Object.values(graph))collect(node.inputs);
+  const inputs=strings.join("\n");
   if(!inputs.includes("%prompt%"))throw Error("Missing prompt placeholder");
   const slots=new Set();
-  for(const [token] of inputs.matchAll(/%reference_image[^%"]*%/g)){
+  for(const [token] of inputs.matchAll(/%reference_image[^%\n]*%/g)){
     const match=/^%reference_image(?:_name)?(?:_0([1-4]))?%$/.exec(token);
     if(!match)throw Error("Invalid reference placeholder");
     slots.add(Number(match[1]||1));
@@ -26,7 +33,33 @@ export function validateWorkflow(raw,count,defaults){
     throw Error("Missing reference for required workflow slot");
 }
 
-export function mediaRenderer(engine,env,fetcher=fetch){
+// Engine admission can refuse a background task even after it wins the
+// provider lane (e.g. the idle period after a foreground job). Let the whole
+// Engine stack unwind before waiting. Never repeat an admitted operation.
+async function schedule(engine,signal,attempt,wait){
+  const Busy=engine.BackgroundConnectionBusyError;
+  let delay=2000,started=false;
+  const check=()=>{
+    signal.throwIfAborted();
+    if(!engine.queue.mediaProviderLanesEnabled())throw Error("Enable Marinara media queue");
+  };
+  const mode={kind:"background",beforeAttempt:()=>{
+    check();
+    started=true;
+  }};
+  for(;;){
+    check();
+    try{return await attempt(mode);}
+    catch(error){
+      if(started||typeof Busy!=="function"||!(error instanceof Busy))throw error;
+      check();
+      await wait(delay,undefined,{signal});
+      delay=Math.min(delay*2,15000);
+    }
+  }
+}
+
+export function mediaRenderer(engine,env,fetcher=fetch,wait=sleep){
   const {queue,storage,resolveImageBackend,resolveConnectionImageDefaults,generateImage,
     normalizeLoopbackUrl,imageAdmissionKey,withConnectionAdmission}=engine;
   return async(request,signal)=>{
@@ -39,7 +72,6 @@ export function mediaRenderer(engine,env,fetcher=fetch){
         r.length>6*1024*1024||!/^data:image\/(png|webp|jpeg);base64,[a-zA-Z0-9+/]+={0,2}$/.test(r)))
       throw Error("Invalid media job");
     let key=env.CHROMA_RUNWARE_KEY,endpoint="https://api.runware.ai/v1";
-    const mode={kind:"background"};
     if(provider!=="runware"){
       const id=provider==="venice"?env.CHROMA_VENICE_CONNECTION:
         (references.length&&env.CHROMA_COMFY_REFERENCE_CONNECTION)||env.CHROMA_COMFY_CONNECTION;
@@ -49,13 +81,16 @@ export function mediaRenderer(engine,env,fetcher=fetch){
       const base=conn.baseUrl.replace(/\/+$/,"");
       if(resolveImageBackend(source,base,hint,conn.model)!==provider)throw Error("Image connection mismatch");
       if(provider==="comfyui"){
+        // Engine de-duplicates before filling numbered slots. A duplicate
+        // would shift every later role or silently replace it with a blank.
+        if(new Set(references).size!==references.length)throw Error("Duplicate ComfyUI reference");
         const defaults=resolveConnectionImageDefaults(conn);
         validateWorkflow(conn.comfyuiWorkflow,references.length,defaults);
         // generateImage already takes lane -> GPU turn -> permit -> admission.
-        const result=await generateImage(source,base,conn.apiKey||"",hint,{
+        const result=await schedule(engine,signal,mode=>generateImage(source,base,conn.apiKey||"",hint,{
           prompt,width,height,model:conn.model||undefined,referenceImages:references,
           comfyWorkflow:conn.comfyuiWorkflow||undefined,imageDefaults:defaults,signal,admissionMode:mode
-        });
+        }),wait);
         if(!result?.base64||result.base64.length>40*1024*1024)throw Error("Invalid ComfyUI output");
         return {blob:new Blob([Buffer.from(result.base64,"base64")],{type:result.mimeType}),model:conn.model||"ComfyUI"};
       }
@@ -65,7 +100,7 @@ export function mediaRenderer(engine,env,fetcher=fetch){
     }
     // Keep Chroma's multi-edit and Runware adapters, with Engine admission.
     if(!key||typeof model!=="string"||!model.trim()||model.length>256)throw Error("Missing key or model");
-    return queue.runInMediaProviderLane({
+    return schedule(engine,signal,mode=>queue.runInMediaProviderLane({
       laneKey:queue.mediaProviderLaneKey(endpoint,key),gapMs:queue.mediaProviderLaneGapMs(provider),signal,
       task:()=>queue.runMediaGenerationRequest({
         connectionKey:"image:"+endpoint,queue:false,priority:"background",signal,
@@ -74,7 +109,7 @@ export function mediaRenderer(engine,env,fetcher=fetch){
           return renderImage(request,key,(url,init)=>fetcher(url,{...init,signal:AbortSignal.any([signal,init.signal])}));
         })
       })
-    });
+    }),wait);
   };
 }
 

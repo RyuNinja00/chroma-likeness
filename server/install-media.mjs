@@ -12,10 +12,10 @@ export function instrument(source){
       const {installMedia} = await import("../chroma/marinara-media.mjs");
       const {generateImage,imageAdmissionKey} = await import("../services/image/image-generation.js");
       const queue = await import("../services/image/image-generation-queue.js");
-      const {withConnectionAdmission} = await import("../services/generation/connection-admission.js");
+      const {withConnectionAdmission,BackgroundConnectionBusyError} = await import("../services/generation/connection-admission.js");
       const {normalizeLoopbackUrl} = await import("../utils/security.js");
       const {resolveImageBackend} = await import("@marinara-engine/shared");
-      installMedia(app,{storage,queue,generateImage,imageAdmissionKey,withConnectionAdmission,
+      installMedia(app,{storage,queue,generateImage,imageAdmissionKey,withConnectionAdmission,BackgroundConnectionBusyError,
         normalizeLoopbackUrl,resolveImageBackend,resolveConnectionImageDefaults});
     }`);
 }
@@ -24,7 +24,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   for(const [file,functions] of Object.entries({
     "services/image/image-generation-queue":["runMediaGenerationRequest","mediaProviderLanesEnabled","runInMediaProviderLane","mediaProviderLaneKey","mediaProviderLaneGapMs"],
     "services/image/image-generation":["generateImage","imageAdmissionKey","generateComfyUI"],
-    "services/generation/connection-admission":["withConnectionAdmission"],
+    "services/generation/connection-admission":["withConnectionAdmission","BackgroundConnectionBusyError"],
     "utils/security":["normalizeLoopbackUrl"]
   })){
     const source=await readFile(join(root,file+".js"),"utf8");

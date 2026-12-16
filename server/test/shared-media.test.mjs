@@ -136,3 +136,82 @@ test("expired exchange request cannot contact a backend",async()=>fixture(async 
   await serveOne(dir,async()=>assert.fail("expired"),signal);
   await assert.rejects(takeResult(dir,id),/cancelled/);
 }));
+
+class Busy extends Error {}
+function comfyEngine(generateImage,workflow=null){
+  return {BackgroundConnectionBusyError:Busy,queue:{mediaProviderLanesEnabled:()=>true},
+    storage:{getWithKey:async()=>({provider:"image_generation",baseUrl:"http://comfy:8188",comfyuiWorkflow:workflow})},
+    resolveImageBackend:()=>"comfyui",resolveConnectionImageDefaults:()=>({}),generateImage};
+}
+const connection={CHROMA_COMFY_CONNECTION:"gen"};
+test("only a real pre-admission refusal can re-enter the queue",async()=>{
+  for(const failure of [new Busy(),Object.assign(Error("busy"),{name:"BackgroundConnectionBusyError"}),Error("lost response")]){
+    let attempts=0,waits=0;
+    const engine=comfyEngine(async(_s,_u,_k,_h,{admissionMode})=>{
+      if(++attempts===1)throw new Busy();
+      if(failure instanceof Busy)await admissionMode.beforeAttempt();
+      throw failure;
+    });
+    const render=mediaRenderer(engine,connection,undefined,async()=>waits++);
+    await assert.rejects(render(job,signal),e=>e===failure);
+    assert.equal(attempts,2);assert.equal(waits,1);
+  }
+});
+test("cancellation or disabling queueing during cooldown blocks submission",async()=>{
+  for(const disable of [false,true]){
+    let attempts=0;
+    const stop=new AbortController();
+    const engine=comfyEngine(async()=>{attempts++;throw new Busy();});
+    const render=mediaRenderer(engine,connection,undefined,async(ms,_,opts)=>{
+      assert.equal(opts.signal,stop.signal);
+      if(disable)engine.queue.mediaProviderLanesEnabled=()=>false;
+      else stop.abort();
+    });
+    await assert.rejects(render(job,stop.signal),disable?/Enable/:{name:"AbortError"});
+    assert.equal(attempts,1);
+  }
+});
+test("ComfyUI slot checks ignore keys and refuse references that Engine would collapse",async()=>{
+  const bad=graph().replace('"text":"%prompt%"','"%prompt%":"fixed"');
+  assert.throws(()=>validateWorkflow(bad,0),/prompt/);
+  assert.throws(()=>validateWorkflow(graph().replace('"text"','"%reference_image%"'),1),/drops/);
+  validateWorkflow(graph().replace('"%prompt%"','[{"nested":"portrait %prompt%"}]'),0);
+  const engine=comfyEngine(async()=>assert.fail("no submission"),graph(["%reference_image%","%reference_image_02%"]));
+  await assert.rejects(mediaRenderer(engine,connection)({...job,references:[ref,ref]},signal),/Duplicate/);
+});
+test("two monitored chats each get one delivery through shared ComfyUI across cooldown and restart",async()=>fixture(async dir=>{
+  const chats=["b","a"].map(id=>({id,mode:"conversation",characterIds:[id]}));
+  const shared={config:{charGallery:"off"},serverRuntime:{enabled:true,revision:"r",protocol:"native-v1",scope:"all",enabledAt:Date.now()-60000}};
+  const createdAt=new Date(Date.now()-30000).toISOString(),delivered=[],submits=[];
+  const api={extension:async()=>({}),storage:async()=>shared,patch:async(_,p)=>Object.assign(shared,p),
+    chats:async()=>chats,chat:async id=>chats.find(c=>c.id===id),
+    turns:async()=>[{id:"reply",role:"assistant",content:"Here is a photo",createdAt}],
+    character:async id=>({id}),upload:async id=>({id,url:"/"+id}),
+    deliver:async(chat,reply,person,row)=>delivered.push([chat.id,reply.id,person,row.id])};
+  async function start(){
+    const ledger=new Ledger(dir);await ledger.init();await ledger.recoverInterrupted();
+    const w=new Worker(api,ledger,{validate:()=>({shared:true,imageProvider:"comfyui"}),
+      profile:card=>({...card,refs:[ref]}),plan:async(_,turns,[p])=>({characterId:p.id,prompt:"Garden "+p.id}),
+      image:async()=>assert.fail("direct fallback")});
+    w.mediaDir=dir;w.spool=new PhotoSpool(dir);
+    return w;
+  }
+  let busy=true;
+  const engine=comfyEngine(async(_s,_u,_k,_h,req)=>{
+    if(busy){busy=false;throw new Busy();}
+    await req.admissionMode.beforeAttempt();
+    assert.deepEqual(req.referenceImages,[ref]);
+    submits.push(req.prompt);
+    return {base64:png.toString("base64"),mimeType:"image/png"};
+  },graph(["%reference_image_name%"]));
+  const render=mediaRenderer(engine,connection,undefined,async()=>{});
+  const w=await start();
+  for(const chat of chats){
+    const run=w.tick();await waitPending(dir);await serveOne(dir,render,signal);await run;
+  }
+  const restarted=await start();
+  await restarted.tick();await restarted.tick();
+  assert.deepEqual(restarted.ledger.usage(),{claims:2,text:2,image:2});
+  assert.deepEqual(submits,["Garden a","Garden b"]);
+  assert.deepEqual(delivered,[["a","reply","a","a"],["b","reply","b","b"]]);
+}));
