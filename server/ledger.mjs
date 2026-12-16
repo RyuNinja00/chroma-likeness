@@ -48,7 +48,7 @@ export class Ledger {
   async recoverInterrupted() {
     let changed=false;
     for(const j of Object.values(this.state.jobs)){
-      if(["claimed","generating","rendered","uploading","uploaded","delivering"].includes(j.status)){
+      if(["claimed","planning","generating","rendered","uploading","uploaded","delivering"].includes(j.status)){
         j.stage=j.status;j.status="needs-review";j.updated=Date.now();changed=true;
       }
     }
@@ -62,6 +62,22 @@ export class Ledger {
     if(!jobs.length)return [];
     const start=offset%jobs.length;
     return jobs.slice(start).concat(jobs.slice(0,start)).slice(0,Math.min(limit,jobs.length));
+  }
+  usage(now=Date.now()){
+    const since=now-86400000;
+    let claims=0,text=0,image=0;
+    for(const j of Object.values(this.state.jobs)){
+      if(Number(j.at)>since)claims++;
+      // Older ledgers did not record submission timestamps; count their recent
+      // claims conservatively until they age out of the rolling window.
+      if(j.accountingVersion!==1){
+        if(Number(j.at)>since){text++;image++;}
+        continue;
+      }
+      if(Number(j.textSubmittedAt)>since)text++;
+      if(Number(j.imageSubmittedAt)>since)image++;
+    }
+    return {claims,text,image};
   }
   summary() {
     const counts={};for(const j of Object.values(this.state.jobs))counts[j.status]=(counts[j.status]||0)+1;
