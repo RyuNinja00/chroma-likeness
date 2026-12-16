@@ -1,0 +1,21 @@
+name: Server worker checks
+on:
+  push:
+    branches: [server-side]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check scripts
+        run: |
+          node --check server/worker.mjs
+          node --check server/probe.mjs
+          node --input-type=module --check < "extension/Chroma Likeness/extension.js"
+          node --test server/test/*.test.mjs
