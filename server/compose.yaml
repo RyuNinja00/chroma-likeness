@@ -13,6 +13,8 @@ services:
       CHROMA_RUNWARE_KEY: "${CHROMA_RUNWARE_KEY:-}"
       DATA_DIR: /data
       MAX_JOBS_PER_24H: "${MAX_JOBS_PER_24H:-24}"
+      MAX_TEXT_CALLS_PER_24H: "${MAX_TEXT_CALLS_PER_24H:-}"
+      MAX_IMAGE_CALLS_PER_24H: "${MAX_IMAGE_CALLS_PER_24H:-}"
       TZ: "${TZ:-America/Los_Angeles}"
     volumes:
       - chroma-native-data:/data
