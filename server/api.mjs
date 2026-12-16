@@ -88,7 +88,7 @@ export class Marinara {
     const row = await this.request("/api/gallery/" + enc(id) + "/upload","POST",f);
     if (!row?.id || typeof row.url !== "string") throw new Error("Gallery upload unconfirmed");
     const url = new URL(row.url,this.config.origin);
-    if (url.origin !== this.config.origin || !/^\/api\/gallery\/file\/[^/]+\/[^/]+$/.test(url.pathname))
+    if (url.origin !== this.config.origin || !/^\/api\/gallery\/file\/[^/]+\/[^/]+$/.test(url.pathname) || decodeURIComponent(url.pathname.split("/")[4])!==id)
       throw new Error("Unexpected gallery URL");
     return { id: row.id, url: url.pathname };
   }
@@ -108,10 +108,11 @@ export class Marinara {
     const turns = await this.turns(chat.id,60);
     if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId && parse(m.extra)?.attachments?.some(a=>a.url===row.url))) return;
     if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId)) throw new Error("Conflicting delivery marker");
+    if(await this.deliveryConfirmed(chat.id,jobId,row.url))return;
     if (chat.mode !== "conversation" && reply) {
       const target = turns.find(m => m.id === reply.id) || await this.findMessage(chat.id,m=>m.id===reply.id);
       if (!target) throw new Error("Target reply missing; picture retained in gallery");
-      if(target.content!==reply.content)throw new Error("Target reply changed; picture retained in gallery");
+      if(target.content!==reply.content||target.createdAt!==reply.createdAt||target.role!==reply.role||target.characterId!==reply.characterId)throw new Error("Target reply changed; picture retained in gallery");
       const old = parse(target.extra) || {};
       if (old.hiddenFromAI===true||old.hiddenFromAICharacterIds?.length)throw new Error("Target reply became hidden; picture retained in gallery");
       if (old.attachments?.some(a=>a.type==="image")||["drawing","done"].includes(old.handyPicture?.state)) throw new Error("Reply already has an image or pending native image; picture retained in gallery");
