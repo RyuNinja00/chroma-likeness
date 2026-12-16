@@ -11,7 +11,7 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd -P)"
 declare -a files=()
 while IFS=$'\t' read -r meta path; do
-  [[ "$path" =~ ^server/[a-zA-Z0-9_-]+\.mjs$ || "$path" =~ ^server/(Dockerfile|compose\.yaml|package\.json|README\.md|\.dockerignore|\.env\.example|\.gitignore)$ ]] || continue
+  [[ "$path" =~ ^server/[a-zA-Z0-9_-]+\.mjs$ || "$path" =~ ^server/(Dockerfile|Dockerfile\.marinara|compose\.shared\.yaml|compose\.yaml|package\.json|README\.md|\.dockerignore|\.env\.example|\.gitignore)$ ]] || continue
   [[ "$meta" =~ ^100(644|755)[[:space:]]blob[[:space:]] ]] || { echo "Unexpected file type in worker package" >&2; exit 1; }
   files+=("$path")
 done < <(git ls-tree -r "$rev" -- server/)

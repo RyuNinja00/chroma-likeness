@@ -1,10 +1,12 @@
 # Chroma Likeness
 
+**Server development branch** · Client 4.5.1-server.19 and worker 0.3.0. See [native installation and shared scheduling](server/README.md), [character clothing feedback](server/README.md#learning-from-character-clothing-ratings) and the [development handoff](HANDOFF.md). Shared media and ComfyUI require the optional derived Marinara image. Live integration is pending.
+
 A personal extension for [Marinara Engine](https://github.com/Pasta-Devs/Marinara-Engine). It keeps a character looking like themselves in every picture. You "heart" a picture that looks right, rate later pictures 👍/👎, and the extension uses the heart as the reference while pose, place, outfit and mood change.
 
 Pictures come from **Venice** (the default), **SpicyAPI**, **Runware**, **OpenUncensored** or **ComfyUI on your own PC** (picked in Settings); moving photos use SpicyAPI. For local pictures with FLUX.2 Klein (one setup script, shared with Handy Adaptive), follow [docs/LOCAL-COMFYUI.md](docs/LOCAL-COMFYUI.md). Text work (deciding when to take a photo, writing the picture prompt, describing the hearted picture) runs on **NanoGPT** (the default), **Venice** or a SpicyAPI text model.
 
-Current version: **4.5.0**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
+The browser release described below is **4.5.0**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
 
 ## What it does
 

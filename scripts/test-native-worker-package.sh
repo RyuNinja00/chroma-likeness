@@ -10,7 +10,7 @@ second="$(bash scripts/package-native-worker.sh "$scratch/two" HEAD)"
 cmp "$first" "$second"
 (cd "$(dirname "$first")" && sha256sum -c "$(basename "$first").sha256")
 while IFS= read -r path; do
- [[ "$path" == "server/" || "$path" =~ ^server/[a-zA-Z0-9_-]+\.mjs$ || "$path" =~ ^server/(Dockerfile|compose\.yaml|package\.json|README\.md|\.dockerignore|\.env\.example|\.gitignore)$ ]] || { echo "Unexpected archive entry: $path" >&2; exit 1; }
+ [[ "$path" == "server/" || "$path" =~ ^server/[a-zA-Z0-9_-]+\.mjs$ || "$path" =~ ^server/(Dockerfile|Dockerfile\.marinara|compose\.shared\.yaml|compose\.yaml|package\.json|README\.md|\.dockerignore|\.env\.example|\.gitignore)$ ]] || { echo "Unexpected archive entry: $path" >&2; exit 1; }
 done < <(tar -tzf "$first")
 mkdir "$scratch/unpacked"
 tar -xzf "$first" -C "$scratch/unpacked" --no-same-owner --no-same-permissions

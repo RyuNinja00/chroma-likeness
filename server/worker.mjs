@@ -1,7 +1,8 @@
 import { Marinara, parse } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
-import { validate, profile, profiles, plan, image } from "./providers.mjs";
+import { validate, profile, profiles, plan, image, imageRequest } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { MEDIA_DIR, ready, exchange, takeResult, acknowledge } from "./media-exchange.mjs";
 import { PhotoSpool } from "./recovery.mjs";
 import { pathToFileURL } from "node:url";
 const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) && !(parse(c.metadata)||{}).internalAssistant;
@@ -136,11 +137,27 @@ export function reservedTime(ranges,date=new Date()){
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
+    this.mediaDir=MEDIA_DIR;
     this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();this.providerLimits=providerLimits(process.env,limit);this.quiet=quietHours(process.env.CHROMA_QUIET_HOURS);
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
     return s.serverRuntime?.enabled===true && s.serverRuntime?.protocol==="native-v1" && s.serverRuntime.revision===revision ? s : null;
+  }
+  async recoverMedia(){
+    if(!this.spool)return;
+    for(const [id,j] of Object.entries(this.ledger.state.jobs)){
+      if(!j.sharedMedia||j.status!=="needs-review"||j.spool||j.stage!=="generating"||
+         Date.now()-j.imageSubmittedAt>86400000)continue;
+      // Recover bytes only. Never replay a submission or guess at delivery.
+      try{
+        const result=await takeResult(this.mediaDir,id);
+        if(!result)continue;
+        const spool=await this.spool.save(id,result.blob);
+        await this.ledger.mark(id,"needs-review",{spool,stage:"recovered shared image"});
+        await acknowledge(this.mediaDir,id);
+      }catch(e){if(e instanceof LedgerWriteError)throw e;}
+    }
   }
   async reconcile() {
     if(!this.api.deliveryConfirmed||!this.ledger.reviewJobs)return 0;
@@ -200,9 +217,13 @@ export class Worker {
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
+    if(Date.now()-(this.mediaReviewAt||0)>=30000){this.mediaReviewAt=Date.now();await this.recoverMedia();}
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
-    if(c.paused===true){await this.resetBacklog(ext,s,c);const {processWardrobeRequest}=await import("./maintenance.mjs");await processWardrobeRequest(this.api,this.ledger,ext,s,c);await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now(),drainedToken:c.pauseToken||null});return;}
+    if(c.paused===true){await this.resetBacklog(ext,s,c);const {processWardrobeRequest}=await import("./maintenance.mjs");await processWardrobeRequest(this.api,this.ledger,ext,s,c,undefined,{
+      config:{key:process.env.CHROMA_VENICE_KEY,vision:process.env.CHROMA_GARMENT_VISION_MODEL},
+      limits:{jobs:this.limit,...this.providerLimits},quiet:this.quiet
+    });await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now(),drainedToken:c.pauseToken||null});return;}
     const storageBytes=Buffer.byteLength(JSON.stringify(s));
     if(storageBytes>=850000){await this.heartbeat(ext,"storage near limit; new jobs paused",{storageBytes});return;}
     let cfg;
@@ -273,6 +294,14 @@ export class Worker {
     const usage=this.usage();
     if(usage.claims>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(usage.text>=this.providerLimits.text||usage.image>=this.providerLimits.image){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
+    if(cfg.shared&&!await ready(this.mediaDir,cfg.imageProvider)){
+      await this.heartbeat(ext,"waiting for Marinara shared media connection");return;
+    }
+    const allowed=async()=>{
+      const now=await this.control(ext,c.revision);
+      return !!now&&!now.serverRuntime.paused&&(!manual||(now["serverManual/"+chat.id]?.id===manual.req.id&&
+        now["serverManualCancel/"+chat.id]?.id!==manual.req.id));
+    };
     if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:isSet?"set-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(isSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{})})) {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
@@ -286,41 +315,66 @@ export class Worker {
       if(roots.some(id=>!ids.includes(id))){
         await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;
       }
-      const available=[];
+      const available=[],cards=new Map();
       for(const cid of roots){
         const card=await this.api.character(cid);
         if(card.id!==cid)throw new Error("Unexpected character identity");
+        cards.set(cid,card);
         available.push(...profiles(card,this.providers.profile));
       }
       const people=direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
-      if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
+      if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       await this.ledger.mark(id,"planning",{textSubmittedAt:Date.now()});
       const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:isSet?manual.req.scenes[setIndex]:manual.req.scene,characterIds:manual.req.characterIds}:null);
       if(!p){await this.ledger.mark(id,"skipped");return;}
-      const beforeImage=await this.control(ext,c.revision);
-      if(!beforeImage||(manual&&(beforeImage["serverManual/"+chat.id]?.id!==manual.req.id||beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id))){await this.ledger.mark(id,"cancelled");return;}
+      if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();
-      await this.ledger.mark(id,"generating",{imageSubmittedAt:Date.now()});
       await this.heartbeat(ext,"generating image");
       const pictured=p.characterIds||[p.characterId];
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x))throw new Error("Unknown planned character");
-      const result=await this.providers.image(cfg,p,cast.length===1?cast[0]:cast);
+      let filedOutfit;
+      if(cast.length===1){
+        const person=cast[0],state=s["state/"+chat.id]||{};
+        const key=p.outfitKeys?.[person.id]||(!p.outfits?.[person.id]&&state.outfitKeys?.[person.id]);
+        if(key&&person.closet?.some(item=>item.key===key)){
+          filedOutfit=key;
+          const {closetPatch}=await import("./wardrobe.mjs");
+          const {clothingReference}=await import("./clothing-learning.mjs");
+          const owner=person.owner||person.id;
+          const item=closetPatch(cards.get(owner),person.id).map[key];
+          if(item?.nativeConditioning){
+            const latest=closetPatch(await this.api.character(owner),person.id).map[key];
+            if(JSON.stringify(latest)!==JSON.stringify(item))throw Error("Clothing selection changed");
+            const data=await clothingReference(this.api,this.ledger,item,chat.id,person.id,key,cfg.imageProvider);
+            if(data)p.clothing={data,description:item.outfit};
+          }
+        }
+      }
+      const request=cfg.shared?imageRequest(cfg,p,cast):null;
+      if(!await allowed()||reservedTime(this.quiet)){await this.ledger.mark(id,"cancelled");return;}
+      await this.ledger.mark(id,"generating",{imageSubmittedAt:Date.now(),sharedMedia:!!cfg.shared});
+      let lastBeat=Date.now();
+      const result=cfg.shared?await exchange(this.mediaDir,id,request,async()=>{
+        if(Date.now()-lastBeat>30000){await this.heartbeat(ext,"generating image");lastBeat=Date.now();}
+        return !reservedTime(this.quiet)&&await allowed();
+      }):await this.providers.image(cfg,p,cast.length===1?cast[0]:cast);
       if(this.spool){
         const saved=await this.spool.save(id,result.blob);
         await this.ledger.mark(id,"rendered",{spool:saved});
+        if(cfg.shared)await acknowledge(this.mediaDir,id).catch(()=>{});
       }
-      if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled-after-generation");return;}
+      if(!await allowed()){await this.ledger.mark(id,"cancelled-after-generation");return;}
       await this.ledger.mark(id,"uploading");
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
       await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url});
-      if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"gallery-only");return;}
+      if(!await allowed()){await this.ledger.mark(id,"gallery-only");return;}
       await this.ledger.mark(id,"delivering");
       const speaker=people.find(x=>x.id===p.characterId);
       if(!speaker)throw new Error("Unknown speaking character");
@@ -335,7 +389,7 @@ export class Worker {
         for(const person of pictured){
           const key="photos/"+person;
           const list=Array.isArray(fresh[key])?fresh[key]:[];
-          patch[key]=[{path:row.url,id:row.id,caption:p.prompt.slice(0,300),chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80);
+          patch[key]=[{path:row.url,id:row.id,caption:p.prompt.slice(0,300),...(filedOutfit?{outfitKey:filedOutfit}:{}),chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80);
         }
         if(p.outfits&&Object.keys(p.outfits).length){
           const stateKey="state/"+chat.id, before=fresh[stateKey]||{};
@@ -374,6 +428,7 @@ export class Worker {
       if(e instanceof LedgerWriteError)throw e;
       // No automatic retries of ambiguous paid submissions or writes.
       const previous=this.ledger.state.jobs[id]?.status;
+      if(e.cancelled&&previous==="generating"){await this.ledger.mark(id,"cancelled");return;}
       if(previous!=="done")await this.ledger.mark(id,"needs-review",{stage:previous||"unknown",httpStatus:e.status||null});
       else await this.ledger.mark(id,"done",{postDeliveryWarning:true,httpStatus:e.status||null});
       console.warn("Job needs review:",id.slice(0,12),previous||"unknown",e.status||e.name);

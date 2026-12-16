@@ -1,5 +1,7 @@
 // Explicit wardrobe administration, without model calls. Reuses the original card schema.
 import {Marinara,parse} from "./api.mjs";
+import {learningActions,learnClothing,approveClothing} from "./clothing-learning.mjs";
+import {jobKey} from "./ledger.mjs";
 import {scopeChats} from "./worker.mjs";
 import {randomUUID} from "node:crypto";
 import {pathToFileURL} from "node:url";
@@ -19,7 +21,7 @@ export function closetPatch(card,person,patch){
  const map=(slot?ext.chromaLikenessFriends[slot].closet:ext.chromaLikenessCloset)||{};
  return {owner,map,body:patch===undefined?null:{data:{extensions:slot?{chromaLikenessFriends:{[slot]:{closet:patch}}}:{chromaLikenessCloset:patch}},skipVersionSnapshot:true,versionSource:"Chroma Likeness"}};
 }
-export async function wardrobe(api,{chatId,person,action,key,title,outfit,confirm=false,expected=null,referenceId,galleryId,rating,note}){
+export async function wardrobe(api,{chatId,person,action,key,title,outfit,confirm=false,expected=null,referenceId,galleryId,rating,note,learning,proposalId,evidence,conditionProvider}){
  if(!safeId(chatId)||!safeId(person))throw Error("Specify chat and character IDs");
  const ext=await api.extension(), shared=await api.storage(ext), c=shared.serverRuntime;
  if(expected&&(c?.revision!==expected.revision||c?.pauseToken!==expected.pauseToken||shared[expected.storageKey]?.id!==expected.id))throw Error("Maintenance request changed");
@@ -62,6 +64,64 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
   if(["missing outfit","description differs"].includes(after.status))throw Error("Wardrobe state repair not confirmed");
   return {ok:true,changed:true,...after};
  }
+ if(learningActions.has(action)){
+  if(!learning||!expected||!confirm||!validKey(key)||typeof cl.map[key]?.outfit!=="string")throw Error("Confirmed worker request required");
+  let before=structuredClone(cl.map[key]);
+  const stable=async()=>{
+   if(!same((await reread())[key],before))throw Error("Outfit changed during review");
+   return check();
+  };
+  const write=async delta=>{
+   await stable();
+   await api.request("/api/characters/"+encodeURIComponent(owner),"PATCH",closetPatch(card,person,{[key]:delta}).body);
+   const after=(await reread())[key];
+   if(!after||Object.entries(delta).some(([k,v])=>v===null?after[k]!=null:!same(after[k],v)))throw Error("Learning write not confirmed");
+   before=structuredClone(after);
+  };
+  if(action==="stop-conditioning"){
+   await write({nativeConditioning:null});return {status:"Clothing photo use stopped"};
+  }
+  if(action==="reject"){
+   if(!proposalId||before.nativeProposal?.id!==proposalId)throw Error("Proposal changed");
+   await write({nativeProposal:null});return {status:"Proposal dismissed"};
+  }
+  if(action==="approve"){
+   if(conditionProvider&&(!["venice","runware","comfyui"].includes(conditionProvider)||conditionProvider!==shared.config?.imageProvider))
+    throw Error("Image provider changed");
+   const {ledger}=learning,p=before.nativeProposal;
+   const delta=approveClothing(before,{chat:chatId,person,key,proposalId,ledger,conditionProvider});
+   if(entries.some(([k,v])=>k!==key&&norm(v.outfit)===norm(delta.outfit)))throw Error("Duplicate outfit");
+   if(conditionProvider)await ledger.mark(p.id,"done",{
+    imageDigest:p.digest,approvedGalleryId:p.galleryId,conditioning:jobKey(chatId,person,key,delta.outfit,p.primary,conditionProvider,p.digest)
+   });
+   await write(delta);
+   const latest=await check(),state=latest[stateKey]||{};
+   if(state.outfitKeys?.[person]===key){
+    await api.patch(ext,{[stateKey]:{...state,outfits:{...state.outfits,[person]:delta.outfit}}});
+    if((await check())[stateKey]?.outfits?.[person]!==delta.outfit)throw Error("Worn outfit write not confirmed");
+   }
+   return {status:conditionProvider?"Approved with clothing photo":"Approved description"};
+  }
+  if(action==="rate-learn"){
+   let source=before;
+   if(galleryId){
+    const recent=shared["photos/"+person]?.find(r=>r.chat===chatId&&r.outfitKey===key);
+    if(recent?.id!==galleryId||referenceId!=="recent-"+galleryId||!["up","down"].includes(rating))throw Error("Latest photo changed");
+    const rows=await api.gallery(chatId),gallery=galleryReference(rows,chatId,galleryId,api.config.origin);
+    const lib=changeLibrary(before,"reference-add",{gallery,confirm:true});
+    referenceId=lib.items.at(-1).id;
+    evidence=evidence?.map(([id,g,r])=>[id==="recent-"+galleryId?referenceId:id,g,r]);
+    source={...before,nativeOutfitReferences:lib};
+   }
+   const next=changeLibrary(source,"reference-rate",{referenceId,rating});
+   const reset=before.nativeConditioning?.referenceId===referenceId&&rating!=="up";
+   await write({nativeOutfitReferences:next,nativeProposal:null,...(reset?{nativeConditioning:null}:{})});
+  }
+  const proposal=await learnClothing({api,item:before,chat:chatId,person,key,referenceId,evidence,context:learning,check:stable});
+  if(!proposal)return {status:"Analysis declined. Description unchanged."};
+  await write({nativeProposal:proposal});
+  return {status:"Proposal ready. Refresh wardrobe to review."};
+ }
  if(referenceActions.has(action)){
   if(!validKey(key)||!cl.map[key])throw Error("Unknown outfit");
   const before=structuredClone(cl.map[key]);
@@ -73,7 +133,9 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
   await check();
   if(action==="reference-prune"&&same(readLibrary(before),next))return {ok:true,key,status:"No missing links to remove",count:next.items.length};
   // The catalog is deliberately separate from legacy generator-facing picture/vote fields.
-  await api.request("/api/characters/"+encodeURIComponent(owner),"PATCH",closetPatch(card,person,{[key]:{nativeOutfitReferences:next}}).body);
+  const reset=before.nativeConditioning&&!next.items.some(r=>r.id===before.nativeConditioning.referenceId&&r.rating==="up");
+  const delta={nativeOutfitReferences:next,...(before.nativeProposal?{nativeProposal:null}:{}),...(reset?{nativeConditioning:null}:{})};
+  await api.request("/api/characters/"+encodeURIComponent(owner),"PATCH",closetPatch(card,person,{[key]:delta}).body);
   const actual=(await reread())[key];
   if(!same(readLibrary(actual),next))throw Error("Reference library write not confirmed");
   return {ok:true,key,status:action==="reference-prune"?(readLibrary(before).items.length-next.items.length)+" missing links removed":"Reference library updated",count:next.items.length};
@@ -84,7 +146,9 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
   if(entries.some(([k,v])=>k!==key&&((nextTitle&&norm(v.title)===norm(nextTitle))||norm(v.outfit)===norm(nextOutfit))))throw Error("Duplicate outfit or title");
   if(action==="edit"&&(!validKey(key)||!cl.map[key]))throw Error("Unknown outfit");
   if(action==="save")selected="o"+randomUUID().replace(/-/g,"");
-  patch={[selected]:{title:nextTitle,outfit:nextOutfit,auto:false,at:Date.now()}};
+  patch={[selected]:{title:nextTitle,outfit:nextOutfit,auto:false,at:Date.now(),
+    ...(action==="edit"&&cl.map[key].nativeProposal?{nativeProposal:null}:{}),
+    ...(action==="edit"&&cl.map[key].nativeConditioning?{nativeConditioning:null}:{})}};
  }else if(action==="remove"){
   if(!confirm||!validKey(key)||!cl.map[key])throw Error("Known outfit and explicit confirmation required");
   patch={[key]:null};

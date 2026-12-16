@@ -1,18 +1,94 @@
 # Native Chroma worker (experimental)
 
-The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. It does not modify Marinara core, bypass extension approval, or use a privileged container.
+The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling and ComfyUI](#shared-marinara-media-scheduling-and-comfyui) require a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
 ## Install or upgrade
 
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.18 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.19 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
 7. In Chroma's Server-side automatic photos section choose All eligible chats (includes future chats), selected target chat, or explicit chat IDs. Enable / update server monitoring, even if the old compatibility mode was enabled (native-v1 protocol required). Old replies are not replayed. Conversation initiative and story settings apply in the limited ways described below.
 8. Verify ordinary contextual photos in at least two chats, then close all user browsers and trigger/observe a new eligible autonomous reply. Confirm gallery and message delivery, no duplicate provider calls, and opt-in morning/night scheduling.
+
+## Shared Marinara media scheduling and ComfyUI
+
+Version 0.3.0 adds **optional shared image execution**. The standard worker still calls Venice or Runware directly. To share lanes, build a derived Marinara image and enable the worker overlay below. Stock Marinara exposes its queue inside the Node process. Its Gallery routes have chat, prompt and reference constraints. The small build-time change registers a consumer in the existing connections plugin. It opens no HTTP route and adds no service to the network.
+
+The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5). It uses internal APIs and needs a compatibility check when Engine changes. The build refuses an unrecognized plugin layout. Test on a staging copy first. Never mount the worker ledger or Docker socket into the Engine.
+
+### Set up the two containers
+
+1. Keep your existing Compose project names, data volumes and private environment files. Pause and drain Chroma. Select the exact Marinara base image tag or digest that matches your installation. Build from the Chroma repository root.
+
+   ```sh
+   docker volume create chroma-media
+   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.3.0 server
+   ```
+
+2. In the existing Marinara Compose project, use the derived image for the Engine service and merge the following entries into its existing configuration. Retain the current ports, storage, network, authentication and other settings. Use your actual service name. Run one Engine replica and one worker on the same Docker host, with matching node UID and write access to the private exchange volume. Only these two containers should have access.
+
+   ```yaml
+   services:
+     marinara:
+       image: marinara-chroma:0.3.0
+       environment:
+         CHROMA_SHARED_MEDIA: "1"
+         CHROMA_COMFY_CONNECTION: "${CHROMA_COMFY_CONNECTION:-}"
+         CHROMA_COMFY_REFERENCE_CONNECTION: "${CHROMA_COMFY_REFERENCE_CONNECTION:-}"
+         CHROMA_VENICE_CONNECTION: "${CHROMA_VENICE_CONNECTION:-}"
+         CHROMA_RUNWARE_KEY: "${CHROMA_RUNWARE_KEY:-}"
+       volumes:
+         - chroma-media:/chroma-media
+   volumes:
+     chroma-media:
+       external: true
+       name: chroma-media
+   ```
+
+3. Configure the required provider in the **Engine** environment. Connection values are saved image model connection IDs from Marinara's authenticated `GET /api/connections`. Turn on **Queue media generation requests** in Marinara. Recreate the Engine service using the derived image. Keep the writing provider and optional clothing vision settings in the worker.
+
+   | Picture provider in Chroma | Engine configuration | Execution |
+   | --- | --- | --- |
+   | Venice | `CHROMA_VENICE_CONNECTION` on api.venice.ai | Uses the saved connection key and Chroma's selected generation/edit models, including safe mode. Use the same base URL and account as competing Engine jobs. |
+   | Runware | `CHROMA_RUNWARE_KEY` | Uses Chroma's model and adapter inside the Engine queue. This Engine revision lacks a native Runware adapter. Only callers using the same endpoint and account lane serialize with it. |
+   | ComfyUI | `CHROMA_COMFY_CONNECTION` and optionally `CHROMA_COMFY_REFERENCE_CONNECTION` | Uses the Engine model, workflow, key and custom headers. Browser ComfyUI settings are ignored. |
+
+4. In the existing Chroma `server/` directory, always use both Compose files for shared mode, including for upgrades. The overlay adds the exchange mount alongside the original persistent ledger.
+
+   ```sh
+   docker compose -f compose.yaml -f compose.shared.yaml up -d --build
+   docker compose -f compose.yaml -f compose.shared.yaml logs -f chroma-worker
+   ```
+
+5. Save the matching provider in the extension, then resume server monitoring. A missing host heartbeat, disabled queue or absent provider setting defers jobs before planning. A disabled or mismatched connection can still fail when the Engine resolves it. There is no direct retry. For rollback, drain and stop the worker, restore the original Engine image and use the original worker Compose file with a supported direct provider. Keep the original data volumes.
+
+### How scheduling and cancellation work
+
+The worker publishes a single bounded request with the ledger job ID. The Engine takes an exclusive claim before contacting a provider. Venice and Runware enter the live provider lane, global background permit and connection admission in that order. ComfyUI calls `generateImage` once with background admission so Marinara takes its own lane, GPU turn and permit. Interactive work retains the Engine's foreground priority. Text writing and vision still use their own limits. Slurp only coordinates when it uses the same Engine process and matching media lane. Direct external callers remain independent.
+
+The exchange may temporarily contain private prompts, references and image bytes. Keys stay outside the exchange. The worker removes collected results after saving its recovery copy. The host sweeps leftover files after 24 hours. A 15-minute deadline covers queue wait and generation. Cancellation, pause or lost ownership signals the host to abort waiting or fetching. A provider may finish or charge for work already submitted. The bridge never sends a global ComfyUI interrupt. Worker restart collects completed output into the existing recovery spool for review, without another submission or automatic delivery. An Engine crash after submission may lose the upstream prompt ID. Inspect ComfyUI history or the provider if there is no result. Ambiguous jobs stay in review.
+
+### ComfyUI workflows
+
+Put ComfyUI on a network reachable from **Marinara**, for example `http://comfyui:8188` on a shared Docker network. Container localhost points to that container. Set any bearer or Basic credential and proxy headers on the saved Marinara connection. Test that connection in Marinara first. See [Marinara's workflow guide](https://github.com/Pasta-Devs/Marinara-Engine/blob/743be3a04298f1286cf2120dda72fd12ec5badc5/docs/media/comfyui.md).
+
+Use the built-in basic workflow for text-only generation or a trusted API-format JSON graph with `%prompt%` in a node input. Use an ordinary still-image workflow with a single intended output. For editing, provide one slot per reference, up to four. Use `%reference_image_name%` for a LoadImage filename or `%reference_image%` for a raw base64 input. Number subsequent inputs with `_02`, `_03` and `_04` before the closing percent sign. Likeness references come first and an approved clothing reference comes last. Missing required slots fail before generation. Enable Marinara's missing-reference placeholder setting only for graphs designed for it. The Engine handles upload, queue submission, prompt-specific history polling and output download. Model files, custom node dependencies, graph wiring and content controls need verification on your own ComfyUI installation.
+
+## Learning from character clothing ratings
+
+Set `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL` in the worker environment to use a Venice model that accepts multiple images and structured JSON. This is optional. The ordinary catalog, ratings and notes still work without a model.
+
+1. Open **Server wardrobe administration**, pause and drain, load the wardrobe and select a saved outfit. Use a photo showing one clearly adult, fully clothed character in an ordinary setting. Check the image in the current chat gallery first.
+2. Set the rating and choose **Rate latest solo outfit photo and learn** for a recent server image filed under this outfit. For existing gallery images, link the photo, refresh, select the reference and choose **Save rating and learn**. **Learn from saved rating** uses the rating already stored. The separate plain rating button never calls a provider.
+3. Confirm the gallery IDs. Each comparison sends one or two **full photos** to Venice, up to 4 MiB each. A preferred positive photo is the target, otherwise the first positive is used. Poor examples are compared only. One analysis counts as a job and a text call. A saved rating survives a failed analysis. Check the receipt before trying again.
+4. Refresh after acknowledgement. Review the previous description, the proposed clothing attributes and any differences. **Dismiss proposal** leaves the original description intact. **Approve description only** updates the card and current worn selection. Up to 12 previous descriptions are retained on the outfit. Stale proposals require fresh analysis.
+5. **Approve and use positive photo** also permits sending that full target photo to the selected image provider for future solo images of the outfit in this chat. The worker checks the image digest and current rating. **Stop using clothing photo** revokes this use. Removing the link, downgrading the positive rating or manually editing the outfit clears the corresponding permission. A missing or replaced file can stop a render for review.
+
+This workflow records a structured description and comparison. It does not train model weights. It handles native catalog ratings, separate from legacy browser ratings. The approved card description travels with the card. Photo permission also requires the local ledger. The vision model can misread details and its classification is fallible. Review the proposed replacement carefully, especially when the original includes details outside the clothing vocabulary.
 
 ## Runtime details and limits
 
@@ -22,7 +98,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 - Sequential polling, at most one job at a time; skips old messages, already pictured replies, native/other extension image attachments, and known in-progress Handy image markers. A failure after claiming a job is marked needs-review; it is not automatically replayed. On 429/503 the worker pauses for 60 seconds. The persistent ledger is intentionally not pruned yet.
 - Uses chronological catch-up across paginated message history, with a 15-second settling delay for native agents. Up to five pages of 64 messages are fetched per check; if history is incomplete, that chat pauses rather than advancing past an unseen reply. Long requests may still delay other chats. It is not a real-time event stream. Daily tasks are opt-in and use the server timezone. The native planner applies off/photos gates and reply-spacing limits for automatic photos when prior pictured turns are in the fetched history. Explicit photo requests bypass the spacing limit, but not a disabled story mode.
 - Gallery uploads are MIME-checked, confirmed and attached to the intended roleplay/game reply or posted in a Conversation. Changed target replies are not overwritten. Shared per-character photo indexes and character-gallery copies are updated; failures in optional mirroring are marked in the ledger. Per-chat UI refresh is best effort. Native hearted reference editing reads version-1 card profiles and extra hearts; legacy IndexedDB-only hearts must first be migrated by the existing client.
-- Provider parity is incomplete: no ComfyUI, SpicyAPI, OpenUncensored, animation, full wardrobe/scene continuity, locked photo processing or advanced model negotiation in the new native path. The Picture the last reply and Generate and post controls submit native jobs in server mode; other advanced manual tools remain browser-based. Two-person composition, recurring friend profiles, saved wardrobe selection, learned likeness feedback and framing are implemented; visual identity fidelity still requires live testing. Native prompts are restricted to ordinary non-sexual pictures and provider safety mode stays enabled. No automatic safety-filter handoff.
+- Provider parity is incomplete: no SpicyAPI, OpenUncensored, animation, full wardrobe/scene continuity, locked photo processing or advanced model negotiation in the new native path. The Picture the last reply and Generate and post controls submit native jobs in server mode; other advanced manual tools remain browser-based. Two-person composition, recurring friend profiles, saved wardrobe selection, learned likeness feedback and framing are implemented; visual identity fidelity still requires live testing. Native prompts are restricted to ordinary non-sexual pictures and provider safety mode stays enabled. No automatic safety-filter handoff.
 - Optional CHROMA_NANOGPT_KEY, CHROMA_VENICE_KEY and CHROMA_RUNWARE_KEY environment variables take precedence over saved client keys. Delete unused client key copies only after verifying the native setup; existing manual features still need browser-accessible keys. Docker env values are accessible to Docker administrators; do not commit .env. No sidecar HTTP port is exposed. The worker uses Marinara admin/basic credentials only for Marinara; provider requests never receive those credentials.
 - Slurp is a separate Marinara feature package. This service does not schedule or submit Slurp posts. Upstream describes Slurp as a feature package with local routes, generation/media flows and background schedulers; Marinara also has an image-account queue for its own jobs. See [built-in agents](https://github.com/Pasta-Devs/Marinara-Engine/blob/main/docs/agents/built-in-agents.md) and [image providers](https://github.com/Pasta-Devs/Marinara-Engine/blob/main/docs/media/image-providers.md). The native Chroma direct-provider queue is separate from Marinara's queue; use conservative quotas. Actual Slurp offline operation still needs verification on the installed Engine/package version.
 - This is a functional prototype, not feature parity with v4.5.0. Do not merge to main before live deployment tests.
@@ -142,7 +218,7 @@ Select **Server photo set** in the existing Create section. Enter two or three i
 
 Optional `CHROMA_QUIET_HOURS=08:00-09:00,23:00-01:00` in server/.env reserves daily local-time windows for other workloads. Set TZ to the relevant timezone. No new provider work starts during these windows; if a window begins during planning the image is skipped. Existing in-flight requests may finish. Pending manual requests retain their normal expiry. Invalid time ranges are rejected. This supplements the per-chat generation status check and persistent usage limits.
 
-A true account-wide FIFO with Marinara/Slurp is **not implemented**. Upstream `packages/server/src/services/image/image-generation-queue.ts` exposes an internal in-process `runMediaGenerationRequest` service, not a documented external lease/queue endpoint. The native Gallery selfie route compiles its own prompts and uses configured connections; substituting that route is not equivalent to Chroma's reference workflow. A supported upstream integration contract would be required before sharing that queue; do not assume quiet-hour windows enforce mutual exclusion. Live deployment and actual Slurp tests are still pending.
+The default direct-provider setup retains per-chat checks and quiet hours. See [shared scheduling](#shared-marinara-media-scheduling-and-comfyui) for the in-process integration.
 
 ### Wardrobe consistency maintenance
 
@@ -150,13 +226,13 @@ Use `docker compose exec -T chroma-worker node wardrobe.mjs audit CHAT PERSON` t
 
 ## Revision .15 — native wardrobe maintenance interface
 
-Open **Server wardrobe administration**, select the intended chat and character, and load the wardrobe. Pause the native worker and wait for its drain acknowledgement. The panel can queue explicit save, edit, select, clear, remove, audit and repair operations. The worker processes one queued operation at a time while paused, with no model requests. Refresh the list after acknowledgement. The request is bound to the chat, character, control revision and pause token. Resume and scope switching are blocked while maintenance is pending. Removal requires confirmation. The worker saves a separate durable maintenance claim before executing; if interrupted or uncertain, it reports needs-review rather than automatically repeating a card write. Maintenance does not use paid job allowance. Completed request text is replaced with a receipt. Avoid simultaneous CLI or browser wardrobe edits; the upstream API still lacks transactional compare-and-swap. If a request reports needs-review, inspect the current wardrobe and audit before submitting another request.
+Open **Server wardrobe administration**, select the intended chat and character, and load the wardrobe. Pause the native worker and wait for its drain acknowledgement. The panel can queue explicit save, edit, select, clear, remove, audit and repair operations. The worker processes one queued operation at a time while paused. Only explicitly confirmed learning operations request vision analysis. Refresh the list after acknowledgement. The request is bound to the chat, character, control revision and pause token. Resume and scope switching are blocked while maintenance is pending. Removal requires confirmation. The worker saves a separate durable maintenance claim before executing; if interrupted or uncertain, it reports needs-review rather than automatically repeating a card write. Maintenance does not use paid job allowance. Completed request text is replaced with a receipt. Avoid simultaneous CLI or browser wardrobe edits; the upstream API still lacks transactional compare-and-swap. If a request reports needs-review, inspect the current wardrobe and audit before submitting another request.
 
 No new image-generation capabilities or true shared provider lane were added. Live UI and Marinara integration testing remain pending.
 
 ## Revision .16 — clothing reference catalog
 
-Server wardrobe administration now supports a per-outfit catalog of up to 24 existing still-image references, with preferred selection, positive/negative/unrated feedback, notes (240 characters), and link removal. Use the current chat's gallery image ID, load the outfit, pause/drain, and submit a reference operation. Refresh after acknowledgement. Only image metadata is processed; external URLs, other chats' gallery files, and video are rejected. Removing a link never deletes the gallery image. The catalog uses a distinct `nativeOutfitReferences` field; existing legacy pictures, votes and notes are preserved and are not migrated automatically. These user-managed references are not sent to image or vision models and do not alter generator-facing likeness/wardrobe prompts. No paid requests.
+Server wardrobe administration now supports a per-outfit catalog of up to 24 existing still-image references, with preferred selection, positive/negative/unrated feedback, notes (240 characters), and link removal. Use the current chat's gallery image ID, load the outfit, pause/drain, and submit a reference operation. Refresh after acknowledgement. Only image metadata is processed; external URLs, other chats' gallery files, and video are rejected. Removing a link never deletes the gallery image. The catalog uses a distinct `nativeOutfitReferences` field; existing legacy pictures, votes and notes are preserved and are not migrated automatically. Linking alone makes no paid requests. See the learning section for the opt-in analysis and image sharing controls.
 
 CLI commands (pause/drain for writes):
 
@@ -168,7 +244,7 @@ CLI commands (pause/drain for writes):
 - `node wardrobe.mjs reference-note CHAT PERSON OUTFIT_KEY REFERENCE_ID "Clothing detail"`
 - `node wardrobe.mjs reference-remove CHAT PERSON OUTFIT_KEY REFERENCE_ID --confirm`
 
-Prepend `docker compose exec -T chroma-worker` for Docker. Reference catalog writes use narrow verified card patches and the existing maintenance ledger. Live UI/card merge behavior is still subject to installation testing. Automatic image-conditioned generation and visual learning are not implemented by this catalog.
+Prepend `docker compose exec -T chroma-worker` for Docker. Reference catalog writes use narrow verified card patches and the existing maintenance ledger. Live UI/card merge behavior is still subject to installation testing. Confirmed learning and image conditioning are available through the server wardrobe UI.
 
 ## Revision .17 — clothing reference library completion (metadata management)
 
@@ -206,9 +282,9 @@ If a command fails, inspect its exit code before using the output file. The comm
 
 Run `docker compose exec -T chroma-worker node volume-audit.mjs` to inspect persistent data without reading image contents or contacting Marinara/providers. The report includes ledger validity and size, maintenance counts, free space, recovery directory usage, missing files, size mismatches, orphaned files and temporary files. No file is deleted or repaired. It intentionally omits job identifiers, filenames, chat identifiers and notes. For a stable snapshot stop the worker and use `docker compose run --rm chroma-worker node volume-audit.mjs`; an active worker can change the ledger or files during the audit. A nonzero exit indicates an error finding, while warnings still require review. This checks file sizes only, not checksums or actual image content. Also corrected an escaped-dot filename matching error in the spool quota accounting: existing `.image` and `.image.tmp` files now count toward the quota. The standard status command now reports maintenance counts separately.
 
-## Native worker deployment bundle (0.2.12)
+## Native worker deployment bundle (0.3.0)
 
-The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.18. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
+The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.19. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
 
 To build the same bundle from a local clone:
 

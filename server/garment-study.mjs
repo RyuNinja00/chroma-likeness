@@ -9,7 +9,7 @@ const categories=["coat","jacket","sweater","shirt","t-shirt","blouse","trousers
 const colors=["black","white","gray","navy","blue","green","red","pink","purple","yellow","orange","brown","beige","cream","multicolor","unknown"];
 const fabrics=["cotton","denim","wool","linen","leather","synthetic","knit","unknown"];
 const patterns=["solid","striped","checked","floral","geometric","other","unknown"];
-const fields={category:categories,color:colors,fabric:fabrics,pattern:patterns};
+export const fields={category:categories,color:colors,fabric:fabrics,pattern:patterns};
 export function validateStudy(raw){
  if(raw?.garmentsOnly!==true||!Array.isArray(raw.garments)||raw.garments.length<1||raw.garments.length>8)return null;
  const garments=[];
@@ -24,7 +24,7 @@ export async function garmentInput(bytes,mime){
  const blob=await checkedImage(new Blob([bytes],{type:mime}));
  return "data:"+blob.type+";base64,"+bytes.toString("base64");
 }
-async function post(path,key,body,fetcher,timeout){
+export async function post(path,key,body,fetcher,timeout){
  const r=await fetcher("https://api.venice.ai/api/v1/"+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(timeout),headers:{authorization:"Bearer "+key,"content-type":"application/json"},body:JSON.stringify(body)});
  if(!r.ok)throw Object.assign(Error("Provider request failed"),{status:r.status});
  if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw Error("Provider declined image");

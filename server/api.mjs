@@ -11,7 +11,7 @@ export class Marinara {
   constructor(config = settings(), fetcher = fetch) {
     this.config = config; this.fetcher = fetcher;
   }
-  async request(path, method = "GET", body) {
+  async response(path, method = "GET", body) {
     if (!path.startsWith("/api/") || path.startsWith("//")) throw new Error("Invalid API path");
     const headers = { "x-marinara-csrf": "1", accept: "application/json" };
     if (this.config.secret) headers["X-Admin-Secret"] = this.config.secret;
@@ -21,6 +21,10 @@ export class Marinara {
     }
     const r = await this.fetcher(this.config.origin + path, { method, headers, body, redirect: "error", signal: AbortSignal.timeout(60000) });
     if (!r.ok) throw new HttpError(r.status, "Marinara");
+    return r;
+  }
+  async request(path, method = "GET", body) {
+    const r=await this.response(path,method,body);
     if(r.status===204)return null;
     return r.json();
   }

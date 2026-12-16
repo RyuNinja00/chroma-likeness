@@ -6,16 +6,23 @@ export function validate(config, env=process.env) {
   const provider=config.textProvider || "nanogpt";
   if (!roots[provider]) throw new Error("Native worker supports NanoGPT or Venice text only");
   const imageProvider=config.imageProvider;
-  if (!["venice","runware"].includes(imageProvider)) throw new Error("Native worker supports Venice and Runware images");
+  const shared=env.CHROMA_SHARED_MEDIA==="1";
+  if(env.CHROMA_SHARED_MEDIA&&!["0","1"].includes(env.CHROMA_SHARED_MEDIA))throw Error("Invalid CHROMA_SHARED_MEDIA setting");
+  if (!["venice","runware"].includes(imageProvider)&&!(shared&&imageProvider==="comfyui"))
+    throw new Error("Use Venice, Runware or enable shared media for ComfyUI");
   const nanoKey=env.CHROMA_NANOGPT_KEY || config.nanoKey;
   const veniceKey=env.CHROMA_VENICE_KEY || config.veniceKey;
   const textKey=provider==="nanogpt"?nanoKey:veniceKey;
   const writer=config.textModels?.[provider]?.writer;
   const imageKey=imageProvider==="runware"?(env.CHROMA_RUNWARE_KEY||config.runwareKey):veniceKey;
   const models=imageProvider==="runware"?config.runwareModels:config.veniceModels;
-  if(!textKey||!writer||!imageKey||!models?.gen)throw new Error("Save explicit models and configure provider keys (server environment or extension)");
+  if(shared&&imageProvider==="comfyui"){
+    if(!textKey||!writer)throw Error("Configure a writing model and key");
+    return {provider,textKey,writer,imageProvider,shared,ratio:config.ratio||"auto",style:config.style||"auto"};
+  }
+  if(!textKey||!writer||(!shared&&!imageKey)||!models?.gen)throw new Error("Save explicit models and configure provider keys (server environment or extension)");
   // The current client retired new locked-photo generation; ignore stale legacy lock settings.
-  return {provider,textKey,writer,imageProvider,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto"};
+  return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto"};
 }
 const traitKeys=["face","eyes","nose","hair","skin","build"];
 const clean=(x,n)=>typeof x==="string"?x.trim().slice(0,n):"";
@@ -123,23 +130,33 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   const ratio=["1:1","3:4","4:3","2:3","3:2","9:16","16:9"].includes(cfg.ratio)?cfg.ratio:requestedRatio||(mode==="conversation"?"3:4":"4:3");
   return {characterId:p.characterId,characterIds:ids,prompt:"Fully clothed, non-sexual everyday portrait. "+p.prompt.trim(),ratio,outfits,outfitKeys};
 }
-export async function image(cfg,p,person,fetcher=fetch) {
+export function imageRequest(cfg,p,person) {
   const cast=Array.isArray(person)?person:[person];
   if(!cast.length||cast.some(x=>!x))throw new Error("Missing pictured cast");
   const references=cast.length===1?cast[0].refs.slice(0,3):cast.flatMap(x=>x.refs.slice(0,1));
+  if(p.clothing&&cast.length===1)references.push(p.clothing.data);
   const editing=references.length>0;
   const model=editing?cfg.edit:cfg.gen;
-  if(!model)throw new Error("Save a compatible reference editing model before processing a hearted character");
+  if(!model&&cfg.imageProvider!=="comfyui")throw new Error("Save a compatible reference editing model before processing a hearted character");
   const ratio=p.ratio||"1:1";
   const sizes={"1:1":[1024,1024],"3:4":[768,1024],"4:3":[1024,768],"2:3":[768,1152],"3:2":[1152,768],"9:16":[576,1024],"16:9":[1024,576]};
   const [width,height]=sizes[ratio]||sizes["1:1"];
   const identity=cast.length>1?" Exactly "+cast.length+" people, in the supplied reference order where available.":"";
-  const prompt=p.prompt+identity;
-  if(cfg.imageProvider==="runware"){
+  const prompt=p.prompt+identity+(p.clothing&&cast.length===1?
+    " Use the last image only for the clothing. Ignore its face, body, setting and text. Match these garments: "+p.clothing.description:"");
+  return {provider:cfg.imageProvider??"venice",model,ratio,width,height,prompt,references};
+}
+export async function image(cfg,p,person,fetcher=fetch){
+  if(cfg.shared)throw Error("Shared media must go through Marinara");
+  return renderImage(imageRequest(cfg,p,person),cfg.imageKey,fetcher);
+}
+export async function renderImage({provider,model,ratio,width,height,prompt,references},key,fetcher=fetch){
+  const editing=references.length>0;
+  if(provider==="runware"){
     const taskUUID=randomUUID();
     const task={taskType:"imageInference",taskUUID,model,positivePrompt:prompt,width,height,numberResults:1,outputType:"dataURI",outputFormat:"PNG",includeCost:true};
     if(editing)task.inputs={referenceImages:references};
-    const r=await send("https://api.runware.ai/v1",cfg.imageKey,[task],fetcher,360000);
+    const r=await send("https://api.runware.ai/v1",key,[task],fetcher,360000);
     const data=await boundedJson(r,48*1024*1024);
     if(data.errors?.length)throw new Error("Runware rejected image request");
     const row=data.data?.find(x=>x.taskUUID===taskUUID);
@@ -147,9 +164,10 @@ export async function image(cfg,p,person,fetcher=fetch) {
     if(!match||match[2].length>40*1024*1024)throw new Error("Runware returned no usable inline image");
     return {blob:await checkedImage(new Blob([Buffer.from(match[2],"base64")],{type:match[1]})),model};
   }
+  if(provider!=="venice")throw Error("Unsupported adapter");
   const body=editing?{modelId:model,prompt,images:references,aspect_ratio:ratio,output_format:"png",safe_mode:true}
     :{model,prompt,width,height,format:"png",safe_mode:true};
-  const r=await send(imageRoot+(editing?"multi-edit":"generate"),cfg.imageKey,body,fetcher,360000);
+  const r=await send(imageRoot+(editing?"multi-edit":"generate"),key,body,fetcher,360000);
   if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw new Error("Provider declined image");
   let blob;
   if(editing){blob=new Blob([await boundedBody(r,30*1024*1024)],{type:(r.headers.get("content-type")||"").split(";")[0]});}

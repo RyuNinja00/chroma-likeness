@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.18";
+const manifestVersion = "4.5.1-server.19";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3317,7 +3317,7 @@ button(serverSection, "Disable server monitoring (return to browser)", async () 
   note("Server monitoring disabled. Re-enable contextual photos in this browser if needed.");
 });
 const nativeWardrobeBox=section("Server wardrobe administration");
-nativeWardrobeBox.append(node("small","Select a chat and character in the normal selector. Pause and drain the native worker before making changes. No model requests."));
+nativeWardrobeBox.append(node("small","Select a chat and character in the normal selector. Pause and drain the native worker before making changes. Only learning actions send photos to Venice for analysis."));
 const nativeWardrobeStatus=node("small","Load the selected character's wardrobe.");
 nativeWardrobeBox.append(nativeWardrobeStatus);
 const nativeWardrobeItems=label(nativeWardrobeBox,"Saved outfit",node("select"));
@@ -3362,8 +3362,17 @@ const nativeRefSummary=node("small");nativeRefSummary.style.whiteSpace="pre-line
 const nativeRefNote=label(nativeWardrobeBox,"Clothing reference note",node("textarea"));nativeRefNote.maxLength=240;
 const nativeRefRating=label(nativeWardrobeBox,"Reference rating",node("select"));
 options(nativeRefRating,[["unrated","Unrated"],["up","Good clothing reference"],["down","Poor clothing reference"]]);
+const nativeReview=node("small");nativeReview.style.whiteSpace="pre-line";
 let nativeWardrobeLoaded=null;
 function refreshNativeRefs(item){
+ const proposal=item?.nativeProposal,comparison=proposal?.comparison;
+ const traits=list=>(list||[]).map(g=>[g.color,g.pattern,g.fabric,g.category].filter(v=>v!=="unknown").join(" ")).join(", ")||"None";
+ nativeReview.textContent=[
+   item?.nativeConditioning?"Approved clothing image enabled for "+item.nativeConditioning.provider+".":"",
+   item?.nativeOutfitHistory?.length?"Previous description · "+item.nativeOutfitHistory[0].description:"",
+   proposal?"Original · "+proposal.previous+"\nProposed · "+proposal.description+"\nPositive gallery image · "+proposal.galleryId:"No pending correction.",
+   comparison?"Only in the target · "+traits(comparison.onlyTarget)+"\nOnly in the "+(comparison.rating==="down"?"poor":"second positive")+" example · "+traits(comparison.onlyExample):""
+ ].filter(Boolean).join("\n");
  const lib=item?.nativeOutfitReferences||{},rows=Array.isArray(lib.items)?lib.items:[];
  options(nativeRefItems,[["","Select reference"],...rows.map((r,i)=>[r.id,"Reference "+(i+1)+(r.id===lib.preferredId?" · preferred":"")+" · "+r.rating])]);
  nativeRefInfo.textContent=rows.length+" linked references. Existing gallery images are not modified.";
@@ -3421,9 +3430,12 @@ async function queueWardrobe(actionName){
   if(!c?.enabled||!serverDrained(shared))throw Error("Pause server jobs and wait for drain (and any earlier maintenance).");
   if(c.scope!=="all"&&!c.chatIds?.includes(chat))throw Error("Chat is outside server scope.");
   const key=nativeWardrobeItems.value,isRef=actionName.startsWith("reference-");
-  if((isRef||["edit","remove","wear"].includes(actionName))&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
+  const latest=actionName==="learn-latest";
+  if(latest)actionName="rate-learn";
+  const visual=["learn","rate-learn","approve","approve-photo","reject","stop-conditioning"].includes(actionName);
+  if((visual||isRef||["edit","remove","wear"].includes(actionName))&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
   if(actionName==="remove"&&!window.confirm("Remove the selected saved outfit? Existing gallery pictures are not deleted."))return;
-  const refId=nativeRefItems.value;
+  let refId=nativeRefItems.value;
   if(isRef&&!["reference-add","reference-clear-preferred","reference-audit","reference-prune"].includes(actionName)&&!refId)throw Error("Select a reference first.");
   if(actionName==="reference-add"){
     if(nativeRefGalleryChat!==chat||!nativeRefGallery.value)throw Error("Load the current chat gallery and select an image.");
@@ -3431,7 +3443,42 @@ async function queueWardrobe(actionName){
   }
   if(actionName==="reference-prune"&&!window.confirm("Remove only links missing from the current chat gallery? Existing images and links in other chats will not be deleted."))return;
   if(actionName==="reference-remove"&&!window.confirm("Remove this reference link only?"))return;
-  const req={id:uid(),revision:c.revision,pauseToken:c.pauseToken,at:Date.now(),person,action:actionName,
+  const extra={};
+  if(visual){
+    const item=loaded.items.find(row=>row.key===key),lib=item.nativeOutfitReferences,proposal=item.nativeProposal;
+    Object.assign(extra,{key,confirm:true});
+    if(actionName==="learn"||actionName==="rate-learn"){
+      const local=(lib?.items||[]).filter(r=>r.chatId===chat).map(r=>({...r}));
+      if(latest){
+        const photo=shared["photos/"+person]?.find(r=>r.chat===chat&&r.outfitKey===key);
+        if(!photo?.id)throw Error("No recent solo server photo for this outfit. Link an existing gallery image instead.");
+        refId=local.find(r=>r.galleryId===photo.id)?.id;
+        if(!refId){
+          refId="recent-"+photo.id;extra.galleryId=photo.id;
+          local.push({id:refId,galleryId:photo.id});
+        }
+      }
+      if(actionName==="rate-learn")for(const r of local)if(r.id===refId)r.rating=nativeRefRating.value;
+      const rated=local.find(r=>r.id===refId),good=local.find(r=>r.id===lib?.preferredId&&r.rating==="up")||local.find(r=>r.rating==="up");
+      if(!rated||rated.rating==="unrated"||!good)throw Error("Select a rated photo from this chat. A poor example needs a separate positive reference.");
+      const examples=good===rated?[good]:[good,rated];
+      if(!window.confirm("Confirm the rating and any new outfit link. Each image must show one fully clothed adult in an ordinary setting. Send the full gallery photo(s) to Venice for one paid clothing comparison? Only a proposal will be created.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
+      Object.assign(extra,{referenceId:refId,rating:rated.rating,evidence:examples.map(r=>[r.id,r.galleryId,r.rating])});
+    }else if(actionName==="stop-conditioning"){
+      if(!window.confirm("Stop using the approved clothing photo for this outfit?"))return;
+    }else{
+      if(!proposal?.id||proposal.chat!==chat)throw Error("Refresh and review the proposal in its original chat first.");
+      extra.proposalId=proposal.id;
+      if(actionName==="approve-photo"){
+        extra.conditionProvider=shared.config?.imageProvider;
+        if(!["venice","runware","comfyui"].includes(extra.conditionProvider))throw Error("Choose a supported image provider first.");
+      }
+      const confirmation=actionName==="reject"?"Dismiss this proposal?":"Replace the saved description with “"+proposal.description+"”?"+
+        (extra.conditionProvider?" Future single-character images of this outfit in this chat will send the full positive photo to "+extra.conditionProvider+".":"");
+      if(!window.confirm(confirmation))return;
+    }
+  }
+  const req={id:uid(),revision:c.revision,pauseToken:c.pauseToken,at:Date.now(),person,action:actionName==="approve-photo"?"approve":actionName,...extra,
     ...((isRef||["edit","remove","wear"].includes(actionName))?{key}:{}),
     ...(isRef?{referenceId:refId,galleryId:nativeRefGallery.value.trim(),rating:nativeRefRating.value,note:nativeRefNote.value.trim()}:{}),
     ...(["save","edit"].includes(actionName)?{title:nativeWardrobeTitle.value.trim(),outfit:nativeWardrobeText.value.trim()}:{}),
@@ -3444,7 +3491,11 @@ for(const [actionName,labelText] of [["save","Save new outfit"],["edit","Save se
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 for(const [actionName,labelText] of [["reference-add","Link gallery clothing reference"],["reference-prefer","Mark preferred reference"],["reference-clear-preferred","Clear preferred reference"],["reference-rate","Save reference rating"],["reference-note","Save reference note"],["reference-remove","Remove reference link"],["reference-audit","Check reference availability"],["reference-prune","Remove missing gallery links"]])
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
+nativeWardrobeBox.append(node("small","Clothing learning uses one positive photo, optionally compared with the selected photo. Prefer a good reference to choose the target. Refresh after the worker finishes."),nativeReview);
+for(const [actionName,labelText] of [["learn-latest","Rate latest solo outfit photo and learn"],["rate-learn","Save rating and learn"],["learn","Learn from saved rating"],["approve","Approve description only"],["approve-photo","Approve and use positive photo"],["reject","Dismiss proposal"],["stop-conditioning","Stop using clothing photo"]])
+  button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 const settings = section("Settings and diagnostics", true);
+settings.append(node("small","In native server mode ComfyUI uses the worker’s shared Marinara connection. The local ComfyUI address below applies to browser jobs."));
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
 options(imageProviderSelect, [["venice", "Venice (venice.ai)"], ["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["openuncensored", "OpenUncensored (openuncensored.com)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
 const keyInput = label(settings, "API key for the picture provider above", node("input"));
