@@ -10,6 +10,7 @@ services:
       MARINARA_BASIC_PASS: "${MARINARA_BASIC_PASS:-}"
       CHROMA_NANOGPT_KEY: "${CHROMA_NANOGPT_KEY:-}"
       CHROMA_VENICE_KEY: "${CHROMA_VENICE_KEY:-}"
+      CHROMA_RUNWARE_KEY: "${CHROMA_RUNWARE_KEY:-}"
       DATA_DIR: /data
       MAX_JOBS_PER_24H: "${MAX_JOBS_PER_24H:-24}"
       TZ: "${TZ:-America/Los_Angeles}"
