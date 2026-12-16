@@ -111,9 +111,12 @@ export function budgetLimit(value) {
   if(!Number.isInteger(n)||n<1||n>1000)throw new Error("MAX_JOBS_PER_24H must be an integer from 1 to 1000");
   return n;
 }
+export function providerLimits(env=process.env,limit=budgetLimit(env.MAX_JOBS_PER_24H)){
+  return {text:budgetLimit(env.MAX_TEXT_CALLS_PER_24H??limit),image:budgetLimit(env.MAX_IMAGE_CALLS_PER_24H??limit)};
+}
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();
+    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();this.providerLimits=providerLimits(process.env,limit);
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
@@ -168,10 +171,11 @@ export class Worker {
     const status=await this.api.generationStatus(chatId);
     return status.active||status.translating;
   }
+  usage(){return this.ledger.usage();}
   async heartbeat(ext,mode,extra={}) {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
-    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length}}});
+    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:this.usage().claims,text:{used:this.usage().text,limit:this.providerLimits.text},image:{used:this.usage().image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -237,9 +241,10 @@ export class Worker {
       await finishManual(this.ledger.state.jobs[id].status);await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
     if(await this.nativeBusy(chat.id)){this.setBlocked(chat.id,"Marinara generating");await this.heartbeat(ext,"waiting for Marinara generation to finish");return;}
-    const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
-    if(used>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
-    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:direct?"scene":manual?"manual":reply?"reply":"daily"})) {
+    const usage=this.usage();
+    if(usage.claims>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
+    if(usage.text>=this.providerLimits.text||usage.image>=this.providerLimits.image){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
+    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1})) {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
     }
@@ -262,13 +267,14 @@ export class Worker {
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
+      await this.ledger.mark(id,"planning",{textSubmittedAt:Date.now()});
       const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:manual.req.scene,characterIds:manual.req.characterIds}:null);
       if(!p){await this.ledger.mark(id,"skipped");return;}
       const beforeImage=await this.control(ext,c.revision);
       if(!beforeImage||(manual&&beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id)){await this.ledger.mark(id,"cancelled");return;}
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(this.spool)await this.spool.capacity();
-      await this.ledger.mark(id,"generating");
+      await this.ledger.mark(id,"generating",{imageSubmittedAt:Date.now()});
       await this.heartbeat(ext,"generating image");
       const pictured=p.characterIds||[p.characterId];
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
