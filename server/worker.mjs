@@ -2,6 +2,7 @@ import { Marinara, parse } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { validate, profile, profiles, plan, image } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { PhotoSpool } from "./recovery.mjs";
 import { pathToFileURL } from "node:url";
 const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) && !(parse(c.metadata)||{}).internalAssistant;
 export function scopeChats(chats,control) {
@@ -109,7 +110,7 @@ export function budgetLimit(value) {
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();
+    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
@@ -225,6 +226,10 @@ export class Worker {
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x))throw new Error("Unknown planned character");
       const result=await this.providers.image(cfg,p,cast.length===1?cast[0]:cast);
+      if(this.spool){
+        const saved=await this.spool.save(id,result.blob);
+        await this.ledger.mark(id,"rendered",{spool:saved});
+      }
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled-after-generation");return;}
       await this.ledger.mark(id,"uploading");
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
@@ -274,6 +279,10 @@ export class Worker {
           }catch(e){if(e instanceof LedgerWriteError)throw e;await this.ledger.mark(id,"done",{mirrorFailed:true});}
         }
       }
+      if(this.spool&&this.ledger.state.jobs[id]?.spool){
+        try{await this.spool.remove(id);await this.ledger.mark(id,"done",{spool:null});}
+        catch(e){if(e instanceof LedgerWriteError)throw e;await this.ledger.mark(id,"done",{spoolCleanupWarning:true});}
+      }
       await this.heartbeat(ext,"monitoring "+chats.length+" chats");
     } catch(e) {
       if(e instanceof LedgerWriteError)throw e;
@@ -298,6 +307,7 @@ async function main(){
   try{
     const ledger=new Ledger(dir);await ledger.init();await ledger.recoverInterrupted();
     const worker=new Worker(new Marinara(),ledger);
+    worker.spool=new PhotoSpool(dir);
     console.log("Native Chroma worker started (Node.js, no browser)");
     while(!stopping){
       try{await worker.tick();}catch(e){if(e instanceof LedgerWriteError)throw e;console.warn("Worker check failed:",e.status||e.name);}
