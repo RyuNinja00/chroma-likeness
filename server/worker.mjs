@@ -125,6 +125,10 @@ export class Worker {
       try {
         if(await this.api.deliveryConfirmed(j.chat,id,j.galleryUrl)){
           await this.ledger.mark(id,"done",{reconciled:true});
+          if(this.spool&&j.spool){
+            try{await this.spool.remove(id);await this.ledger.mark(id,"done",{spool:null});}
+            catch(e){if(e instanceof LedgerWriteError)throw e;await this.ledger.mark(id,"done",{spoolCleanupWarning:true});}
+          }
           this.resultAt=Date.now();this.resultChat=j.chat;this.results.delete(j.chat);this.results.set(j.chat,this.resultAt);
           while(this.results.size>64)this.results.delete(this.results.keys().next().value);
           count++;
@@ -219,6 +223,7 @@ export class Worker {
       if(!p){await this.ledger.mark(id,"skipped");return;}
       const beforeImage=await this.control(ext,c.revision);
       if(!beforeImage||(manual&&beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id)){await this.ledger.mark(id,"cancelled");return;}
+      if(this.spool)await this.spool.capacity();
       await this.ledger.mark(id,"generating");
       await this.heartbeat(ext,"generating image");
       const pictured=p.characterIds||[p.characterId];
