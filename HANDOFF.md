@@ -6,7 +6,7 @@ Updated December 16, 2026 · Client **4.5.1-server.24** · Native worker **0.4.0
 
 ## Unraid installation
 
-See [the Unraid quick start](server/UNRAID.md) for direct mode. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.24 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
+See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.24 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
 
 ## Context and continuity milestone
 

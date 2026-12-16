@@ -1,6 +1,6 @@
 # Chroma Likeness
 
-**Unraid** · [Install the Docker worker and save provider keys](server/UNRAID.md). The standalone installer uses direct mode and preserves its appdata across upgrades.
+**Unraid** · [Clone from GitHub, install the Docker worker and save provider keys](server/UNRAID.md). The standalone installer uses direct mode and preserves its appdata across upgrades.
 
 **Server development branch** · Client 4.5.1-server.24 and worker 0.4.0. See [native installation and shared scheduling](server/README.md), [SpicyAPI edit prompting](server/README.md#spicyapi-image-editing), [card learning transfer](server/README.md#transfer-learning-to-a-new-card), [first portrait retry](server/README.md#retry-first-appearance), [server likeness ratings](server/README.md#server-likeness-ratings), [character clothing feedback](server/README.md#learning-from-character-clothing-ratings) and the [development handoff](HANDOFF.md). Shared media and ComfyUI require the optional derived Marinara image. Worker 0.4.0 waits through foreground cooldowns and verifies wardrobe photos again before approval. Rebuild the derived image for the scheduling update. Live integration is pending.
 

@@ -11,17 +11,25 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. For a worker-only installation you can leave the extension key fields blank. Browser-only tools may need their own keys. Existing extension keys are preserved unless you edit the fields. Marinara connection credentials are separate.
 
-After setup, see [context and continuity](README.md#context-and-continuity) for the optional memory, multi-photo and scene sharing switches. If your portable installer has a version suffix, use its exact filename in the command below.
+After setup, see [context and continuity](README.md#context-and-continuity) for the optional memory, multi-photo and scene sharing switches.
 
 ## 2. Install from the Unraid terminal
 
-**With the portable installer**, copy `Chroma-Unraid.sh` to a private, trusted share. If the share is named `downloads`, open Unraid’s **Terminal** and paste this command. Adjust the path if needed.
+Open **Unraid → Terminal** and paste the whole block. Use the same command for updates after pausing and draining the worker and backing up appdata. The temporary clone uses the verified integration branch. It is removed on exit. Settings, the key manager and worker data stay in appdata.
 
 ```bash
-bash /mnt/user/downloads/Chroma-Unraid.sh
+(
+  set -e
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  git -c credential.helper= clone --depth 1 --branch feature/picture-test https://github.com/RyuNinja00/chroma-likeness.git "$work/chroma"
+  bash "$work/chroma/scripts/install-unraid.sh"
+)
 ```
 
-**To fetch from GitHub instead**, paste the entire block in Unraid Terminal. The private repository requires a GitHub token with read-only Contents access to this repository. Use a short-lived token. Its input is hidden and the installer does not save it. The code is fetched from the integration branch.
+When Git prompts for **Username**, enter your GitHub username. At **Password**, paste a short-lived GitHub personal access token with read-only **Contents** access to this private repository. Input is hidden. The command disables Git credential helpers for this clone. Keep the token out of the URL and command history. The installer then asks for Marinara settings and provider keys as described in step 3.
+
+**If Git is unavailable**, use this alternative in the Unraid terminal. The private repository requires a GitHub token with read-only Contents access to this repository. Use a short-lived token. Its input is hidden and the installer does not save it. The code is fetched from the integration branch.
 
 ```bash
 (
@@ -41,7 +49,7 @@ bash /mnt/user/downloads/Chroma-Unraid.sh
 )
 ```
 
-From an existing trusted checkout, run `bash scripts/install-unraid.sh` at the repository root. Docker pulls the Node base image and installs the worker dependencies during the build. No GitHub access is required by the running container.
+For offline source transfer, the optional portable installer still works with `bash /path/to/Chroma-Unraid.sh`. From an existing trusted checkout, run `bash scripts/install-unraid.sh` at the repository root. Docker pulls the Node base image and installs the worker dependencies during the build. No GitHub access is required by the running container.
 
 ## 3. Answer the prompts and save the keys
 

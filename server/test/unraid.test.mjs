@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {execFileSync,spawnSync} from "node:child_process";
-import {mkdtempSync,readFileSync,writeFileSync,statSync,rmSync,existsSync} from "node:fs";
+import {mkdtempSync,readFileSync,writeFileSync,statSync,rmSync,existsSync,mkdirSync,readdirSync,cpSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -58,6 +58,38 @@ esac
   };
   return {dir,home,config,run,helper:join(home,"manage.sh")};
 }
+
+test("documented Git clone installs and updates from the integration branch, then keys work without a checkout",t=>{
+  const {dir,home,config,helper,run}=fixture(t);
+  const url="https://github.com/RyuNinja00/chroma-likeness.git";
+  const command=read(join(root,"server/UNRAID.md")).split("## 2. Install")[1].split("```bash")[1].split("```")[0];
+  assert.ok(command.includes(url)&&command.includes("credential.helper="));
+  const remote=join(dir,"remote"),tmp=join(dir,"tmp"),script=join(dir,"clone.sh");
+  mkdirSync(tmp);mkdirSync(remote);
+  const git=(...args)=>execFileSync("git",args,{cwd:remote,stdio:"pipe"});
+  git("init","-b","feature/picture-test");
+  mkdirSync(join(remote,"scripts"));mkdirSync(join(remote,"server"));
+  cpSync(install,join(remote,"scripts/install-unraid.sh"));
+  for(const name of readdirSync(join(root,"server")).filter(n=>n.endsWith(".mjs")||["Dockerfile","package.json"].includes(n)))
+    cpSync(join(root,"server",name),join(remote,"server",name));
+  git("add",".");
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","fixture");
+  git("switch","--orphan","unrelated");
+  git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","--allow-empty","-m","empty");
+  writeFileSync(script,command);
+  const env={TMPDIR:tmp,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"url.file://"+remote+".insteadOf",
+    GIT_CONFIG_VALUE_0:url,GIT_ALLOW_PROTOCOL:"file",GIT_TERMINAL_PROMPT:"0"};
+  run(script,"install",first,env);
+  assert.deepEqual(readdirSync(tmp),[]);
+  const ledger=join(home,"data/ledger.json");
+  writeFileSync(ledger,"preserved");
+  run(script,"install",input(...Array(11).fill("")),{...env,OLD:"1"});
+  assert.deepEqual(readdirSync(tmp),[]);
+  assert.match(read(config),/CHROMA_SPICYAPI_KEY=image-test/);
+  run(helper,"keys",rotate,{OLD:"1"});
+  assert.match(read(config),/CHROMA_NANOGPT_KEY=replaced-test/);
+  assert.equal(read(ledger),"preserved");
+});
 
 test("Unraid portable install, status and key rotation preserve data without exposing credentials",t=>{
   const {dir,home,config,helper,run}=fixture(t);
