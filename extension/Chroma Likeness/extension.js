@@ -3248,7 +3248,7 @@ button(serverSection, "Enable / update server monitoring", async () => {
   if (!ids.length || ids.some(id => !list.some(c => c.id === id))) throw Error("Choose at least one valid Conversation, Roleplay or Game chat.");
   const saved = await serverStore.get();
   if (!saved?.config) throw Error("Save provider settings in Marinara before enabling server mode.");
-  if (!imageKey() || !textKey() || !modelFor("writer")) throw Error("Save provider keys and the writing model first.");
+  if (!modelFor("writer")) throw Error("Save the writing model first. Provider keys can be configured in the native worker environment.");
   const baselines = {};
   for (const id of ids) baselines[id] = (await recentTurns(id)).at(-1)?.id || "";
   await flushServer();
