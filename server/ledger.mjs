@@ -2,6 +2,9 @@ import { mkdir, readFile, writeFile, rename, open, unlink } from "node:fs/promis
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 export const jobKey = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+export class LedgerWriteError extends Error {
+  constructor(cause){super("Persistent job ledger write failed",{cause});this.name="LedgerWriteError";}
+}
 export class Ledger {
   constructor(dir) { this.dir=dir; this.path=join(dir,"ledger.json"); this.state={jobs:{},cursors:{}}; }
   async init() {
@@ -11,11 +14,13 @@ export class Ledger {
     if(!this.state.jobs || !this.state.cursors) throw new Error("Invalid job ledger");
   }
   async save() {
+    try{
     await writeFile(this.path+".tmp",JSON.stringify(this.state),{mode:0o600});
     const handle=await open(this.path+".tmp","r+");
     try { await handle.sync(); } finally { await handle.close(); }
     await rename(this.path+".tmp",this.path);
     const dir=await open(this.dir,"r");try{await dir.sync();}finally{await dir.close();}
+    }catch(e){throw new LedgerWriteError(e);}
   }
   async claim(id, metadata={}) {
     if (Object.hasOwn(this.state.jobs,id)) return false;
