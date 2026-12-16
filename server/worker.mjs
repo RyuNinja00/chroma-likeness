@@ -74,13 +74,14 @@ export function budgetLimit(value) {
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;
+    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
     return s.serverRuntime?.enabled===true && s.serverRuntime?.protocol==="native-v1" && s.serverRuntime.revision===revision ? s : null;
   }
   async heartbeat(ext,mode) {
+    this.mode=mode;
     await this.api.patch(ext,{serverWorkerStatus:{at:Date.now(),mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{}}});
   }
   async tick() {
@@ -90,7 +91,8 @@ export class Worker {
     try{cfg=this.providers.validate(s.config||{});}catch(e){await this.heartbeat(ext,e.message);return;}
     const chats=scopeChats(await this.api.chats(),c);
     if(!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
-    const manual=manualRequest(s,chats,c.revision);
+    const manual=this.manualLast?null:manualRequest(s,chats,c.revision);
+    this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
     const chat=manual?.chat||chats[this.index++%chats.length];
     const finishManual=async(status)=>{
       if(manual)await this.api.patch(ext,{["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
@@ -113,7 +115,10 @@ export class Worker {
     if(latest&&storyOff){await this.ledger.cursor(chat.id,messageCursor(latest));}
     const reply=latest&&!storyOff?latest:null;
     const dailyId=dayKey&&!s[dayKey]?jobKey("daily",chat.id,daily):null;
-    const id=reply?jobKey("reply",chat.id,reply.id):dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
+    const automaticId=reply?jobKey("reply",chat.id,reply.id):null;
+    // An explicit request may re-plan a reply skipped before image generation,
+    // but never replay a completed or ambiguous paid image request.
+    const id=reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
     if(!id){await finishManual("no eligible reply");await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     if(!await this.control(ext,c.revision))return;
     // Skip non-requested conversations and disabled story photos before consuming a job slot.
@@ -129,7 +134,7 @@ export class Worker {
     if(used>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:manual?"manual":reply?"reply":"daily"})) {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
-      return;
+      await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
     }
     try {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
