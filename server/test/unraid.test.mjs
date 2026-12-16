@@ -112,17 +112,19 @@ if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github
     const home=join(dir,"appdata"),worker="chroma-likeness",network="chroma-test-"+process.pid;
     const docker=(...args)=>execFileSync("docker",args,{encoding:"utf8",timeout:90000}).trim();
     assert.equal(docker("ps","-a","--filter","name=^/chroma-likeness$","--format","{{.Names}}"),"");
-    // Hosted runners share Docker Hub quotas. Preload the same official Node
-    // tag for the fixture and docker build, falling back only on rate limits.
+    // Use public Docker Official Images on hosted runners. A registry can
+    // reject anonymous pulls before returning a quota or token error.
     const base="node:22-bookworm-slim";
-    const pull=spawnSync("docker",["pull",base],{encoding:"utf8",timeout:65000});
-    if(pull.status!==0){
-      const reason=pull.stderr||pull.error?.message||"Docker pull failed";
-      if(!/429|toomanyrequests|rate limit/i.test(reason))throw Error(reason);
-      const mirror="public.ecr.aws/docker/library/"+base;
-      console.log("Docker Hub rate limited the runner. Using the Docker Official Image on ECR Public.");
-      docker("pull",mirror);
-      docker("tag",mirror,base);
+    const sources=["public.ecr.aws/docker/library/"+base,base,"mirror.gcr.io/library/"+base];
+    for(const source of sources){
+      const result=spawnSync("docker",["pull",source],{encoding:"utf8",timeout:40000});
+      if(result.status===0){
+        console.log("Pulled CI base image",source);
+        if(source!==base)docker("tag",source,base);
+        break;
+      }
+      console.warn("CI base image unavailable",source,result.stderr||result.error?.message);
+      if(source===sources.at(-1))throw Error("Cannot obtain official Node base image");
     }
     docker("network","create","--internal",network);
     t.after(()=>{
