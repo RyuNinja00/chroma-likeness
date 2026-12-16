@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.17";
+const manifestVersion = "4.5.1-server.18";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3358,6 +3358,7 @@ button(nativeWardrobeBox,"Load current chat gallery",async()=>{
 });
 const nativeRefItems=label(nativeWardrobeBox,"Clothing reference",node("select"));
 const nativeRefInfo=node("small");nativeWardrobeBox.append(nativeRefInfo);
+const nativeRefSummary=node("small");nativeRefSummary.style.whiteSpace="pre-line";nativeWardrobeBox.append(nativeRefSummary);
 const nativeRefNote=label(nativeWardrobeBox,"Clothing reference note",node("textarea"));nativeRefNote.maxLength=240;
 const nativeRefRating=label(nativeWardrobeBox,"Reference rating",node("select"));
 options(nativeRefRating,[["unrated","Unrated"],["up","Good clothing reference"],["down","Poor clothing reference"]]);
@@ -3367,6 +3368,7 @@ function refreshNativeRefs(item){
  options(nativeRefItems,[["","Select reference"],...rows.map((r,i)=>[r.id,"Reference "+(i+1)+(r.id===lib.preferredId?" · preferred":"")+" · "+r.rating])]);
  nativeRefInfo.textContent=rows.length+" linked references. Existing gallery images are not modified.";
  nativeRefNote.value="";nativeRefRating.value="unrated";
+ nativeRefSummary.textContent=rows.map((r,i)=>"Reference "+(i+1)+(r.id===lib.preferredId?" (preferred)":"")+" · "+r.rating+(r.note?" · "+r.note:"")).join("\n");
 }
 nativeRefItems.onchange=()=>{
  const item=nativeWardrobeLoaded?.items.find(x=>x.key===nativeWardrobeItems.value);
@@ -3377,11 +3379,16 @@ nativeRefItems.onchange=()=>{
 async function loadNativeWardrobe(){
   const chat=chatId,person=characterSelect.value;
   if(!chat||!person)throw Error("Select a chat and character first.");
+  const old=nativeWardrobeLoaded,selected=old?.chat===chat&&old?.person===person?nativeWardrobeItems.value:"",selectedRef=selected?nativeRefItems.value:"";
   const items=await readCloset(person);
+  if(chatId!==chat||characterSelect.value!==person)throw Error("Selection changed while loading; reload wardrobe.");
   nativeWardrobeLoaded={chat,person,items};
   if(nativeRefGalleryChat!==chat){nativeRefGalleryChat=null;nativeGalleryRows=[];nativeGalleryFilter.value="";renderNativeGallery();}
   options(nativeWardrobeItems,[["","Select outfit"],...items.map(x=>[x.key,x.title||x.key])]);
-  nativeWardrobeTitle.value="";nativeWardrobeText.value="";refreshNativeRefs(null);
+  if(selected&&items.some(x=>x.key===selected)){
+    nativeWardrobeItems.value=selected;nativeWardrobeItems.onchange();
+    if([...nativeRefItems.options].some(x=>x.value===selectedRef)){nativeRefItems.value=selectedRef;nativeRefItems.onchange();}
+  }else{nativeWardrobeTitle.value="";nativeWardrobeText.value="";refreshNativeRefs(null);}
   nativeWardrobeStatus.textContent=items.length+" saved outfits. Select an item to edit.";
 }
 nativeWardrobeItems.onchange=()=>{
@@ -3389,6 +3396,24 @@ nativeWardrobeItems.onchange=()=>{
   nativeWardrobeTitle.value=item?.title||"";nativeWardrobeText.value=item?.outfit||"";refreshNativeRefs(item);
 };
 button(nativeWardrobeBox,"Load / refresh wardrobe",loadNativeWardrobe);
+button(nativeWardrobeBox,"Review all outfit references",async()=>{
+ const chat=chatId,person=characterSelect.value;
+ if(!chat||!person)throw Error("Select a chat and character first.");
+ const items=await readCloset(person);
+ if(chatId!==chat||characterSelect.value!==person)throw Error("Selection changed; reload wardrobe.");
+ const lines=[];
+ let count=0;
+ for(const item of items){
+  const lib=item.nativeOutfitReferences;
+  if(!lib)continue;
+  if(lib.version!==1||!Array.isArray(lib.items)){lines.push((item.title||item.key)+": unreadable catalog");continue;}
+  count+=lib.items.length;
+  lines.push((item.title||item.key)+": "+lib.items.length+" linked");
+  for(const [i,r] of lib.items.entries())lines.push("  "+(i+1)+". "+(r.id===lib.preferredId?"Preferred · ":"")+r.rating+(r.note?" · "+r.note:""));
+ }
+ nativeRefSummary.textContent=lines.length?lines.join("\n"):"No catalog references yet.";
+ nativeWardrobeStatus.textContent=items.length+" outfits · "+count+" linked references. Review only; no changes made.";
+});
 async function queueWardrobe(actionName){
   const chat=chatId,person=characterSelect.value,loaded=nativeWardrobeLoaded;
   if(!loaded||loaded.chat!==chat||loaded.person!==person)throw Error("Load the wardrobe for the current selection first.");

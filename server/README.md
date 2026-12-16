@@ -7,7 +7,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.17 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.18 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
@@ -180,3 +180,9 @@ Additional commands (with the usual Docker prefix):
 - `node wardrobe.mjs reference-prune CHAT PERSON OUTFIT_KEY --confirm` (requires paused, drained worker).
 
 Availability refers to gallery records, not on-disk image bytes. The catalog is metadata-only: no automated visual comparison, model conditioning or generation changes. Actual UI and API behavior still require live installation testing.
+
+## Revision .18 — wardrobe reference review and reporting
+
+The wardrobe panel displays ratings and notes together for the selected outfit, can review the catalog across all saved outfits for the selected character, and retains the selected outfit/reference after refresh when it still exists. Switching chats or characters during loading rejects the stale result. The review is metadata-only and does not call a model.
+
+For a more detailed current-chat availability inventory, use `docker compose exec -T chroma-worker node wardrobe.mjs reference-report CHAT PERSON`. It reports per-outfit counts, preferred status, ratings, notes, and gallery metadata availability. Corrupt catalog records are flagged without modification. The report is read-only, requires no pause, and may contain private gallery identifiers and clothing notes; keep exports private. No automatic model conditioning or visual learning is introduced. The native catalog remains separate from legacy generator-facing fields.

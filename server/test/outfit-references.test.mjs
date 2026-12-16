@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {readLibrary,changeLibrary,galleryReference,auditLibrary} from "../outfit-references.mjs";
+import {readLibrary,changeLibrary,galleryReference,auditLibrary,referenceReport} from "../outfit-references.mjs";
 import {wardrobe} from "../wardrobe.mjs";
 const origin="http://marinara";
 const gallery=[{id:"g",url:"/api/gallery/file/a/coat.png"}];
@@ -71,4 +71,25 @@ test("wardrobe prune removes only missing current chat links and no gallery file
  await wardrobe(api,{...args,action:"reference-prune",confirm:true});
  assert.equal(writes,1);assert.equal(outfit.picture,"legacy");assert.deepEqual(outfit.nativeOutfitReferences.items.map(r=>r.id),["r1","r3"]);
  await wardrobe(api,{...args,action:"reference-prune",confirm:true});assert.equal(writes,1);
+});
+
+test("wardrobe-wide report summarizes only saved outfits and isolates corrupt catalogs",()=>{
+ const link={id:"r",chatId:"a",galleryId:"g",rating:"up",note:"Wool coat"};
+ const closet={o1:{title:"Coat",outfit:"Blue coat",nativeOutfitReferences:{version:1,items:[link],preferredId:"r"}},o2:{title:"Hat",outfit:"Brown hat"},o3:{outfit:"Jacket",nativeOutfitReferences:{version:99}},ignore:{outfit:"Not an outfit key"}};
+ const original=structuredClone(closet);
+ const report=referenceReport(closet,gallery,"a",origin);
+ assert.deepEqual(report.totals,{outfits:3,references:1,preferred:1,available:1,missing:0,invalid:0,otherChat:0,unreadable:1});
+ assert.equal(report.outfits[0].references[0].note,"Wool coat");
+ assert.equal(report.outfits[2].status,"unreadable catalog");
+ assert.deepEqual(closet,original);
+});
+test("wardrobe report fails on ambiguous gallery metadata even when no outfits are saved",()=>{
+ assert.throws(()=>referenceReport({},[...gallery,...gallery],"a",origin),/ambiguous/);
+});
+test("wardrobe reference report is read-only without worker ownership",async()=>{
+ const link={id:"r",chatId:"a",galleryId:"g",rating:"up",note:"Wool coat"};
+ const card={id:"p",data:{extensions:{chromaLikenessCloset:{o1:{outfit:"Blue coat",nativeOutfitReferences:{version:1,items:[link]}}}}}};
+ const api={config:{origin},extension:async()=>({id:"e"}),storage:async()=>({}),chats:async()=>[{id:"a",mode:"conversation"}],chat:async()=>({characterIds:["p"]}),character:async()=>card,gallery:async()=>gallery,request:async()=>assert.fail("must not write")};
+ const report=await wardrobe(api,{chatId:"a",person:"p",action:"reference-report"});
+ assert.equal(report.totals.available,1);assert.equal(report.totals.references,1);
 });

@@ -3,7 +3,7 @@ import {Marinara,parse} from "./api.mjs";
 import {scopeChats} from "./worker.mjs";
 import {randomUUID} from "node:crypto";
 import {pathToFileURL} from "node:url";
-import {readLibrary,referenceActions,galleryReference,changeLibrary,auditLibrary} from "./outfit-references.mjs";
+import {readLibrary,referenceActions,galleryReference,changeLibrary,auditLibrary,referenceReport} from "./outfit-references.mjs";
 const validKey=k=>typeof k==="string"&&/^o[a-z0-9]+$/i.test(k);
 const safeId=k=>typeof k==="string"&&k.length>0&&k.length<=512&&!["__proto__","constructor","prototype"].includes(k);
 const norm=s=>String(s||"").trim().toLowerCase().replace(/\s+/g," ");
@@ -38,6 +38,7 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
    selectedKey:selected||null,status:!selected?(current?"unsaved description":"not selected"):!item||typeof item.outfit!=="string"?"missing outfit":current!==item.outfit?"description differs":"synchronized"};
  };
  if(action==="audit")return inspect(shared[stateKey],cl.map);
+ if(action==="reference-report")return referenceReport(cl.map,await api.gallery(chatId),chatId,api.config.origin);
  if(action==="reference-list"||action==="reference-audit"){
   if(!validKey(key)||!cl.map[key])throw Error("Unknown outfit");
   if(action==="reference-list")return readLibrary(cl.map[key]);

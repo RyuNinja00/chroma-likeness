@@ -43,6 +43,25 @@ export function auditLibrary(item,rows,chatId,origin){
  for(const row of entries)counts[{"available":"available","missing":"missing","invalid metadata":"invalid","other chat":"otherChat"}[row.status]]++;
  return {counts,entries,preferredStatus:entries.find(r=>r.id===lib.preferredId)?.status||"not selected",status:counts.available+" available; "+counts.missing+" missing; "+counts.invalid+" invalid; "+counts.otherChat+" in other chats"};
 }
+// Read-only inventory of one wardrobe. Invalid catalogs are reported, never overwritten.
+export function referenceReport(closet,rows,chatId,origin){
+ const outfits=[],totals={outfits:0,references:0,preferred:0,available:0,missing:0,invalid:0,otherChat:0,unreadable:0};
+ if(!Array.isArray(rows)||rows.some(r=>!r||typeof r.id!=="string")||new Set(rows.map(r=>r.id)).size!==rows.length)throw Error("Invalid or ambiguous gallery listing");
+ for(const [key,item] of Object.entries(closet||{})){
+  if(!/^o[a-z0-9]+$/i.test(key)||typeof item?.outfit!=="string")continue;
+  totals.outfits++;
+  try{
+   const lib=readLibrary(item),audit=auditLibrary(item,rows,chatId,origin);
+   const byId=new Map(audit.entries.map(x=>[x.id,x.status]));
+   totals.references+=lib.items.length;totals.preferred+=Number(Boolean(lib.preferredId));
+   for(const field of ["available","missing","invalid","otherChat"])totals[field]+=audit.counts[field];
+   outfits.push({key,title:typeof item.title==="string"?item.title.slice(0,60):"",preferredId:lib.preferredId,preferredStatus:audit.preferredStatus,counts:audit.counts,references:lib.items.map(r=>({id:r.id,chatId:r.chatId,galleryId:r.galleryId,rating:r.rating,note:r.note,status:byId.get(r.id)}))});
+  }catch{
+   totals.unreadable++;outfits.push({key,title:typeof item.title==="string"?item.title.slice(0,60):"",status:"unreadable catalog"});
+  }
+ }
+ return {version:1,totals,outfits};
+}
 export function changeLibrary(item,action,{referenceId,gallery,note,rating,confirm,audit}={}){
  const lib=readLibrary(item),index=lib.items.findIndex(r=>r.id===referenceId);
  if(action==="reference-add"){
