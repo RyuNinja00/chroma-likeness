@@ -14,15 +14,9 @@ let watch = null,
   lastNote = "",
   targetImage = null;
 const own = "chroma-likeness";
-// Server compatibility worker: only an explicitly marked, persistent server profile
-// may execute automatic jobs while server mode is enabled.
-const isServerWorker = sessionStorage.getItem("chroma_server_worker") === "1";
-let workerRevision = "", serverGateBusy = false, serverHeartbeatAt = 0;
-let workerCursor = 0, workerScope = [], workerBaselines = {}, workerChatRefresh = 0;
-let workerChatList = [];
+// Native Node worker is independently deployed. This client owns UI and manual jobs.
+let serverGateBusy = false, lastServerRefresh = 0;
 const workerEligible = c => c?.id && ["conversation", "roleplay", "game"].includes(c.mode);
-let serverResultAt = 0, serverResultChat = "", lastServerRefresh = 0;
-document.documentElement.dataset.chromaServerRole = isServerWorker ? "worker" : "client";
 const parse = (x, fallback) => {
   if (typeof x !== "string") return x ?? fallback;
   try {
@@ -168,7 +162,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.1";
+const manifestVersion = "4.5.1-server.2";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2968,7 +2962,7 @@ function dailySlot(date = new Date()) {
 }
 async function maybeDaily(w, chat = w.chat) {
   w = { ...w, chat };
-  if (config.daily !== "on" || (!isServerWorker && (document.visibilityState !== "visible" || currentChat() !== w.chat))) return false;
+  if (config.daily !== "on" || document.visibilityState !== "visible" || currentChat() !== w.chat) return false;
   const slot = dailySlot();
   if (!slot) return false;
   const d = new Date(Date.now() - (slot === "night" && new Date().getHours() < 1 ? 3600000 : 0));
@@ -3093,7 +3087,6 @@ function findViewCache() {
   return null;
 }
 function refreshChatView(id) {
-  if (isServerWorker) { serverResultAt = Date.now(); serverResultChat = id; }
   let told = false;
   const reload = () => {
     try {
@@ -3246,7 +3239,7 @@ serverScopeSelect.value = "all";
 const serverIdsInput = label(serverSection, "Chat IDs for list mode (comma separated)", node("textarea"));
 serverSection.append(node("small", "All mode checks Conversation, Roleplay and Game chats; each new reply may use your configured text model. Existing replies are baselined, not replayed. Choose list mode to limit usage."));
 button(serverSection, "Enable / update server monitoring", async () => {
-  if (isServerWorker || polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
+  if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
   const scope = serverScopeSelect.value;
   const list = (await host("/chats")).filter(workerEligible);
@@ -3259,14 +3252,14 @@ button(serverSection, "Enable / update server monitoring", async () => {
   const baselines = {};
   for (const id of ids) baselines[id] = (await recentTurns(id)).at(-1)?.id || "";
   await flushServer();
-  const control = { enabled: true, scope, chatIds: ids, baselines, enabledAt: Date.now(), revision: uid() };
+  const control = { enabled: true, protocol: "native-v1", scope, chatIds: ids, baselines, enabledAt: Date.now(), revision: uid() };
   await serverStore.patch({ serverRuntime: control });
   if (serverData) serverData.serverRuntime = control;
   serverModeLine.textContent = "Server mode enabled for " + ids.length + " chats; local automatic polling is paused.";
   note("Server monitoring enabled. Check the worker's heartbeat; no automatic browser fallback.");
 });
 button(serverSection, "Disable server monitoring (return to browser)", async () => {
-  if (isServerWorker || polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
+  if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
   // An in-flight worker may already have submitted a paid job; stop it and
   // let it drain before returning ownership to a browser.
@@ -4125,7 +4118,7 @@ function watchMatchesScope() {
   return watch?.mode === "context" && (scopeSelect.value === "open" ? watch.chat === "*" : watch.chat === chatId);
 }
 const smartButton = button(smart, "Enable contextual photos", async () => {
-  if (isServerWorker || (serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Disable server monitoring first; automatic mode is managed in Server-side automatic photos.");
+  if ((serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Disable server monitoring first; automatic mode is managed in Server-side automatic photos.");
   if (watchMatchesScope()) {
     await store("settings","delete","watch");
     watch = null;
@@ -4155,7 +4148,7 @@ async function autoWatch() {
 }
 smart.append(node("small","Checks each new character reply in one chat with your writing model. A selected scene costs one additional image call. This replaces automatic native follow-up edits for the watched chat."));
 button(smart,"📷 Picture the last reply (1 text call + 1 paid image)",async()=>{
-  if (isServerWorker || (serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Server monitoring owns contextual jobs. Disable it before manually picturing the last reply.");
+  if ((serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Server monitoring owns contextual jobs. Disable it before manually picturing the last reply.");
   if (!chatId) throw Error("Select a chat first.");
   await pollContext(watch?.mode==="context" ? watch : {chat:chatId,mode:"context"}, chatId, true);
 });
@@ -4638,7 +4631,7 @@ const watchButton = button(
   native,
   "Enable automatic follow-up edits",
   async () => {
-    if (isServerWorker || (serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Disable server monitoring first.");
+    if ((serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Disable server monitoring first.");
     if (watch?.chat === chatId && watch.mode!=="context") {
       watch = null;
       await store("settings", "delete", "watch");
@@ -5795,7 +5788,6 @@ function openPanel() {
   if (!panel.open) panel.showModal();
 }
 function currentChat() {
-  if (isServerWorker && watch?.chat && watch.chat !== "*") return watch.chat;
   return (
     document.querySelector("[data-chat-composer][data-chat-id]")?.dataset
       .chatId || chatId
@@ -6400,21 +6392,6 @@ async function checkReturns(chat, info) {
 }
 // Fetch the authoritative mode before any automatic paid call. Never silently
 // fall back to the browser when shared storage cannot be reached.
-async function serverHeartbeat(mode, force = false) {
-  if (!isServerWorker || !serverStore) return;
-  const now = Date.now();
-  document.documentElement.dataset.chromaServerTick = String(now);
-  document.documentElement.dataset.chromaServerMode = mode;
-  if (!force && now - serverHeartbeatAt < 30000) return;
-  try {
-    await serverStore.patch({ serverWorkerStatus: {
-      at: now, mode, resultAt: serverResultAt, resultChat: serverResultChat
-    } });
-    serverHeartbeatAt = now;
-  } catch {
-    document.documentElement.dataset.chromaServerMode = "storage unavailable";
-  }
-}
 async function serverModeGate() {
   if (!serverStore) {
     serverModeLine.textContent = "Shared storage unavailable. Automatic polling paused in this build.";
@@ -6422,77 +6399,23 @@ async function serverModeGate() {
   }
   let fresh;
   try { fresh = await serverStore.get(); }
-  catch {
-    serverModeLine.textContent = "Could not verify server mode; automatic polling paused.";
-    return false;
-  }
+  catch { serverModeLine.textContent = "Could not verify server mode; automatic polling paused."; return false; }
   if (!fresh || typeof fresh !== "object") return false;
-  const control = fresh.serverRuntime || {};
-  const status = fresh.serverWorkerStatus || {};
+  const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   const active = control.enabled === true;
-  const recent = Date.now() - Number(status.at || 0) < 120000;
+  const recent = status.runtime === "node" && Date.now() - Number(status.at || 0) < 120000;
   serverModeLine.textContent = active
-    ? "Server mode: " + (recent ? status.mode || "connected" : "worker offline / no recent heartbeat") + ". Browser automatic jobs paused."
-    : "Browser mode" + (recent ? " · server worker standing by" : "");
-  if (!isServerWorker) {
-    // Invalidate the visible browser's cache only on a new completed server delivery.
-    if (active && status.resultChat && status.resultAt > lastServerRefresh) {
-      if (lastServerRefresh && currentChat() === status.resultChat) refreshChatView(status.resultChat);
-      lastServerRefresh = status.resultAt;
-    }
-    return !active;
+    ? "Server mode: " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
+    : "Browser mode" + (recent ? " · native worker standing by" : "");
+  if (active && status.resultChat && status.resultAt > lastServerRefresh) {
+    if (currentChat() === status.resultChat) refreshChatView(status.resultChat);
+    lastServerRefresh = status.resultAt;
   }
-  if (!active || !control.revision || (!Array.isArray(control.chatIds) && !control.chatId)) {
-    watch = null; workerRevision = "";
-    await serverHeartbeat("standby");
-    return false;
-  }
-  if (!fresh.config || typeof fresh.config !== "object") {
-    await serverHeartbeat("waiting for saved settings");
-    return false;
-  }
-  // Shared settings are authoritative. Keep locally pending writes until flushed.
-  serverData = { ...fresh, ...serverPending };
-  config = copyOf(serverData.config);
-  if (workerRevision !== control.revision) {
-    lastTurns.clear();
-    workerCursor = 0;
-    workerScope = [...new Set(control.chatIds || [control.chatId])].filter(Boolean);
-    workerBaselines = control.baselines || { [control.chatId]: control.baseline || "" };
-    for (const id of workerScope) lastTurns.set(id, workerBaselines[id] || "");
-    workerChatRefresh = 0;
-    workerRevision = control.revision;
-  }
-  // Discover new chats in all mode once per minute; never fan out provider calls.
-  if (control.scope === "all" && Date.now() - workerChatRefresh >= 60000) {
-    workerChatList = (await host("/chats")).filter(workerEligible);
-    const next = workerChatList.map(c => c.id);
-    for (const id of next) {
-      if (lastTurns.has(id)) continue;
-      const latest = (await recentTurns(id)).at(-1);
-      const created = Date.parse(latest?.createdAt || "");
-      // A reply made after enabling all mode is eligible, even if the chat
-      // wasn't open in any browser. Old discovered history is never replayed.
-      lastTurns.set(id, Number.isFinite(created) && created >= Number(control.enabledAt || Infinity) ? "" : latest?.id || "");
-    }
-    workerScope = next;
-    workerChatRefresh = Date.now();
-  }
-  if (!workerScope.length) { watch = null; await serverHeartbeat("no eligible chats"); return false; }
-  const id = workerScope[workerCursor++ % workerScope.length];
-  const next = { chat: id, mode: "context", session: control.revision };
-  await localStore("settings", "put", "watch", next);
-  watch = next;
-  if (!imageKey() || !textKey() || !modelFor("writer")) {
-    await serverHeartbeat("waiting for provider keys / writer");
-    return false;
-  }
-  await serverHeartbeat("monitoring " + workerScope.length + " chats");
-  return true;
+  return !active;
 }
 async function poll() {
   if (polling || serverGateBusy || busy || initializing || !alive) return;
-  if (!isServerWorker && document.visibilityState === "hidden") return;
+  if (document.visibilityState === "hidden") return;
   serverGateBusy = true;
   let allowed;
   try { allowed = await serverModeGate(); }
@@ -6520,8 +6443,7 @@ async function poll() {
       }
       warnedMissing = "";
       await linkChats(chat).catch(() => {});
-      // Existing opt-in daily tasks now run in the worker profile too.
-      // Daily deduplication is shared with browser mode.
+      // Browser-only fallback mode; shared daily markers avoid repeat photos.
       if (!await maybeDaily(w, chat)) await pollContext(w, chat);
       lastPollError=""; return;
     }
@@ -6581,10 +6503,6 @@ async function poll() {
   } finally {
     polling = false;
     pollChat = "";
-    if (isServerWorker) {
-      await flushServer().catch(() => {});
-      await serverHeartbeat(lastPollError ? "monitoring (last check failed)" : "monitoring " + workerScope.length + " chats", Boolean(serverResultAt && serverResultAt > serverHeartbeatAt));
-    }
   }
 }
 // A contextual heart for Marinara-hosted chat and gallery images. No fetch interception or changes to chat controls.
@@ -6664,9 +6582,6 @@ for(const [op,caption,title] of [["heart","♡","Use as reference"],["up","👍"
 marinara.onCleanup(() => {
   alive = false;
   lifetime.abort();
-  delete document.documentElement.dataset.chromaServerRole;
-  delete document.documentElement.dataset.chromaServerTick;
-  delete document.documentElement.dataset.chromaServerMode;
   document.removeEventListener("pointerover", hover, true);
   window.removeEventListener("scroll", hide, true);
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -6682,8 +6597,7 @@ try {
   try { const saved = await localStore("settings", "get", "activityLog"); if (Array.isArray(saved)) logLines.unshift(...saved.slice(-400)); } catch {}
   logStep("Chroma Likeness " + (manifestVersion || "") + " started");
   await loadServer();
-  if (!isServerWorker) await migrateToServer().catch(() => 0);
-  if (isServerWorker && !serverData?.config) throw Error("Waiting for saved shared configuration");
+  await migrateToServer().catch(() => 0);
   config = (await store("settings", "get", "config")) || {};
   // 2.0 is SpicyAPI-only: earlier provider keys and per-provider model choices are dropped once.
   if ((config.version || 1) < 2) {
@@ -6720,10 +6634,10 @@ try {
       note("Automatic monitoring unavailable: " + e.message);
     }
   }
-  if (!isServerWorker) await autoWatch().catch(() => {});
+  await autoWatch().catch(() => {});
   await lockedEntries();
   await loadLists(currentChat() || watch?.chat);
-  if (!isServerWorker) refreshPickers().then(maybeAutoConfigure).catch((e) => { catalogStatus.textContent = "Model lists could not load: " + e.message; });
+  refreshPickers().then(maybeAutoConfigure).catch((e) => { catalogStatus.textContent = "Model lists could not load: " + e.message; });
   const ready = imageKey() && textKey();
   note(ready ? "Ready." : "Enter your SpicyAPI key" + (textProvider() === "nanogpt" ? " and NanoGPT key" : "") + ", choose models, then save settings.");
   settings.parentElement.open = !ready;
