@@ -4,6 +4,10 @@ Updated December 16, 2026 · Client **4.5.1-server.23** · Native worker **0.3.4
 
 **Next step is staging on the installed Marinara revision.** Rebuild both the worker and the optional derived Engine image. The foreground cooldown fix runs inside the Engine. Preserve the existing Compose project name, volume, configuration and cards.
 
+## Unraid installation
+
+See [the Unraid quick start](server/UNRAID.md) for direct mode. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.23 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
+
 ## Where to resume
 
 - Develop on [server-side](https://github.com/RyuNinja00/chroma-likeness/tree/server-side). Verify the [workflow](https://github.com/RyuNinja00/chroma-likeness/actions/workflows/server-worker-check.yml) for the latest push before fast-forwarding [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test). Leave `main` at `3050c63` unless the owner approves a change.
@@ -11,7 +15,7 @@ Updated December 16, 2026 · Client **4.5.1-server.23** · Native worker **0.3.4
 - [Character and clothing feedback](https://github.com/RyuNinja00/chroma-likeness/commit/cb4eb6b9dcae0e5c7ac10c2fd51b31c23a8e1f0a) checks gallery bytes again after vision and binds new wardrobe approvals to the contributing evidence. A refusal invalidates the affected observations. Existing proposals only have a primary photo hash. Earlier approvals and ratings remain readable. Reviews and subsequent prompts can emphasize specific colors, fabrics and patterns.
 - Paired prompts map each reference to its actual owner, including a lone second-person heart on compatible providers. Seedream and Qwen preserve local edit intent across writer paraphrases. Explicit wardrobe changes suppress stale outfit guidance. The native path remains scoped to ordinary non-sexual photos.
 
-**Verified offline** on Node 24 with 200 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
+**Verified offline** on Node 24 with 205 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
 
 ## Runtime and data ownership
 

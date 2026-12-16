@@ -1,0 +1,99 @@
+# Chroma Likeness on Unraid
+
+This installs one native Docker worker next to an existing Marinara Engine. It runs without a browser, Compose, a plugin or a new listening port. Use this installer for **direct mode** with NanoGPT or Venice writing and Venice, SpicyAPI or Runware pictures. Shared scheduling and ComfyUI require the [derived Engine setup](README.md#shared-marinara-media-scheduling-and-comfyui).
+
+**Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
+
+## 1. Configure the extension
+
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.23.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
+3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
+4. Click **Save settings**. Leave monitoring off until setup passes. For a worker-only installation you can leave the extension key fields blank. Browser-only tools may need their own keys. Existing extension keys are preserved unless you edit the fields. Marinara connection credentials are separate.
+
+## 2. Install from the Unraid terminal
+
+**With the portable installer**, copy `Chroma-Unraid.sh` to a private, trusted share. If the share is named `downloads`, open Unraid’s **Terminal** and paste this command. Adjust the path if needed.
+
+```bash
+bash /mnt/user/downloads/Chroma-Unraid.sh
+```
+
+**To fetch from GitHub instead**, paste the entire block in Unraid Terminal. The private repository requires a GitHub token with read-only Contents access to this repository. Use a short-lived token. Its input is hidden and the installer does not save it. The code is fetched from the integration branch.
+
+```bash
+(
+  set +x
+  set -euo pipefail
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  read -rsp 'GitHub read token: ' ghkey
+  echo
+  printf 'Authorization: Bearer %s\n' "$ghkey" |
+    curl -qfsSL --proto '=https' --proto-redir '=https' -H @- \
+      https://api.github.com/repos/RyuNinja00/chroma-likeness/tarball/feature/picture-test \
+      -o "$work/source.tar.gz"
+  unset ghkey
+  tar -xzf "$work/source.tar.gz" -C "$work" --strip-components=1 --no-same-owner
+  bash "$work/scripts/install-unraid.sh"
+)
+```
+
+From an existing trusted checkout, run `bash scripts/install-unraid.sh` at the repository root. Docker pulls the Node base image and installs the worker dependencies during the build. No GitHub access is required by the running container.
+
+## 3. Answer the prompts and save the keys
+
+Enter the URL you use for Marinara on your LAN, including the HTTP or HTTPS scheme and published port, such as `http://192.168.1.50:7860`. Use your server’s actual IP and port. Omit any path after the port. Accept **bridge** for LAN access. If you already use a custom bridge, you can enter its name and use the Marinara container name and internal port instead. Container localhost points back to the worker. Use a trusted network or a trusted HTTPS endpoint. The default time zone is America/Los_Angeles.
+
+Press **Enter** at each unused prompt. For a secret, paste only the value, without quotes or a Bearer prefix. Typing and pasting are invisible. Press **Enter** to submit each one. Do not put credentials in shell commands, screenshots, issues or chat.
+
+| Prompt | What to supply |
+| --- | --- |
+| Marinara admin secret | Only if your Engine requires its admin secret |
+| HTTP Basic username and password | Only for HTTP Basic authentication. Provide both or leave both blank |
+| NanoGPT | Your NanoGPT API key if NanoGPT writes the prompts |
+| Venice | Your Venice key for Venice writing, pictures or optional server vision |
+| SpicyAPI | Required for direct SpicyAPI pictures even if saved in the extension. The native worker does not support SpicyAPI as a writer |
+| Runware | Only for Runware pictures |
+| Venice vision model ID | Optional exact Venice model ID with multi-image vision support for server likeness and wardrobe comparisons. Requires the Venice key |
+
+For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. Add a Venice key and vision model ID only if you want server visual learning. For **Venice writing + Venice pictures**, one Venice key covers both.
+
+The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank NanoGPT, Venice or Runware keys allow the original extension fallback. Clearing a worker key leaves any extension copy intact.
+
+The preflight checks the Marinara API, approved extension, model selection, key presence and storage. It makes no provider requests and cannot confirm a provider accepts a key. If the first preflight fails, settings are saved for correction. Fix the reported issue and repeat the installation command. On updates a failed preflight keeps the previous settings and container. If changing the server URL or network, reenter any Marinara login details.
+
+## 4. Start monitoring and manage keys
+
+After **Worker started**, choose a chat in **Server-side automatic photos** and select **Enable / update server monitoring**. If upgrading an already enabled worker, resume after verifying its heartbeat. Existing enabled monitoring can start processing jobs immediately. Provider charges can apply to normal jobs.
+
+To change keys, pause and drain the worker in Chroma, then paste the following command. Press **Enter** to keep any existing value or enter a single `-` to clear it. The manager checks the new settings and recreates the container from the same image, keeping its data. Resume monitoring afterward.
+
+```bash
+bash /mnt/user/appdata/chroma-likeness/manage.sh keys
+```
+
+For a read-only check and recent logs, run the following commands.
+
+```bash
+bash /mnt/user/appdata/chroma-likeness/manage.sh check
+docker logs --tail 30 chroma-likeness
+```
+
+To update the code or change the URL, pause and drain, back up appdata, and repeat step 2 with the new installer. The container is named `chroma-likeness`. The ledger, lock and recovery spool live in `/mnt/user/appdata/chroma-likeness/data`. Keep that directory intact. Never delete it to clear a failed startup. If replacement is interrupted and a container named `chroma-likeness-previous` exists, inspect both containers before starting either one.
+
+## Existing Compose installations
+
+Pause and drain in the extension. From your original checkout’s `server` folder, keep your original project name and Compose files. Edit the existing `.env` privately with `nano .env`. The writer variables are `CHROMA_NANOGPT_KEY` and `CHROMA_VENICE_KEY`. Direct pictures use `CHROMA_VENICE_KEY`, `CHROMA_RUNWARE_KEY` or `CHROMA_SPICYAPI_KEY`. Optional visual learning uses `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL`. In nano press Ctrl+O, Enter, then Ctrl+X. Keep the rest of your settings unchanged.
+
+```bash
+chmod 600 .env
+docker compose run --rm chroma-worker node doctor.mjs &&
+  docker compose up -d chroma-worker
+```
+
+For shared mode include `-f compose.yaml -f compose.shared.yaml` after `docker compose` in both commands, and preserve any project or environment flags you originally used. The Compose setup passes credentials as container environment values. Restrict Docker administrative access.
+
+## Build a portable installer
+
+From a trusted checkout at the desired revision, run `bash scripts/package-unraid.sh`. It produces `releases/Chroma-Unraid.sh` from committed worker sources, with a checksummed payload. Run `mkdir -p releases && sh scripts/package.sh` for the matching client ZIP in a clean checkout.

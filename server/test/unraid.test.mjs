@@ -1,0 +1,148 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {execFileSync,spawnSync} from "node:child_process";
+import {mkdtempSync,readFileSync,writeFileSync,statSync,rmSync,existsSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {loadSettings} from "../unraid-config.mjs";
+
+const root=fileURLToPath(new URL("../../",import.meta.url));
+const install=join(root,"scripts/install-unraid.sh");
+const token="fake-key-$HOME#&= \"xx\"";
+const input=(...answers)=>answers.join("\n")+"\n";
+const first=input("http://marinara:7860","localnet","","admin-test","","",token,"","image-test","","");
+const rotate=input("","","","replaced-test","","","","");
+const read=file=>readFileSync(file,"utf8");
+
+test("private loader keeps punctuation literal and rejects unknown or repeated settings",()=>{
+  const config={};
+  loadSettings("MARINARA_URL=http://m\nCHROMA_NANOGPT_KEY="+token+"\n",config);
+  assert.equal(config.CHROMA_NANOGPT_KEY,token);
+  for(const extra of ["NODE_OPTIONS=bad","PATH=bad","MARINARA_URL=bad","bad","TZ=foo\rbar"])
+    assert.throws(()=>loadSettings("MARINARA_URL=http://m\n"+extra,{}),/Invalid/);
+});
+
+function fixture(t){
+  const dir=mkdtempSync(join(tmpdir(),"chroma-unraid-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const home=join(dir,"appdata"),log=join(dir,"commands"),config=join(home,"private/settings");
+  writeFileSync(join(dir,"docker"),`#!/bin/bash
+echo "$*" >> "$TRACE"
+case "$1" in
+  ps)
+    if [[ "$*" == *compose.service* && "$COMPOSE" == 1 ]]; then echo old-chroma-worker; fi
+    if [[ "$*" == *'name=^/chroma-likeness$'* && "$OLD" == 1 ]]; then echo chroma-likeness; fi ;;
+  inspect)
+    case "$*" in
+      *Labels*) echo "$CHROMA_HOME" ;;
+      *Running*) echo true ;;
+      *) echo mock-image ;;
+    esac ;;
+  build)
+    [[ -f "$6/unraid-config.mjs" && ! -e "$6/.env" && ! -e "$6/settings" ]] || exit 8
+    echo mock-image > "$3" ;;
+  create) echo new-container ;;
+  run) if [[ "$BAD" == 1 ]]; then exit 1; fi ;;
+  start) if [[ $2 == new-container && "$FAIL_START" == 1 ]]; then exit 1; fi ;;
+esac
+`,{mode:0o700});
+  const run=(file,action,answers,env={},ok=true)=>{
+    const result=spawnSync("bash",[file,action],{cwd:root,encoding:"utf8",input:answers,
+      env:{...process.env,PATH:dir+":"+process.env.PATH,TRACE:log,CHROMA_HOME:home,...env}});
+    const trace=read(log);
+    for(const secret of [token,"admin-test","image-test","replaced-test"])
+      assert.equal((result.stdout+result.stderr+trace).includes(secret),false);
+    assert.equal(result.status===0,ok,result.stderr);
+    return trace;
+  };
+  return {dir,home,config,run,helper:join(home,"manage.sh")};
+}
+
+test("Unraid portable install, status and key rotation preserve data without exposing credentials",t=>{
+  const {dir,home,config,helper,run}=fixture(t);
+  const portable=join(dir,"Chroma-Unraid.sh");
+  execFileSync("bash",["scripts/package-unraid.sh",portable],{cwd:root});
+  const log=run(portable,"install",first);
+  assert.match(log,/--network localnet/);assert.match(log,/--restart unless-stopped/);
+  assert.match(log,/dst=\/run\/chroma,readonly/);assert.doesNotMatch(log,/--privileged|docker.sock/);
+  assert.equal(statSync(config).mode&0o777,0o600);
+  const settings={};loadSettings(read(config),settings);
+  assert.equal(settings.CHROMA_NANOGPT_KEY,token);
+  const ledger=join(home,"data/ledger.json");
+  writeFileSync(ledger,"untouched");
+  assert.match(run(helper,"check","",{OLD:"1"}),/exec chroma-likeness node doctor.mjs/);
+  const after=run(helper,"keys",rotate,{OLD:"1"});
+  assert.equal(after.match(/^build /gm).length,1);
+  assert.match(read(config),/CHROMA_NANOGPT_KEY=replaced-test/);
+  assert.match(read(config),/CHROMA_SPICYAPI_KEY=image-test/);
+  assert.equal(read(ledger),"untouched");
+  run(helper,"keys",input("","","","","","-","",""),{OLD:"1"});
+  assert.doesNotMatch(read(config),/image-test/);
+});
+test("preflight or start failure preserves the existing keys and rolls back container replacement",t=>{
+  const {config,run,helper}=fixture(t);
+  run(install,"install",first);
+  const original=read(config);
+  assert.doesNotMatch(run(helper,"keys",rotate,{OLD:"1",BAD:"1"},false),/^stop /m);
+  assert.equal(read(config),original);
+  const log=run(helper,"keys",rotate,{OLD:"1",FAIL_START:"1"},false);
+  assert.match(log,/rename chroma-likeness-previous chroma-likeness\nstart chroma-likeness/);
+  assert.equal(read(config),original);
+});
+test("Unraid refuses a Compose collision and leaves an interrupted setup unconfigured",t=>{
+  const {config,run}=fixture(t);
+  assert.doesNotMatch(run(install,"install",first,{COMPOSE:"1"},false),/^(build|create|stop) /m);
+  run(install,"install","http://marinara:7860\n",{},false);
+  assert.equal(existsSync(config),false);
+});
+test("initial failed preflight can be corrected and moving servers clears old Marinara authentication",t=>{
+  const {config,run}=fixture(t);
+  assert.doesNotMatch(run(install,"install",first,{BAD:"1"},false),/^create /m);
+  assert.match(read(config),/admin-test/);
+  run(install,"install",input("http://other:7860","","","","","","","","","",""));
+  assert.doesNotMatch(read(config),/admin-test/);
+  assert.ok(read(config).includes(token));
+});
+
+// Disposable GitHub-hosted machines only. No providers, published ports or real user data.
+if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github-hosted"){
+  test("Unraid Docker smoke test with an isolated Marinara REST fixture and a key rotation",{timeout:240000},t=>{
+    const dir=mkdtempSync(join(tmpdir(),"chroma-docker-"));
+    const home=join(dir,"appdata"),worker="chroma-likeness",network="chroma-test-"+process.pid;
+    const docker=(...args)=>execFileSync("docker",args,{encoding:"utf8",timeout:90000}).trim();
+    assert.equal(docker("ps","-a","--filter","name=^/chroma-likeness$","--format","{{.Names}}"),"");
+    docker("network","create","--internal",network);
+    t.after(()=>{
+      for(const name of [worker,worker+"-previous",network])spawnSync("docker",["rm","-f",name]);
+      spawnSync("docker",["network","rm",network]);
+      rmSync(dir,{recursive:true,force:true});
+    });
+    docker("run","-d","--name",network,"--network",network,"--network-alias","marinara",
+      "node:22-bookworm-slim","node","-e",`
+        const config={imageProvider:"spicyapi",textProvider:"nanogpt",textModels:{nanogpt:{writer:"mock"}},
+          models:{gen:"bytedance/seedream-5.5/text-to-image",edit:"bytedance/seedream-5.5/edit"}};
+        require("node:http").createServer((req,res)=>{
+          const routes={"/api/chats":[],"/api/personal-extensions/runtime/client":[{id:"test",name:"Chroma Likeness",executionMode:"full-page"}],
+            "/api/personal-extensions/test/storage":{value:{config}}};
+          res.writeHead(routes[req.url]?200:404,{"content-type":"application/json"});
+          res.end(JSON.stringify(routes[req.url]||{}));
+        }).listen(7860,"0.0.0.0");
+      `);
+    const portable=join(dir,"Chroma-Unraid.sh");
+    execFileSync("bash",["scripts/package-unraid.sh",portable],{cwd:root});
+    const run=(file,action,answers)=>{
+      const result=spawnSync("bash",[file,action],{input:answers,encoding:"utf8",timeout:145000,
+        env:{...process.env,CHROMA_HOME:home}});
+      assert.equal(result.status,0,result.stdout+result.stderr);
+    };
+    run(portable,"install",first.replace("localnet",network));
+    assert.equal(docker("inspect","-f","{{.State.Running}}",worker),"true");
+    const helper=join(home,"manage.sh");
+    run(helper,"keys",rotate);
+    run(helper,"check","");
+    assert.doesNotMatch(docker("inspect",worker),/admin-test|image-test|replaced-test|fake-key/);
+    docker("exec",worker,"node","-e","process.exit(process.env.CHROMA_NANOGPT_KEY==='replaced-test'?0:1)");
+    assert.match(docker("logs",worker),/Native Chroma worker started/);
+  });
+}

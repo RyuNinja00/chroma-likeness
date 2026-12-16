@@ -1,5 +1,7 @@
 # Native Chroma worker (experimental)
 
+**Unraid** · [Install the Docker worker and save provider keys](UNRAID.md). The standalone installer uses direct mode and preserves its appdata across upgrades.
+
 The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling and ComfyUI](#shared-marinara-media-scheduling-and-comfyui) require a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
 ## Install or upgrade
