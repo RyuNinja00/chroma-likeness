@@ -1,4 +1,4 @@
-// Read-only local recovery. No network or provider requests; no automatic replay.
+// Local recovery. No network or provider requests; no automatic replay.
 import {Ledger} from "./ledger.mjs";
 import {PhotoSpool} from "./recovery.mjs";
 import {readFile} from "node:fs/promises";
@@ -17,5 +17,11 @@ try{
   const blob=await new PhotoSpool(dir).read(id,j.spool);
   if(process.stdout.isTTY)throw Error("Redirect binary output to a file");
   process.stdout.write(Buffer.from(await blob.arrayBuffer()));
- }else throw Error("Use list or export FULL_JOB_ID");
+ }else if(action==="discard"&&/^[a-f0-9]{64}$/.test(id||"")&&process.argv.includes("--kernel-locked")&&process.argv.includes("--confirm")){
+  const j=rows.find(([key])=>key===id)?.[1];
+  if(!j)throw Error("No saved photo for that job");
+  await new PhotoSpool(dir).remove(id);
+  await l.mark(id,j.status,{spool:null,spoolDiscardedAt:Date.now()});
+  console.log("Local recovery copy discarded; job history preserved.");
+ }else throw Error("Use list, export FULL_JOB_ID, or documented locked discard command");
 }catch(e){console.error("Recovery failed:",e.code||e.message);process.exitCode=1;}
