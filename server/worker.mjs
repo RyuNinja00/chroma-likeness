@@ -137,16 +137,23 @@ export class Worker {
     }
     return count;
   }
-  async heartbeat(ext,mode) {
+  async nativeBusy(chatId){
+    if(!this.api.generationStatus)return false; // injected test adapter only
+    const status=await this.api.generationStatus(chatId);
+    return status.active||status.translating;
+  }
+  async heartbeat(ext,mode,extra={}) {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
-    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length}}});
+    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
-    if(c.paused===true){await this.heartbeat(ext,"paused (server owns automatic jobs)");return;}
+    if(c.paused===true){await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now()});return;}
+    const storageBytes=Buffer.byteLength(JSON.stringify(s));
+    if(storageBytes>=850000){await this.heartbeat(ext,"storage near limit; new jobs paused",{storageBytes});return;}
     let cfg;
     try{cfg=this.providers.validate(s.config||{});}catch(e){await this.heartbeat(ext,e.message);return;}
     const chats=scopeChats(await this.api.chats(),c);
@@ -156,7 +163,12 @@ export class Worker {
     const chat=manual?.chat||nextChat(chats,this.lastChatId);
     if(!manual)this.lastChatId=chat.id;
     const finishManual=async(status)=>{
-      if(manual)await this.api.patch(ext,{["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
+      if(manual){
+        const fresh=await this.api.storage(ext), key="serverManual/"+chat.id;
+        if(fresh[key]?.id!==manual.req.id||fresh[key]?.revision!==manual.req.revision)return;
+        // Keep a small receipt, not the submitted scene, after completion.
+        await this.api.patch(ext,{[key]:{id:manual.req.id,kind:manual.req.kind||"context",revision:manual.req.revision,at:manual.req.at},["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
+      }
     };
     if(manual?.cancelled){await finishManual("cancelled");return;}
     if(manual?.expired){await finishManual("expired");return;}
@@ -194,6 +206,7 @@ export class Worker {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id].status);await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
+    if(await this.nativeBusy(chat.id)){await this.heartbeat(ext,"waiting for Marinara generation to finish");return;}
     const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
     if(used>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:direct?"scene":manual?"manual":reply?"reply":"daily"})) {
@@ -223,6 +236,7 @@ export class Worker {
       if(!p){await this.ledger.mark(id,"skipped");return;}
       const beforeImage=await this.control(ext,c.revision);
       if(!beforeImage||(manual&&beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id)){await this.ledger.mark(id,"cancelled");return;}
+      if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(this.spool)await this.spool.capacity();
       await this.ledger.mark(id,"generating");
       await this.heartbeat(ext,"generating image");
@@ -254,7 +268,7 @@ export class Worker {
         for(const person of pictured){
           const key="photos/"+person;
           const list=Array.isArray(fresh[key])?fresh[key]:[];
-          patch[key]=[{path:row.url,id:row.id,caption:p.prompt,chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80);
+          patch[key]=[{path:row.url,id:row.id,caption:p.prompt.slice(0,300),chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80);
         }
         if(p.outfits&&Object.keys(p.outfits).length){
           const stateKey="state/"+chat.id, before=fresh[stateKey]||{};
