@@ -1,9 +1,7 @@
-FROM mcr.microsoft.com/playwright:v1.58.2-noble
+FROM node:22-bookworm-slim
 WORKDIR /opt/chroma
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
-COPY *.mjs ./
-RUN mkdir -p /data/profile && chown -R pwuser:pwuser /data /opt/chroma
-USER pwuser
-ENV NODE_ENV=production PROFILE_DIR=/data/profile
+COPY package.json *.mjs ./
+RUN mkdir -p /data && chown -R node:node /data /opt/chroma
+USER node
+ENV NODE_ENV=production DATA_DIR=/data
 CMD ["node","worker.mjs"]
