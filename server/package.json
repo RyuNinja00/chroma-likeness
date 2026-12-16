@@ -9,6 +9,7 @@
     "probe": "node probe.mjs",
     "status": "node status.mjs",
     "doctor": "node doctor.mjs",
-    "compatibility": "node compatibility.mjs"
+    "compatibility": "node compatibility.mjs",
+    "wardrobe": "node wardrobe.mjs"
   }
 }
