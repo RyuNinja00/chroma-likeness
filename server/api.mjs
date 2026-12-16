@@ -61,6 +61,16 @@ export class Marinara {
     const unique=[...new Map(pages.map(m=>[m.id,m])).values()];
     return {messages:unique,complete};
   }
+  async findMessage(id,predicate,{pageSize=64,maxPages=5}={}){
+    let before=null;
+    for(let i=0;i<maxPages;i++){
+      const page=await this.page(id,pageSize,before);
+      const found=page.find(predicate);if(found)return found;
+      if(page.length<pageSize)return null;
+      before=page[0];
+    }
+    return null;
+  }
   character(id) { return this.request("/api/characters/" + enc(id)); }
   async upload(id, image, model, prompt) {
     const f = new FormData();
@@ -90,15 +100,16 @@ export class Marinara {
     if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId && parse(m.extra)?.attachments?.some(a=>a.url===row.url))) return;
     if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId)) throw new Error("Conflicting delivery marker");
     if (chat.mode !== "conversation" && reply) {
-      const target = turns.find(m => m.id === reply.id);
+      const target = turns.find(m => m.id === reply.id) || await this.findMessage(chat.id,m=>m.id===reply.id);
       if (!target) throw new Error("Target reply missing; picture retained in gallery");
+      if(target.content!==reply.content)throw new Error("Target reply changed; picture retained in gallery");
       const old = parse(target.extra) || {};
       if (old.attachments?.some(a=>a.type==="image")) throw new Error("Reply already has an image; picture retained in gallery");
       await this.request(path + "/" + enc(target.id) + "/extra","PATCH",{...extra,attachments:[...(old.attachments || []),attachment]});
     } else {
       await this.request(path,"POST",{role:"assistant",characterId:person,content:"",extra:{...extra,attachments:[attachment]}});
     }
-    const confirmed = (await this.turns(chat.id,60)).some(m => parse(m.extra)?.chromaServerJob === jobId && parse(m.extra)?.attachments?.some(a=>a.url===row.url));
+    const confirmed = await this.findMessage(chat.id,m=>parse(m.extra)?.chromaServerJob===jobId&&parse(m.extra)?.attachments?.some(a=>a.url===row.url));
     if (!confirmed) throw new Error("Delivery unconfirmed; inspect gallery before retrying");
   }
 }
