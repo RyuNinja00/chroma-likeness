@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.19";
+const manifestVersion = "4.5.1-server.20";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3316,6 +3316,18 @@ button(serverSection, "Disable server monitoring (return to browser)", async () 
   serverModeLine.textContent = "Browser mode selected.";
   note("Server monitoring disabled. Re-enable contextual photos in this browser if needed.");
 });
+const likenessRoute=label(serverSection,"Gallery likeness ratings for this session",node("select"));
+options(likenessRoute,[["browser","Existing gallery behavior"],["worker","Learn on server from solo worker photos"]]);
+const likenessReceipt=node("small");
+serverSection.append(node("small","Server ratings compare the heart with a new solo worker photo. Confirm each comparison. The worker can finish after you close this tab."),likenessReceipt);
+let lastLikenessReceipt="";
+button(serverSection,"Cancel queued likeness comparison",async()=>{
+  const chat=chatId,shared=await serverStore?.get(),vote=shared?.["serverLikeness/"+chat];
+  if(!vote?.id||vote.revision!==shared.serverRuntime?.revision||shared["serverLikenessResult/"+chat]?.id===vote.id)
+    throw Error("No pending comparison in this chat.");
+  await serverStore.patch({["serverLikenessCancel/"+chat]:{id:vote.id}});
+  note("Cancellation requested. A comparison already submitted may still incur a charge.");
+});
 const nativeWardrobeBox=section("Server wardrobe administration");
 nativeWardrobeBox.append(node("small","Select a chat and character in the normal selector. Pause and drain the native worker before making changes. Only learning actions send photos to Venice for analysis."));
 const nativeWardrobeStatus=node("small","Load the selected character's wardrobe.");
@@ -3371,6 +3383,9 @@ function refreshNativeRefs(item){
    item?.nativeConditioning?"Approved clothing image enabled for "+item.nativeConditioning.provider+".":"",
    item?.nativeOutfitHistory?.length?"Previous description · "+item.nativeOutfitHistory[0].description:"",
    proposal?"Original · "+proposal.previous+"\nProposed · "+proposal.description+"\nPositive gallery image · "+proposal.galleryId:"No pending correction.",
+   proposal?.summary?proposal.summary.positive+" positive · "+proposal.summary.negative+" poor · "+proposal.summary.newPhotos+" newly analyzed":"",
+   proposal?.summary?.disagreements?.length?"Check conflicting details · "+proposal.summary.disagreements.join(", "):"",
+   proposal?.summary?.emphasis?.length?"Details to reinforce · "+proposal.summary.emphasis.map(e=>e.category+" ("+e.count+")").join(", "):"",
    comparison?"Only in the target · "+traits(comparison.onlyTarget)+"\nOnly in the "+(comparison.rating==="down"?"poor":"second positive")+" example · "+traits(comparison.onlyExample):""
  ].filter(Boolean).join("\n");
  const lib=item?.nativeOutfitReferences||{},rows=Array.isArray(lib.items)?lib.items:[];
@@ -3432,7 +3447,7 @@ async function queueWardrobe(actionName){
   const key=nativeWardrobeItems.value,isRef=actionName.startsWith("reference-");
   const latest=actionName==="learn-latest";
   if(latest)actionName="rate-learn";
-  const visual=["learn","rate-learn","approve","approve-photo","reject","stop-conditioning"].includes(actionName);
+  const visual=["learn","learn-batch","rate-learn","refresh-learning","restore-description","forget-learning","approve","approve-photo","reject","stop-conditioning"].includes(actionName);
   if((visual||isRef||["edit","remove","wear"].includes(actionName))&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
   if(actionName==="remove"&&!window.confirm("Remove the selected saved outfit? Existing gallery pictures are not deleted."))return;
   let refId=nativeRefItems.value;
@@ -3447,7 +3462,7 @@ async function queueWardrobe(actionName){
   if(visual){
     const item=loaded.items.find(row=>row.key===key),lib=item.nativeOutfitReferences,proposal=item.nativeProposal;
     Object.assign(extra,{key,confirm:true});
-    if(actionName==="learn"||actionName==="rate-learn"){
+    if(actionName==="learn"||actionName==="learn-batch"||actionName==="rate-learn"||actionName==="refresh-learning"){
       const local=(lib?.items||[]).filter(r=>r.chatId===chat).map(r=>({...r}));
       if(latest){
         const photo=shared["photos/"+person]?.find(r=>r.chat===chat&&r.outfitKey===key);
@@ -3462,8 +3477,17 @@ async function queueWardrobe(actionName){
       const rated=local.find(r=>r.id===refId),good=local.find(r=>r.id===lib?.preferredId&&r.rating==="up")||local.find(r=>r.rating==="up");
       if(!rated||rated.rating==="unrated"||!good)throw Error("Select a rated photo from this chat. A poor example needs a separate positive reference.");
       const examples=good===rated?[good]:[good,rated];
-      if(!window.confirm("Confirm the rating and any new outfit link. Each image must show one fully clothed adult in an ordinary setting. Send the full gallery photo(s) to Venice for one paid clothing comparison? Only a proposal will be created.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
+      if(actionName==="learn-batch")examples.push(...local.filter(r=>r.rating!=="unrated"&&!examples.includes(r)).slice(0,4-examples.length));
+      const requestText=actionName==="refresh-learning"?"Reanalyze both the target and any comparison photo.":"Reuse saved observations and analyze new or changed photos.";
+      if(!window.confirm(requestText+" Confirm the rating and any new link. Each image must show one fully clothed adult in an ordinary setting. Allow one paid Venice request with the full photos if needed? Review changes before applying them.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
       Object.assign(extra,{referenceId:refId,rating:rated.rating,evidence:examples.map(r=>[r.id,r.galleryId,r.rating])});
+    }else if(actionName==="restore-description"){
+      const prior=item.nativeOutfitHistory?.[0];
+      if(!prior)throw Error("No previous learned description is available.");
+      if(!window.confirm("Restore “"+prior.description+"”? This removes the current proposal and stops approved photo reuse."))return;
+      Object.assign(extra,{historyAt:prior.at,outfit:prior.description,currentDescription:item.outfit});
+    }else if(actionName==="forget-learning"){
+      if(!window.confirm("Clear this chat’s saved clothing observations and stop this outfit’s prompt guidance and photo reuse? Its ratings, description and history stay saved."))return;
     }else if(actionName==="stop-conditioning"){
       if(!window.confirm("Stop using the approved clothing photo for this outfit?"))return;
     }else{
@@ -3491,8 +3515,8 @@ for(const [actionName,labelText] of [["save","Save new outfit"],["edit","Save se
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 for(const [actionName,labelText] of [["reference-add","Link gallery clothing reference"],["reference-prefer","Mark preferred reference"],["reference-clear-preferred","Clear preferred reference"],["reference-rate","Save reference rating"],["reference-note","Save reference note"],["reference-remove","Remove reference link"],["reference-audit","Check reference availability"],["reference-prune","Remove missing gallery links"]])
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
-nativeWardrobeBox.append(node("small","Clothing learning uses one positive photo, optionally compared with the selected photo. Prefer a good reference to choose the target. Refresh after the worker finishes."),nativeReview);
-for(const [actionName,labelText] of [["learn-latest","Rate latest solo outfit photo and learn"],["rate-learn","Save rating and learn"],["learn","Learn from saved rating"],["approve","Approve description only"],["approve-photo","Approve and use positive photo"],["reject","Dismiss proposal"],["stop-conditioning","Stop using clothing photo"]])
+nativeWardrobeBox.append(node("small","Learning combines analyzed ratings for this outfit in this chat. A preferred positive sets the target. Poor examples highlight mismatches only. Refresh after the worker finishes."),nativeReview);
+for(const [actionName,labelText] of [["learn-latest","Rate latest solo outfit photo and learn"],["rate-learn","Save rating and learn"],["learn","Learn from saved rating"],["learn-batch","Compare up to four rated photos"],["refresh-learning","Reanalyze selected photos"],["approve","Approve description only"],["approve-photo","Approve and use positive photo"],["reject","Dismiss proposal"],["stop-conditioning","Stop using clothing photo"],["restore-description","Restore previous description"],["forget-learning","Forget clothing observations"]])
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 const settings = section("Settings and diagnostics", true);
 settings.append(node("small","In native server mode ComfyUI uses the worker’s shared Marinara connection. The local ComfyUI address below applies to browser jobs."));
@@ -6267,7 +6291,7 @@ function unpackProfile(profile) {
   const info=profile.learning?.[a.revision] || {};
   return {url:a.url,revision:a.revision,blob:new Blob([Uint8Array.from(atob(a.bytes),c=>c.charCodeAt(0))],{type:a.mime}),
     manual:info.manual, features:info.features || undefined,traits:info.traits||"",
-    votes:Object.fromEntries(Object.entries(profile.ratings||{}).filter(([k,v])=>imgPath(k) && v && ["up","down"].includes(v.direction) && Array.isArray(v.keys))),
+    votes:Object.fromEntries(Object.entries(profile.ratings||{}).filter(([k,v])=>imgPath(k) && v && (v.anchorRevision==null||v.anchorRevision===a.revision) && ["up","down"].includes(v.direction) && Array.isArray(v.keys))),
     extras:(Array.isArray(profile.extras)?profile.extras:[]).filter(e=>e && typeof e.bytes==="string" && e.bytes.length<=4*1024*1024 && /^image\/(png|jpeg|webp|gif|avif)$/i.test(e.mime) && e.url!==a.url).slice(0,2)
       .map(e=>({url:e.url,blob:new Blob([Uint8Array.from(atob(e.bytes),c=>c.charCodeAt(0))],{type:e.mime})}))};
 }
@@ -6365,18 +6389,34 @@ async function describeReference(id, ref) {
   const traits=Object.values(features).join(". ");
   await updateReference(id,ref,r=>({...r,features, traits:r.manual?r.traits:traits}));
 }
+async function queueLikeness(person,ref,path,direction){
+  const shared=await serverStore?.get(),control=shared?.serverRuntime;
+  if(!control?.enabled||control.paused||control.protocol!=="native-v1")throw Error("Resume native monitoring to queue a comparison.");
+  if(!shared.serverWorkerStatus?.likenessLearning)throw Error("Configure the worker Venice key and vision model first.");
+  const entry=shared["photos/"+person]?.find(x=>x.path===path&&x.chat===chatId);
+  if(!entry?.learnId||entry.anchorRevision!==ref.revision)throw Error("Choose a new solo server photo made with this heart in the selected chat (up to 4 MiB).");
+  const chat=entry.chat,key="serverLikeness/"+chat,pending=shared[key];
+  if(control.scope!=="all"&&!control.chatIds?.includes(chat))throw Error("Chat outside worker scope.");
+  if(pending?.revision===control.revision&&pending.id!==shared["serverLikenessResult/"+chat]?.id)throw Error("Wait for the previous comparison to finish.");
+  if(!window.confirm("Send the full heart and solo photo to Venice for up to one paid vision call? Both must show a fully clothed fictional adult in an ordinary setting. The rating will reinforce "+(direction==="up"?"matching":"differing")+" features in future photos."))return;
+  await serverStore.patch({[key]:{id:uid(),at:Date.now(),revision:control.revision,person,jobId:entry.learnId,
+    galleryId:entry.id,anchorRevision:ref.revision,previous:ref.votes[path]?.direction||null,direction,confirm:true}});
+  note("Likeness feedback queued. Check Server-side automatic photos for the result.");
+}
 async function rate(row,direction,id=characterSelect.value) {
   if(!id)throw Error("Choose the pictured character first.");
   const ref=await cardReference(id);
   if(!ref)throw Error("Heart a reference for this character first.");
   const path=imgPath(row.url);if(!path)throw Error("Unsupported image address.");
   if(path===ref.url)throw Error("Rate a follow-up picture against this reference.");
+  if(likenessRoute.value==="worker"&&ref.votes?.[path]?.direction!==direction)
+    return queueLikeness(id,ref,path,direction);
   if(ref.votes?.[path]?.direction===direction){
     await updateReference(id,ref,r=>{const votes={...r.votes};delete votes[path];return {...r,votes};});
     note("Rating removed.");return;
   }
   if(!modelFor("vision")){
-    await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys:[]}}}));
+    await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys:[],anchorRevision:ref.revision}}}));
     await autoShare(id);
     note("Rating saved. Choose a vision model in Settings to learn which features to reinforce.");return;
   }
@@ -6386,7 +6426,7 @@ async function rate(row,direction,id=characterSelect.value) {
     ' between the two? Choose up to three from face, eyes, nose, hair, skin, build. Ignore lighting, expression, pose and clothing. Never invent a hidden feature. Return {"keys":[]} if uncertain, otherwise put only the chosen keys in that array.');
   if(!Array.isArray(result?.keys))throw Error("The vision model did not return a comparison. Rating was not saved.");
   const keys=[...new Set(result.keys.filter(k=>traitKeys.includes(k)))].slice(0,3);
-  await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys}}}));
+  await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys,anchorRevision:ref.revision}}}));
   await autoShare(id);
   note(keys.length?"Rating saved. Reference features to reinforce: "+keys.join(", ")+".":"Rating saved. No clear feature difference or match identified.");
 }
@@ -6716,6 +6756,17 @@ async function serverModeGate() {
     const reset=fresh["serverReset/"+id], resetResult=fresh["serverResetResult/"+id];
     if(reset?.revision===control.revision)lines.push("Backlog reset: "+(resetResult?.id===reset.id?resetResult.status:"queued"));
     serverJobLine.textContent=lines.join("\n");
+    const vote=fresh["serverLikeness/"+chatId],receipt=fresh["serverLikenessResult/"+chatId];
+    likenessReceipt.textContent="";
+    if(vote?.revision===control.revision){
+      const complete=receipt?.id===vote.id;
+      likenessReceipt.textContent=complete?"Likeness · "+receipt.status+(receipt.keys?.length?" · "+receipt.keys.join(", "):""):"Likeness comparison pending";
+      if(complete&&lastLikenessReceipt!==receipt.id){
+        lastLikenessReceipt=receipt.id;
+        refCache.delete(vote.person);
+        if(receipt.status==="saved"&&panel.open&&characterSelect.value===vote.person)paint().catch(()=>{});
+      }
+    }
     const wardrobeReq=fresh["serverWardrobe/"+chatId],wardrobeResult=fresh["serverWardrobeResult/"+chatId];
     if(wardrobeReq?.revision===control.revision&&wardrobeReq.person===characterSelect.value){
       nativeWardrobeStatus.textContent=wardrobeResult?.id===wardrobeReq.id?"Wardrobe: "+wardrobeResult.status+(wardrobeResult.detail?" · "+wardrobeResult.detail:"")+"; refresh list.":"Wardrobe maintenance queued; keep paused.";

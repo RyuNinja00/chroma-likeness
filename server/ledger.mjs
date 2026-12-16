@@ -73,6 +73,7 @@ export class Ledger {
     const since=now-86400000;
     let claims=0,text=0,image=0;
     for(const j of Object.values(this.state.jobs)){
+      if(j.kind==="clothing-reuse"||j.kind==="likeness-reuse")continue;
       if(Number(j.at)>since)claims++;
       // Older ledgers did not record submission timestamps; count their recent
       // claims conservatively until they age out of the rolling window.

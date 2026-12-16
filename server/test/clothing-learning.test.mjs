@@ -108,6 +108,8 @@ test("review rejects edited descriptions, altered drafts and changed ratings",()
 test("approval does not transmit missing, foreign, duplicate or unconfirmed photos",()=>fixture(async({records,run,calls,item})=>{
   assert.equal((await run("rate-learn",{confirm:false})).status,"needs-review");assert.equal(item.nativeOutfitReferences.items[1].rating,"unrated");
   assert.equal((await run("rate-learn",{evidence:[]})).status,"needs-review");
+  assert.equal(item.nativeOutfitReferences.items[1].rating,"unrated");
+  item.nativeOutfitReferences.items[1].rating="down";
   records.push(records[0]);await run("learn");records.pop();
   records[0].url="https://elsewhere/api/gallery/file/a/g.png";await run("learn");
   records.shift();await run("learn");assert.equal(calls.length,0);
@@ -146,4 +148,118 @@ test("latest native solo photo can be filed, rated and compared in one action",(
   assert.equal((await run("rate-learn",opts)).status,"done");
   assert.equal(calls.length,1);assert.equal(item.nativeOutfitReferences.items.at(-1).rating,"down");
   assert.equal(item.nativeProposal.description,"blue solid wool coat");
+}));
+
+test("repeated reviews reuse saved observations after restart even at quota",()=>fixture(async f=>{
+  const {ledger,run,learning,calls,item}=f;
+  await run("rate-learn");
+  const disk=new Ledger(ledger.dir);await disk.init();ledger.state=disk.state;
+  learning.limits.text=1;
+  assert.equal((await run("learn")).status,"done");assert.equal(item.nativeProposal.summary.newPhotos,0);
+  assert.equal((await run("refresh-learning")).status,"needs-review");
+  assert.deepEqual(ledger.usage(),{claims:1,text:1,image:0});assert.equal(calls.length,1);
+  learning.limits.text=2;
+  assert.equal((await run("refresh-learning")).status,"done");assert.equal(calls.length,2);
+  assert.equal(item.nativeProposal.summary.negative,1);
+  assert.deepEqual(item.nativeProposal.summary.emphasis,[{category:"coat",count:1}]);
+}));
+
+test("one additional rating sends only new bytes and folds in prior good and poor examples",()=>fixture(async f=>{
+  const {run,item,calls,api,learning,records}=f;
+  await run("rate-learn");
+  item.nativeOutfitReferences.items.push({id:"third",chatId:"a",galleryId:"g3",rating:"up",note:""});
+  records.push({id:"g3",url:"/api/gallery/file/a/third.png"});
+  const old=api.fetcher;
+  api.fetcher=async(url,init)=>url.endsWith("third.png")?new Response(bytes(3),{headers:{"content-type":"image/png"}}):old(url,init);
+  learning.fetcher=async(url,init)=>{
+    calls.push(JSON.parse(init.body));
+    return response({approved:true,photos:[{garments:[color("green")]}]});
+  };
+  assert.equal((await run("learn",{referenceId:"third",evidence:[evidence[0],["third","g3","up"]]})).status,"done");
+  assert.deepEqual(calls[1].messages[1].content.filter(s=>s.image_url).map(s=>s.image_url.url),[photo(3)]);
+  assert.equal(item.nativeProposal.summary.positive,2);assert.equal(item.nativeProposal.summary.negative,1);
+  assert.equal(item.nativeProposal.description,"blue solid wool coat");
+  assert.deepEqual(item.nativeProposal.summary.disagreements,["coat color"]);
+  item.nativeOutfitReferences.items[2].rating="unrated";
+  await run("learn");assert.equal(item.nativeProposal.summary.positive,1);
+}));
+
+test("description-only approval conditions generation and restore updates the worn selection",()=>fixture(async f=>{
+  const {run,control,shared,ledger,item,api}=f;
+  await run("rate-learn");await run("approve");
+  control.paused=false;
+  shared["serverManual/a"]={id:"m",revision:"r",at:Date.now(),kind:"scene",scene:"Outside",characterIds:["p"]};
+  api.upload=async()=>({id:"g",url:"/api/gallery/file/a/g.png"});api.deliver=async()=>{};
+  let request;
+  const worker=new Worker(api,ledger,{profile,validate:()=>({imageProvider:"venice",gen:"gen"}),
+    plan:async()=>({characterId:"p",prompt:"Outside"}),
+    image:async(...args)=>{request=imageRequest(...args);return {blob:new Blob([bytes(1)]),model:"gen"};}});
+  await worker.tick();
+  assert.deepEqual(request.references,[]);assert.match(request.prompt,/blue solid wool coat/);assert.match(request.prompt,/coat details/);
+  assert.doesNotMatch(request.prompt,/red solid/);
+  control.paused=true;await worker.tick();
+  const opts={historyAt:item.nativeOutfitHistory[0].at,outfit:"Old coat",currentDescription:item.outfit};
+  assert.equal((await run("restore-description",{...opts,historyAt:0})).status,"needs-review");
+  assert.equal((await run("restore-description",opts)).status,"done");
+  assert.equal(item.outfit,"Old coat");assert.equal(item.nativeGuidance,null);
+  assert.equal(shared["state/a"].outfits.p,"Old coat");assert.equal(item.nativeOutfitHistory.length,0);
+}));
+
+test("forget clears stored observations and stops conditioning without losing votes or history",()=>fixture(async({run,ledger,item,calls})=>{
+  await run("rate-learn");await run("approve",{conditionProvider:"venice"});
+  assert.equal((await run("forget-learning")).status,"done");
+  assert.deepEqual(ledger.state.clothingMemory,{});assert.equal(item.nativeConditioning,null);assert.equal(item.nativeGuidance,null);
+  assert.equal(item.nativeOutfitHistory[0].description,"Old coat");assert.equal(item.nativeOutfitReferences.items[1].rating,"down");
+  await run("learn");assert.equal(calls.length,2);
+}));
+
+test("a changed source or vision model invalidates only affected observations",()=>fixture(async({run,api,learning,item})=>{
+  await run("rate-learn");
+  const old=api.fetcher;
+  api.fetcher=async(url,opts)=>url.endsWith("b.png")?new Response(bytes(4),{headers:{"content-type":"image/png"}}):old(url,opts);
+  const counts=[];
+  learning.fetcher=async(url,opts)=>{
+    const count=JSON.parse(opts.body).messages[1].content.filter(s=>s.image_url).length;
+    counts.push(count);return response({...payload,photos:payload.photos.slice(-count)});
+  };
+  await run("learn");assert.equal(item.nativeProposal.summary.newPhotos,1);
+  learning.config={...config,vision:"another"};
+  await run("learn");assert.deepEqual(counts,[1,2]);
+}));
+
+test("consensus requires independent positive evidence, preserves preferred traits and ignores negative-only garments",async()=>{
+  const {summarize}=await import("../clothing-memory.mjs");
+  const sample=(rating,...garments)=>({rating,garments});
+  const hat={...color("brown"),category:"hat"};
+  const rows=[sample("up",color("unknown")),sample("up",color("green"),hat),
+    sample("up",color("green"),hat),sample("down",color("blue"),{...hat,category:"bag"})];
+  assert.equal(summarize(rows,true).description,"green solid wool coat; brown solid wool hat");
+  rows[0]=sample("up",color("red"));
+  assert.match(summarize(rows,true).description,/red solid/);
+  assert.match(summarize(rows,false).description,/green solid/);
+  assert.doesNotMatch(summarize(rows).description,/bag/);
+});
+
+test("batch confirms the exact set, compares four in one call and excludes unrated photos",()=>fixture(async f=>{
+  const {records,api,item,run,learning,ledger}=f;
+  const lib=item.nativeOutfitReferences;
+  lib.items[1].rating="down";
+  for(let i=3;i<=6;i++){
+    lib.items.push({id:"r"+i,chatId:"a",galleryId:"g"+i,rating:i===4?"unrated":"up",note:""});
+    records.push({id:"g"+i,url:"/api/gallery/file/a/g"+i+".png"});
+  }
+  const get=api.fetcher;api.fetcher=async(url,opts)=>{
+    const match=url.match(/g(\d)\.png$/);
+    return match?new Response(bytes(Number(match[1])),{headers:{"content-type":"image/png"}}):get(url,opts);
+  };
+  let sent=[];
+  learning.fetcher=async(url,opts)=>{
+    sent=JSON.parse(opts.body).messages[1].content.filter(s=>s.image_url).map(s=>s.image_url.url);
+    return response({...payload,photos:[...payload.photos,payload.photos[0],payload.photos[0]]});
+  };
+  assert.equal((await run("learn-batch")).status,"needs-review");assert.equal(sent.length,0);
+  await run("learn-batch",{evidence:[...evidence,["r3","g3","up"],["r5","g5","up"]]});
+  assert.deepEqual(sent,[1,2,3,5].map(photo));
+  assert.equal(item.nativeProposal.summary.positive,3);assert.equal(item.nativeProposal.summary.negative,1);
+  assert.equal(ledger.usage().text,1);
 }));

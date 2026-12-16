@@ -24,7 +24,7 @@ export async function processWardrobeRequest(api,ledger,ext,shared,control,opera
    try{
     const result=await operate(api,{chatId,person:req.person,action:req.action,key:req.key,title:req.title,outfit:req.outfit,confirm:req.confirm===true,referenceId:req.referenceId,galleryId:req.galleryId,rating:req.rating,note:req.note,
       learning:learning&&{...learning,ledger,jobId:jobKey("learn",hash)},proposalId:req.proposalId,evidence:req.evidence,
-      conditionProvider:req.conditionProvider,expected:{revision:req.revision,pauseToken:req.pauseToken,id:req.id,storageKey:key}});
+      conditionProvider:req.conditionProvider,historyAt:req.historyAt,currentDescription:req.currentDescription,expected:{revision:req.revision,pauseToken:req.pauseToken,id:req.id,storageKey:key}});
     const detail=learningActions.has(req.action)||["audit","repair","reference-audit","reference-prune"].includes(req.action)?String(result?.status||"completed").slice(0,80):"Completed";
     record=await ledger.maintenanceReceipt(hash,{...base,status:"done",detail});
    }catch(e){

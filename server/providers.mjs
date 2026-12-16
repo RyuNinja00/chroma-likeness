@@ -24,43 +24,46 @@ export function validate(config, env=process.env) {
   // The current client retired new locked-photo generation; ignore stale legacy lock settings.
   return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto"};
 }
-const traitKeys=["face","eyes","nose","hair","skin","build"];
+export const traitKeys=["face","eyes","nose","hair","skin","build"];
 const clean=(x,n)=>typeof x==="string"?x.trim().slice(0,n):"";
 const validReference=x=>typeof x?.bytes==="string"&&x.bytes.length<=4*1024*1024&&/^image\/(png|jpeg|webp)$/i.test(x.mime)&&/^[A-Za-z0-9+/]+={0,2}$/.test(x.bytes);
 const ordinaryOutfit=x=>typeof x==="string"&&x.trim().length>=4&&!/\b(?:nude|naked|lingerie|underwear|topless|undressed)\b/i.test(x);
 function traitsFrom(p){
   const info=p?.learning?.[p?.anchor?.revision]||{}, totals=Object.fromEntries(traitKeys.map(k=>[k,0]));
   for(const vote of Object.values(p?.ratings||{})){
+    if(vote?.anchorRevision!=null&&vote.anchorRevision!==p?.anchor?.revision)continue;
     if(!["up","down"].includes(vote?.direction)||!Array.isArray(vote.keys))continue;
-    for(const k of vote.keys)if(traitKeys.includes(k))totals[k]+=vote.direction==="down"?2:1;
+    for(const k of new Set(vote.keys))if(traitKeys.includes(k))totals[k]+=vote.direction==="down"?2:1;
   }
-  const focus=traitKeys.filter(k=>totals[k]).sort((a,b)=>totals[b]-totals[a]).slice(0,3).map(k=>!info.manual&&typeof info.features?.[k]==="string"?k+": "+clean(info.features[k],100):k);
-  return [clean(info.traits,600),focus.length?"Match reference details: "+focus.join("; "):""].filter(Boolean).join(". ").slice(0,900);
+  const labels=traitKeys.filter(k=>totals[k]).sort((a,b)=>totals[b]-totals[a]).slice(0,3);
+  const focus=labels.map(k=>!info.manual&&typeof info.features?.[k]==="string"?k+": "+clean(info.features[k],100):k);
+  return {focus:labels,traits:[clean(info.traits,600),focus.length?"Match reference details: "+focus.join("; "):""].filter(Boolean).join(". ").slice(0,900)};
 }
-function closetEntries(map){
+function closetEntries(map,worn){
   return Object.entries(map||{}).filter(([key,v])=>/^o[a-z0-9]+$/i.test(key)&&ordinaryOutfit(v?.outfit))
     .map(([key,v])=>({key,title:clean(v.title,60),outfit:clean(v.outfit,600),auto:v.auto===true,at:Number(v.at)||0}))
-    .sort((a,b)=>Number(a.auto)-Number(b.auto)||b.at-a.at).slice(0,40);
+    .sort((a,b)=>Number(b.key===worn)-Number(a.key===worn)||Number(a.auto)-Number(b.auto)||b.at-a.at).slice(0,40);
 }
-export function profile(card,slot=null) {
+export function profile(card,slot=null,worn={}) {
   const raw=parse(card.data)||{}, c=raw.data??raw, ext=c.extensions||{};
   const friend=slot&&ext.chromaLikenessFriends?.[slot];
   if(slot&&(!/^f[a-z0-9]+$/.test(slot)||typeof friend?.name!=="string"))throw new Error("Unknown recurring friend");
   const p=slot?friend.profile:ext.chromaLikenessProfile, a=p?.anchor;
   if(a&&(!validReference(a)||p.version!==1))throw new Error("Unsupported saved likeness reference");
-  return {id:slot?card.id+"~friend~"+slot:card.id,...(slot?{owner:card.id}:{}),
+  const id=slot?card.id+"~friend~"+slot:card.id;
+  return {id,...(slot?{owner:card.id}:{}),
     name:clean(slot?friend.name:c.name||card.name||"Character",100),
     appearance:clean(slot?friend.appearance||friend.description:(ext.imageAppearanceEnabled&&ext.imageAppearance)||ext.appearance||c.appearance||c.description,1000),
-    traits:traitsFrom(p),closet:closetEntries(slot?friend.closet:ext.chromaLikenessCloset),
+    ...traitsFrom(p),anchorRevision:a?.revision,closet:closetEntries(slot?friend.closet:ext.chromaLikenessCloset,worn[id]),
     refs:a?[a,...(Array.isArray(p.extras)?p.extras.filter(validReference).slice(0,2):[])].map(x=>"data:"+x.mime+";base64,"+x.bytes):[]};
 }
-export function profiles(card,base=profile){
+export function profiles(card,base=profile,worn={}){
   const raw=parse(card.data)||{}, c=raw.data??raw;
   const slots=Object.entries(c.extensions?.chromaLikenessFriends||{}).filter(([k,v])=>/^f[a-z0-9]+$/.test(k)&&typeof v?.name==="string").slice(0,12);
-  const people=[base(card)];
+  const people=[base(card,null,worn)];
   for(const [slot] of slots){
     // One stale reference should not stop the primary character or other friends.
-    try{people.push(profile(card,slot));}catch{ /* explicit selections will fail cast validation */ }
+    try{people.push(profile(card,slot,worn));}catch{ /* explicit selections will fail cast validation */ }
   }
   return people;
 }
@@ -124,6 +127,11 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     const item=people.find(x=>x.id===id)?.closet?.find(x=>x.key===p.outfitKeys?.[id]);
     if(item){outfits[id]=item.outfit;outfitKeys[id]=item.key;continue;}
     const outfit=p.outfits?.[id];
+    const worn=state.outfitKeys?.[id];
+    if(!p.outfitKeys?.[id]&&worn&&typeof outfit==="string"&&
+       outfit.trim().toLowerCase()===state.outfits[id].trim().toLowerCase()){
+      outfits[id]=state.outfits[id];outfitKeys[id]=worn;continue;
+    }
     if(typeof outfit==="string"&&outfit.trim()&&outfit.length<=600&&!/\b(?:nude|naked|lingerie|underwear|topless|undressed)\b/i.test(outfit))outfits[id]=outfit.trim();
   }
   const requestedRatio={"portrait":"3:4","landscape":"4:3","square":"1:1"}[p.framing];
@@ -142,8 +150,13 @@ export function imageRequest(cfg,p,person) {
   const sizes={"1:1":[1024,1024],"3:4":[768,1024],"4:3":[1024,768],"2:3":[768,1152],"3:2":[1152,768],"9:16":[576,1024],"16:9":[1024,576]};
   const [width,height]=sizes[ratio]||sizes["1:1"];
   const identity=cast.length>1?" Exactly "+cast.length+" people, in the supplied reference order where available.":"";
-  const prompt=p.prompt+identity+(p.clothing&&cast.length===1?
-    " Use the last image only for the clothing. Ignore its face, body, setting and text. Match these garments: "+p.clothing.description:"");
+  const directions=(p.guidance||[]).map(({index,description,emphasis})=>
+    " Keep the approved clothing"+(cast.length>1?" for person "+(index+1):"")+": "+description+"."+
+    (emphasis.length?" Match the "+emphasis.join(", ")+" details especially closely.":"")).join("");
+  const likeness=cast.length===1&&cast[0].refs.length&&cast[0].focus?.length?
+    " Closely match the first reference in these features: "+cast[0].focus.filter(k=>traitKeys.includes(k)).join(", ")+".":"";
+  const prompt=p.prompt+identity+likeness+directions+(p.clothing&&cast.length===1?
+    " Use the last image only for the clothing. Ignore its face, body, setting and text."+(directions?"":" Match these garments: "+p.clothing.description):"");
   return {provider:cfg.imageProvider??"venice",model,ratio,width,height,prompt,references};
 }
 export async function image(cfg,p,person,fetcher=fetch){

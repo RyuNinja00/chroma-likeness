@@ -67,3 +67,18 @@ test("stable round-robin survives changed chat list activity order and new chats
  assert.equal(nextChat([c,b,a],"d").id,"a");
  assert.equal(nextChat([],"a"),null);
 });
+
+test("a worn outfit survives a large wardrobe and a writer echo without its key",async()=>{
+ const closet=Object.fromEntries(Array.from({length:50},(_,i)=>["o"+i,{title:"Item "+i,outfit:"Coat "+i,at:i}]));
+ const state={outfitKeys:{p:"o1"}};
+ const people=profiles({id:"p",data:{extensions:{chromaLikenessCloset:closet}}},profile,state.outfitKeys);
+ assert.equal(people[0].closet.length,40);assert.equal(people[0].closet[0].key,"o1");
+ let input;
+ const mock=async(url,opts)=>{
+   input=JSON.parse(JSON.parse(opts.body).messages[1].content);
+   return Response.json({choices:[{message:{content:JSON.stringify({picture:true,characterId:"p",prompt:"In the park",outfits:{p:"coat 1"}})}}]});
+ };
+ const planned=await plan({provider:"nanogpt",writer:"w",textKey:"t"},[],people,"conversation",null,mock,state);
+ assert.equal(input.characters[0].wardrobe[0].key,"o1");
+ assert.equal(planned.outfitKeys.p,"o1");
+});

@@ -138,6 +138,7 @@ export function reservedTime(ranges,date=new Date()){
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
     this.mediaDir=MEDIA_DIR;
+    this.vision={key:process.env.CHROMA_VENICE_KEY,vision:process.env.CHROMA_GARMENT_VISION_MODEL};
     this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();this.providerLimits=providerLimits(process.env,limit);this.quiet=quietHours(process.env.CHROMA_QUIET_HOURS);
   }
   async control(ext,revision) {
@@ -213,7 +214,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",likenessLearning:!!(this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -221,15 +222,21 @@ export class Worker {
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
     if(c.paused===true){await this.resetBacklog(ext,s,c);const {processWardrobeRequest}=await import("./maintenance.mjs");await processWardrobeRequest(this.api,this.ledger,ext,s,c,undefined,{
-      config:{key:process.env.CHROMA_VENICE_KEY,vision:process.env.CHROMA_GARMENT_VISION_MODEL},
+      config:this.vision,
       limits:{jobs:this.limit,...this.providerLimits},quiet:this.quiet
     });await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now(),drainedToken:c.pauseToken||null});return;}
     const storageBytes=Buffer.byteLength(JSON.stringify(s));
     if(storageBytes>=850000){await this.heartbeat(ext,"storage near limit; new jobs paused",{storageBytes});return;}
-    let cfg;
-    try{cfg=this.providers.validate(s.config||{});}catch(e){await this.heartbeat(ext,e.message);return;}
     const chats=scopeChats(await this.api.chats(),c);
     if(!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
+    if(!this.lastWasLearning&&Object.keys(s).some(k=>k.startsWith("serverLikeness/"))){
+      const {processLikeness}=await import("./likeness-learning.mjs");
+      this.lastWasLearning=await processLikeness(this,ext,s,c,chats,this.vision,this.visionFetcher);
+      if(this.lastWasLearning){await this.heartbeat(ext,"processed likeness feedback");return;}
+    }
+    this.lastWasLearning=false;
+    let cfg;
+    try{cfg=this.providers.validate(s.config||{});}catch(e){await this.heartbeat(ext,e.message);return;}
     const manual=this.manualLast?null:manualRequest(s,chats,c.revision,Date.now(),this.lastManualId);
     if(manual)this.lastManualId=manual.req.id;
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
@@ -320,7 +327,7 @@ export class Worker {
         const card=await this.api.character(cid);
         if(card.id!==cid)throw new Error("Unexpected character identity");
         cards.set(cid,card);
-        available.push(...profiles(card,this.providers.profile));
+        available.push(...profiles(card,this.providers.profile,s["state/"+chat.id]?.outfitKeys||{}));
       }
       const people=direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
@@ -340,21 +347,24 @@ export class Worker {
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x))throw new Error("Unknown planned character");
       let filedOutfit;
-      if(cast.length===1){
-        const person=cast[0],state=s["state/"+chat.id]||{};
+      for(const [index,person] of cast.entries()){
+        const state=s["state/"+chat.id]||{};
         const key=p.outfitKeys?.[person.id]||(!p.outfits?.[person.id]&&state.outfitKeys?.[person.id]);
-        if(key&&person.closet?.some(item=>item.key===key)){
-          filedOutfit=key;
-          const {closetPatch}=await import("./wardrobe.mjs");
+        if(!key||!person.closet?.some(item=>item.key===key))continue;
+        if(cast.length===1)filedOutfit=key;
+        const {closetPatch}=await import("./wardrobe.mjs");
+        const owner=person.owner||person.id;
+        const item=closetPatch(cards.get(owner),person.id).map[key];
+        if(!item?.nativeConditioning&&!item?.nativeGuidance)continue;
+        const latest=closetPatch(await this.api.character(owner),person.id).map[key];
+        if(JSON.stringify(latest)!==JSON.stringify(item))throw Error("Clothing selection changed");
+        const {approvedGuidance}=await import("./clothing-memory.mjs");
+        const guidance=approvedGuidance(this.ledger,item,chat.id,person.id,key);
+        if(guidance)(p.guidance??=[]).push({...guidance,index});
+        if(cast.length===1&&item.nativeConditioning){
           const {clothingReference}=await import("./clothing-learning.mjs");
-          const owner=person.owner||person.id;
-          const item=closetPatch(cards.get(owner),person.id).map[key];
-          if(item?.nativeConditioning){
-            const latest=closetPatch(await this.api.character(owner),person.id).map[key];
-            if(JSON.stringify(latest)!==JSON.stringify(item))throw Error("Clothing selection changed");
-            const data=await clothingReference(this.api,this.ledger,item,chat.id,person.id,key,cfg.imageProvider);
-            if(data)p.clothing={data,description:item.outfit};
-          }
+          const data=await clothingReference(this.api,this.ledger,item,chat.id,person.id,key,cfg.imageProvider);
+          if(data)p.clothing={data,description:item.outfit};
         }
       }
       const request=cfg.shared?imageRequest(cfg,p,cast):null;
@@ -373,7 +383,10 @@ export class Worker {
       if(!await allowed()){await this.ledger.mark(id,"cancelled-after-generation");return;}
       await this.ledger.mark(id,"uploading");
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
-      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url});
+      const solo=cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
+      const feedback=solo?{solo:cast[0].id,anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
+        imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
+      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback});
       if(!await allowed()){await this.ledger.mark(id,"gallery-only");return;}
       await this.ledger.mark(id,"delivering");
       const speaker=people.find(x=>x.id===p.characterId);
@@ -389,7 +402,7 @@ export class Worker {
         for(const person of pictured){
           const key="photos/"+person;
           const list=Array.isArray(fresh[key])?fresh[key]:[];
-          patch[key]=[{path:row.url,id:row.id,caption:p.prompt.slice(0,300),...(filedOutfit?{outfitKey:filedOutfit}:{}),chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80);
+          patch[key]=[{path:row.url,id:row.id,caption:p.prompt.slice(0,300),...(filedOutfit?{outfitKey:filedOutfit}:{}),...(solo?{learnId:id,anchorRevision:cast[0].anchorRevision}:{}),chat:chat.id,at:Date.now()},...list.filter(x=>x.path!==row.url)].slice(0,80);
         }
         if(p.outfits&&Object.keys(p.outfits).length){
           const stateKey="state/"+chat.id, before=fresh[stateKey]||{};
