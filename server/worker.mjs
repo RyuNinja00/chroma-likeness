@@ -52,6 +52,7 @@ export function manualRequest(shared, chats, revision, now=Date.now()) {
     const req=shared["serverManual/"+chat.id], result=shared["serverManualResult/"+chat.id];
     if(!req || typeof req.id!=="string" || !req.id || req.id.length>128 ||
        req.revision!==revision || result?.id===req.id)continue;
+    if(req.receipt===true&&typeof req.status==="string"){requests.push({chat,req,receipt:true});continue;}
     const kind=req.kind||"context";
     if(kind==="context"){
       if(typeof req.replyId!=="string"||!req.replyId||req.replyId.length>512)continue;
@@ -167,9 +168,10 @@ export class Worker {
         const fresh=await this.api.storage(ext), key="serverManual/"+chat.id;
         if(fresh[key]?.id!==manual.req.id||fresh[key]?.revision!==manual.req.revision)return;
         // Keep a small receipt, not the submitted scene, after completion.
-        await this.api.patch(ext,{[key]:{id:manual.req.id,kind:manual.req.kind||"context",revision:manual.req.revision,at:manual.req.at},["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
+        await this.api.patch(ext,{[key]:{id:manual.req.id,kind:manual.req.kind||"context",revision:manual.req.revision,at:manual.req.at,receipt:true,status},["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
       }
     };
+    if(manual?.receipt){await finishManual(manual.req.status);return;}
     if(manual?.cancelled){await finishManual("cancelled");return;}
     if(manual?.expired){await finishManual("expired");return;}
     const direct=manual?.req.kind==="scene";
