@@ -7,6 +7,11 @@ const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) &
 export function scopeChats(chats,control) {
   return chats.filter(c=>eligible(c) && (control.scope==="all" || (control.chatIds||[]).includes(c.id)));
 }
+// Use stable IDs, not the API's changing last-activity order.
+export function nextChat(chats,lastId){
+  const ordered=chats.slice().sort((a,b)=>String(a.id)<String(b.id)?-1:String(a.id)>String(b.id)?1:0);
+  return ordered.find(c=>String(c.id)>String(lastId||""))||ordered[0]||null;
+}
 export function candidate(turns,control,chatId,cursor) {
   const m=turns.at(-1);
   if(!m || !m.id || m.role==="user" || !String(m.content||"").trim())return null;
@@ -104,7 +109,7 @@ export function budgetLimit(value) {
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();
+    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
@@ -143,7 +148,8 @@ export class Worker {
     if(!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
     const manual=this.manualLast?null:manualRequest(s,chats,c.revision);
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
-    const chat=manual?.chat||chats[this.index++%chats.length];
+    const chat=manual?.chat||nextChat(chats,this.lastChatId);
+    if(!manual)this.lastChatId=chat.id;
     const finishManual=async(status)=>{
       if(manual)await this.api.patch(ext,{["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
     };
@@ -177,11 +183,11 @@ export class Worker {
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     // Skip non-requested conversations and disabled story photos before consuming a job slot.
     if(!manual&&reply&&!automaticEligible(context,chat.mode,s.config)){
-      await this.ledger.cursor(chat.id,messageCursor(reply));return;
+      await this.ledger.cursor(chat.id,messageCursor(reply));await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
     if(Object.hasOwn(this.ledger.state.jobs,id)){
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
-      await finishManual(this.ledger.state.jobs[id].status);return;
+      await finishManual(this.ledger.state.jobs[id].status);await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
     const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
     if(used>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
@@ -247,7 +253,7 @@ export class Worker {
             const selected=p.outfitKeys?.[person];
             const saved=people.find(x=>x.id===person)?.closet?.find(x=>x.key===selected&&x.outfit===outfit);
             if(saved)keys[person]=saved.key;
-            else if(before.outfits?.[person]!==outfit)delete keys[person];
+            else if(before.outfits?.[person]!==outfit||!people.find(x=>x.id===person)?.closet?.some(x=>x.key===keys[person]&&x.outfit===outfit))delete keys[person];
           }
           patch[stateKey]={...before,outfits:{...before.outfits,...p.outfits},outfitKeys:keys};
         }
