@@ -119,9 +119,24 @@ export function providerLimits(env=process.env,limit=budgetLimit(env.MAX_JOBS_PE
 export function pollDelay(failures){
   return failures>0?Math.min(120000,6000*2**Math.min(failures,5)):6000;
 }
+// Local-time reservation windows for independent services sharing an account.
+export function quietHours(value=""){
+  if(!value)return [];
+  return value.split(",").map(part=>{
+    const m=/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(part.trim());
+    if(!m||Number(m[1])>23||Number(m[3])>23||Number(m[2])>59||Number(m[4])>59)throw Error("CHROMA_QUIET_HOURS must use HH:MM-HH:MM ranges");
+    const start=Number(m[1])*60+Number(m[2]),end=Number(m[3])*60+Number(m[4]);
+    if(start===end)throw Error("Quiet hours cannot have identical endpoints");
+    return {start,end};
+  });
+}
+export function reservedTime(ranges,date=new Date()){
+  const minute=date.getHours()*60+date.getMinutes();
+  return ranges.some(({start,end})=>start<end?minute>=start&&minute<end:minute>=start||minute<end);
+}
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();this.providerLimits=providerLimits(process.env,limit);
+    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();this.providerLimits=providerLimits(process.env,limit);this.quiet=quietHours(process.env.CHROMA_QUIET_HOURS);
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
@@ -199,7 +214,7 @@ export class Worker {
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
     const chat=manual?.chat||nextChat(chats,this.lastChatId);
     if(!manual)this.lastChatId=chat.id;
-    const isSet=manual?.req.kind==="set";
+    const isSet=manual?.req.kind==="set"&&!manual.receipt;
     const setIds=isSet?manual.req.scenes.map((_,i)=>jobKey("set-frame",chat.id,manual.req.id,i)):[];
     const setIndex=setIds.findIndex(id=>!Object.hasOwn(this.ledger.state.jobs,id));
     const previousSetFailure=setIds.find(id=>this.ledger.state.jobs[id]&&this.ledger.state.jobs[id].status!=="done");
@@ -243,6 +258,7 @@ export class Worker {
     if(!id){await finishManual("no eligible reply");await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     const current=await this.control(ext,c.revision);
     if(!current || current.serverRuntime.paused===true)return;
+    if(manual&&current["serverManual/"+chat.id]?.id!==manual.req.id)return;
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     // Skip non-requested conversations and disabled story photos before consuming a job slot.
     if(!manual&&reply&&!automaticEligible(context,chat.mode,s.config)){
@@ -253,6 +269,7 @@ export class Worker {
       await finishManual(this.ledger.state.jobs[id].status);await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
     if(await this.nativeBusy(chat.id)){this.setBlocked(chat.id,"Marinara generating");await this.heartbeat(ext,"waiting for Marinara generation to finish");return;}
+    if(reservedTime(this.quiet)){await this.heartbeat(ext,"reserved provider quiet hours");return;}
     const usage=this.usage();
     if(usage.claims>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(usage.text>=this.providerLimits.text||usage.image>=this.providerLimits.image){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
@@ -283,8 +300,9 @@ export class Worker {
       const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:isSet?manual.req.scenes[setIndex]:manual.req.scene,characterIds:manual.req.characterIds}:null);
       if(!p){await this.ledger.mark(id,"skipped");return;}
       const beforeImage=await this.control(ext,c.revision);
-      if(!beforeImage||(manual&&beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id)){await this.ledger.mark(id,"cancelled");return;}
+      if(!beforeImage||(manual&&(beforeImage["serverManual/"+chat.id]?.id!==manual.req.id||beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id))){await this.ledger.mark(id,"cancelled");return;}
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
+      if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();
       await this.ledger.mark(id,"generating",{imageSubmittedAt:Date.now()});
       await this.heartbeat(ext,"generating image");
