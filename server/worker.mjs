@@ -3,7 +3,7 @@ import { Ledger, lock, jobKey } from "./ledger.mjs";
 import { validate, profile, plan, image } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode);
+const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) && !(parse(c.metadata)||{}).internalAssistant;
 export function scopeChats(chats,control) {
   return chats.filter(c=>eligible(c) && (control.scope==="all" || (control.chatIds||[]).includes(c.id)));
 }
@@ -32,7 +32,7 @@ export function nextReply(messages,control,chatId,cursor,now=Date.now()){
     if(m.id===control.baselines?.[chatId]){advance=messageCursor(m);continue;}
     if(!replyRoles.has(m.role)||!String(m.content||"").trim()){advance=messageCursor(m);continue;}
     const extra=parse(m.extra)||{};
-    if(extra.hiddenFromAI===true||extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done"){advance=messageCursor(m);continue;}
+    if(extra.hiddenFromAI===true||extra.hiddenFromAICharacterIds?.length||extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done"){advance=messageCursor(m);continue;}
     if(now-at<15000 || (extra.handyPicture?.state==="drawing"&&now-Number(extra.handyPicture.at||at)<600000))return {advance,reply:null,pending:true};
     if(extra.handyPicture?.state==="drawing"){advance=messageCursor(m);continue;}
     return {advance,reply:m,pending:false};
@@ -53,14 +53,14 @@ export function budgetLimit(value) {
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.limit=limit;
+    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
     return s.serverRuntime?.enabled===true && s.serverRuntime?.protocol==="native-v1" && s.serverRuntime.revision===revision ? s : null;
   }
   async heartbeat(ext,mode) {
-    await this.api.patch(ext,{serverWorkerStatus:{at:Date.now(),mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",jobs:this.ledger.summary?.()||{}}});
+    await this.api.patch(ext,{serverWorkerStatus:{at:Date.now(),mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -124,6 +124,8 @@ export class Worker {
       await this.api.deliver(chat,reply,p.characterId,row,p.prompt,id);
       await this.ledger.mark(id,"done");
       this.resultAt=Date.now();this.resultChat=chat.id;
+      this.results.delete(chat.id);this.results.set(chat.id,this.resultAt);
+      while(this.results.size>64)this.results.delete(this.results.keys().next().value);
       const fresh=await this.control(ext,c.revision);
       if(fresh){
         const key="photos/"+p.characterId;
