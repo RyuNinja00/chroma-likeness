@@ -22,6 +22,7 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
   }catch(e){add("shared storage",false,e.status?"HTTP "+e.status:"Storage unreadable");}
  }
  if(shared){
+  if(env.CHROMA_REDPILL_VISION_MODEL?.trim())add("RedPill vision",!!env.CHROMA_REDPILL_KEY?.trim(),env.CHROMA_REDPILL_KEY?.trim()?"configured, not authenticated":"RedPill vision requires CHROMA_REDPILL_KEY");
   try{const cfg=validate(shared.config||{},env);add("provider configuration",true,cfg.provider+" text / "+cfg.imageProvider+" images (credentials present, not authenticated)");}
   catch(e){add("provider configuration",false,e.message);}
   const c=shared.serverRuntime;

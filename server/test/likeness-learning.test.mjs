@@ -186,3 +186,25 @@ test("editor evidence resolves conflicts, ranks extras and keeps the primary hea
   const other=profile(card,null,{},editorId({edit:"b"}));
   assert.deepEqual(other.focus,[]);assert.equal(other.refs[1].slice(-4),"Yg==");
 });
+
+test("a RedPill comparison requires matching provider consent and cannot reuse a Venice result",()=>fixture(async f=>{
+  const {worker,shared,ledger,result,queue}=f;
+  worker.vision={provider:"redpill",key:"rp",vision:"vision"};
+  const request=shared["serverLikeness/chat"];
+  const source=ledger.state.jobs[request.jobId];
+  source.likeness={model:"vision",match:["eyes"],differ:["face"]};
+  let count=0;
+  worker.visionFetcher=async(url,init)=>{
+    count++;
+    assert.equal(url,"https://api.redpill.ai/v1/chat/completions");
+    assert.equal(init.headers.authorization,"Bearer rp");
+    assert.equal(JSON.parse(init.body).model,"vision");
+    return vision();
+  };
+  await worker.tick();
+  assert.equal(result().status,"vision provider changed");assert.equal(count,0);
+  queue("q2");shared["serverLikeness/chat"].visionProvider="redpill";
+  await worker.tick(); // reserve the intervening tick for normal chat work
+  await worker.tick();assert.equal(result().status,"saved");assert.equal(count,1);
+  assert.equal(ledger.state.jobs[request.jobId].likeness.model,"redpill:vision");
+}));

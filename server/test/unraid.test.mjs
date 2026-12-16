@@ -11,8 +11,8 @@ const root=fileURLToPath(new URL("../../",import.meta.url));
 const install=join(root,"scripts/install-unraid.sh");
 const token="fake-key-$HOME#&= \"xx\"";
 const input=(...answers)=>answers.join("\n")+"\n";
-const first=input("http://marinara:7860","localnet","","admin-test","","",token,"","image-test","","");
-const rotate=input("","","","replaced-test","","","","");
+const first=input("http://marinara:7860","localnet","","admin-test","","",token,"","image-test","","","redpill-test","");
+const rotate=input("","","","replaced-test","","","","","redpill-new","vendor/vision");
 const read=file=>readFileSync(file,"utf8");
 
 test("private loader keeps punctuation literal and rejects unknown or repeated settings",()=>{
@@ -51,7 +51,7 @@ esac
     const result=spawnSync("bash",[file,action],{cwd:root,encoding:"utf8",input:answers,
       env:{...process.env,PATH:dir+":"+process.env.PATH,TRACE:log,CHROMA_HOME:home,...env}});
     const trace=read(log);
-    for(const secret of [token,"admin-test","image-test","replaced-test"])
+    for(const secret of [token,"redpill-test","redpill-new","admin-test","image-test","replaced-test"])
       assert.equal((result.stdout+result.stderr+trace).includes(secret),false);
     assert.equal(result.status===0,ok,result.stderr);
     return trace;
@@ -83,7 +83,7 @@ test("documented Git clone installs and updates from the integration branch, the
   assert.deepEqual(readdirSync(tmp),[]);
   const ledger=join(home,"data/ledger.json");
   writeFileSync(ledger,"preserved");
-  run(script,"install",input(...Array(11).fill("")),{...env,OLD:"1"});
+  run(script,"install",input(...Array(13).fill("")),{...env,OLD:"1"});
   assert.deepEqual(readdirSync(tmp),[]);
   assert.match(read(config),/CHROMA_SPICYAPI_KEY=image-test/);
   run(helper,"keys",rotate,{OLD:"1"});
@@ -101,15 +101,18 @@ test("Unraid portable install, status and key rotation preserve data without exp
   assert.equal(statSync(config).mode&0o777,0o600);
   const settings={};loadSettings(read(config),settings);
   assert.equal(settings.CHROMA_NANOGPT_KEY,token);
+  assert.equal(settings.CHROMA_REDPILL_KEY,"redpill-test");
   const ledger=join(home,"data/ledger.json");
   writeFileSync(ledger,"untouched");
   assert.match(run(helper,"check","",{OLD:"1"}),/exec chroma-likeness node doctor.mjs/);
   const after=run(helper,"keys",rotate,{OLD:"1"});
+  assert.match(read(config),/CHROMA_REDPILL_KEY=redpill-new/);
+  assert.match(read(config),/CHROMA_REDPILL_VISION_MODEL=vendor\/vision/);
   assert.equal(after.match(/^build /gm).length,1);
   assert.match(read(config),/CHROMA_NANOGPT_KEY=replaced-test/);
   assert.match(read(config),/CHROMA_SPICYAPI_KEY=image-test/);
   assert.equal(read(ledger),"untouched");
-  run(helper,"keys",input("","","","","","-","",""),{OLD:"1"});
+  run(helper,"keys",input("","","","","","-","","","",""),{OLD:"1"});
   assert.doesNotMatch(read(config),/image-test/);
 });
 test("preflight or start failure preserves the existing keys and rolls back container replacement",t=>{
@@ -132,7 +135,7 @@ test("initial failed preflight can be corrected and moving servers clears old Ma
   const {config,run}=fixture(t);
   assert.doesNotMatch(run(install,"install",first,{BAD:"1"},false),/^create /m);
   assert.match(read(config),/admin-test/);
-  run(install,"install",input("http://other:7860","","","","","","","","","",""));
+  run(install,"install",input("http://other:7860",...Array(12).fill("")));
   assert.doesNotMatch(read(config),/admin-test/);
   assert.ok(read(config).includes(token));
 });
@@ -166,7 +169,7 @@ if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github
     });
     docker("run","-d","--name",network,"--network",network,"--network-alias","marinara",
       base,"node","-e",`
-        const config={imageProvider:"spicyapi",textProvider:"nanogpt",textModels:{nanogpt:{writer:"mock"}},
+        const config={imageProvider:"spicyapi",textProvider:"redpill",textModels:{redpill:{writer:"vendor/mock"}},
           models:{gen:"bytedance/seedream-5.5/text-to-image",edit:"bytedance/seedream-5.5/edit"}};
         require("node:http").createServer((req,res)=>{
           const routes={"/api/chats":[],"/api/personal-extensions/runtime/client":[{id:"test",name:"Chroma Likeness",executionMode:"full-page"}],
@@ -187,8 +190,8 @@ if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github
     const helper=join(home,"manage.sh");
     run(helper,"keys",rotate);
     run(helper,"check","");
-    assert.doesNotMatch(docker("inspect",worker),/admin-test|image-test|replaced-test|fake-key/);
-    docker("exec",worker,"node","-e","process.exit(process.env.CHROMA_NANOGPT_KEY==='replaced-test'?0:1)");
+    assert.doesNotMatch(docker("inspect",worker),/admin-test|image-test|replaced-test|fake-key|redpill-new|redpill-test/);
+    docker("exec",worker,"node","-e","process.exit(process.env.CHROMA_NANOGPT_KEY==='replaced-test'&&process.env.CHROMA_REDPILL_KEY==='redpill-new'&&process.env.CHROMA_REDPILL_VISION_MODEL==='vendor/vision'?0:1)");
     assert.match(docker("logs",worker),/Native Chroma worker started/);
   });
 }

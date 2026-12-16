@@ -1,7 +1,7 @@
 import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange} from "./spicy-prompts.mjs";
 import { HttpError, parse } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
-const roots={nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions"};
+const roots={redpill:"https://api.redpill.ai/v1/chat/completions",nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions"};
 const imageRoot="https://api.venice.ai/api/v1/image/";
 export const spicyGenerators=new Set(["bytedance/seedream-5.0-pro/text-to-image","bytedance/seedream-5.5/text-to-image",
   "alibaba/z-image-spicy-pro/text-to-image","alibaba/z-image-spicy/text-to-image"]);
@@ -15,7 +15,7 @@ function spicyConfig(models,key){
 
 export function validate(config, env=process.env) {
   const provider=config.textProvider || "nanogpt";
-  if (!roots[provider]) throw new Error("Native worker supports NanoGPT or Venice text only");
+  if (!Object.hasOwn(roots,provider)) throw new Error("Choose RedPill, NanoGPT or Venice for writing");
   const imageProvider=config.imageProvider;
   const shared=env.CHROMA_SHARED_MEDIA==="1";
   if(env.CHROMA_SHARED_MEDIA&&!["0","1"].includes(env.CHROMA_SHARED_MEDIA))throw Error("Invalid CHROMA_SHARED_MEDIA setting");
@@ -23,8 +23,10 @@ export function validate(config, env=process.env) {
     throw new Error("Use Venice, Runware, direct SpicyAPI or enable shared media for ComfyUI");
   const nanoKey=env.CHROMA_NANOGPT_KEY || config.nanoKey;
   const veniceKey=env.CHROMA_VENICE_KEY || config.veniceKey;
-  const textKey=provider==="nanogpt"?nanoKey:veniceKey;
+  const textKey=provider==="redpill"?(env.CHROMA_REDPILL_KEY||config.redpillKey||"").trim():provider==="nanogpt"?nanoKey:veniceKey;
   const writer=config.textModels?.[provider]?.writer;
+  if(provider==="redpill"&&(!textKey||typeof writer!=="string"||!writer.trim()))
+    throw Error("Configure CHROMA_REDPILL_KEY and save the RedPill writing model ID");
   if(imageProvider==="spicyapi"){
     if(shared)throw Error("SpicyAPI requires direct mode. Disable the shared media overlay first.");
     if(!textKey||!writer)throw Error("Configure a writing model and key");
@@ -175,6 +177,22 @@ async function send(url,key,body,fetcher,timeout=120000) {
   const r=await fetcher(url,{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json"},body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(timeout)});
   if(!r.ok) throw new HttpError(r.status,"Provider");
   return r;
+}
+// The operator explicitly opts into image analysis independently from writing.
+// A missing RedPill key must never cause photos to be sent to another provider.
+export function visionSettings(env){
+  const model=env.CHROMA_REDPILL_VISION_MODEL?.trim();
+  return model?{provider:"redpill",key:env.CHROMA_REDPILL_KEY?.trim(),vision:model}:
+    {provider:"venice",key:env.CHROMA_VENICE_KEY,vision:env.CHROMA_GARMENT_VISION_MODEL};
+}
+export const visionCacheId=cfg=>cfg.provider==="redpill"?"redpill:"+cfg.vision:cfg.vision;
+export function visionPost(cfg,body,fetcher){
+  const provider=cfg.provider??"venice";
+  if(!["redpill","venice"].includes(provider)||!cfg.key)throw Error("Configure worker vision");
+  return send(roots[provider],cfg.key,body,fetcher,90000).then(r=>{
+    if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw Error("Provider declined image");
+    return r;
+  });
 }
 export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},manual=false,direct=null,options={}) {
   const rows=turns.filter(t=>{

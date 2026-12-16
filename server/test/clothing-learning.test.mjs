@@ -46,7 +46,7 @@ async function fixture(fn,friend=false){
       }});
     const learning={limits:{jobs:10,text:10},quiet:[],config,fetcher:async(url,init)=>{
       calls.push(JSON.parse(init.body));assert.equal(init.headers.authorization,"Bearer fake-vision");
-      assert.equal(url,"https://api.venice.ai/api/v1/chat/completions");return response(payload);
+      assert.equal(url,config.provider==="redpill"?"https://api.redpill.ai/v1/chat/completions":"https://api.venice.ai/api/v1/chat/completions");return response(payload);
     }};
     let n=0;
     const run=async(action,opts={})=>{
@@ -311,4 +311,14 @@ test("a fresh refusal invalidates the earlier cached proposal without losing vot
   assert.match((await run("refresh-learning")).detail,/declined/);
   assert.equal((await run("approve")).status,"needs-review");
   assert.equal(item.outfit,"Old coat");assert.equal(item.nativeOutfitReferences.items[1].rating,"down");
+}));
+
+test("RedPill wardrobe vision needs explicit confirmation and a separate observation cache",()=>fixture(async f=>{
+  const {run,learning,calls}=f;
+  assert.equal((await run("rate-learn")).status,"done");
+  learning.config.provider="redpill";
+  assert.equal((await run("learn")).status,"rejected");
+  assert.equal(calls.length,1);
+  assert.equal((await run("learn",{visionProvider:"redpill"})).status,"done");
+  assert.equal(calls.length,2);
 }));

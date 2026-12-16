@@ -2,7 +2,7 @@
 // out of image layers, Docker's Config.Env, command arguments and extension storage.
 import {readFileSync} from "node:fs";
 const fields=new Set(["MARINARA_URL","MARINARA_NETWORK","MARINARA_ADMIN_SECRET",
-  "MARINARA_BASIC_USER","MARINARA_BASIC_PASS","CHROMA_NANOGPT_KEY","CHROMA_VENICE_KEY",
+  "MARINARA_BASIC_USER","MARINARA_BASIC_PASS","CHROMA_REDPILL_KEY","CHROMA_REDPILL_VISION_MODEL","CHROMA_NANOGPT_KEY","CHROMA_VENICE_KEY",
   "CHROMA_RUNWARE_KEY","CHROMA_SPICYAPI_KEY","CHROMA_GARMENT_VISION_MODEL","TZ"]);
 export function loadSettings(text,env){
   const seen=new Set();

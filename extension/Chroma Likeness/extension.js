@@ -132,7 +132,7 @@ async function migrateToServer() {
     if (there === undefined || there === null) { serverData[key] = copyOf(value); serverPending[key] = copyOf(value); moved++; }
     else if (key === "config" && typeof there === "object") {
       // Keys typed in this browser fill gaps in Marinara's copy.
-      for (const k of ["spicyKey", "nanoKey"]) if (!there[k] && value[k]) { there[k] = value[k]; serverPending.config = copyOf(there); moved++; }
+      for (const k of ["spicyKey", "nanoKey", "redpillKey"]) if (!there[k] && value[k]) { there[k] = value[k]; serverPending.config = copyOf(there); moved++; }
     }
   }
   if (moved) await flushServer();
@@ -145,7 +145,7 @@ const logLines = [];
 let logBox = null, logSaveTimer = 0;
 function redact(text) {
   let out = String(text);
-  for (const k of [config?.spicyKey, config?.nanoKey]) if (k && k.length > 6) out = out.split(k).join("•••");
+  for (const k of [config?.spicyKey, config?.nanoKey, config?.redpillKey]) if (k && k.length > 6) out = out.split(k).join("•••");
   return out.replace(/(Bearer\s+|x-api-key[:=]\s*)[\w.\-]+/gi, "$1•••");
 }
 function logStep(message, level = "info") {
@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.24";
+const manifestVersion = "4.5.1-server.25";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -197,6 +197,10 @@ async function request(url, opts = {}) {
       err = [message, typeof details === "string" ? details : details && JSON.stringify(details)]
         .filter(Boolean).join(" — ");
     } catch {}
+    if (new URL(url, location.href).origin === "https://api.redpill.ai") {
+      // Avoid echoing provider errors that could include credentials or chat data.
+      err = ""; body = undefined;
+    }
     const failure = "HTTP " + r.status + (err ? " — " + String(err).slice(0, 750) : "") + " (" + new URL(url, location.href).pathname + ")";
     logStep((opts.method || "GET") + " " + new URL(url, location.href).pathname + " failed: " + failure, "error");
     throw Object.assign(Error(failure), { status: r.status, body });
@@ -493,15 +497,48 @@ function veniceKey() {
 // Venice text models for writing and vision (GET /models?type=text).
 const veniceTextCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
 const veniceTextDefaults = { writer: "venice-uncensored", vision: "" };
-// Writing and vision run on NanoGPT (default), Venice or SpicyAPI.
+// Writing and vision run on NanoGPT (default), RedPill, Venice or SpicyAPI.
+const redpillApi = "https://api.redpill.ai/v1";
+const redpillCatalog = { ready:false, meta:new Map(), lists:{writer:[],vision:[]}, error:"", visionKnown:false };
+function isRedpillConnection(c) {
+  return [c.provider,c.source,c.service,c.baseUrl,c.endpoint,c.url].some(v => {
+    if (typeof v !== "string") return false;
+    if (/^redpill$/i.test(v)) return true;
+    try { return new URL(v).origin === "https://api.redpill.ai"; } catch { return false; }
+  });
+}
+async function loadRedpillCatalog(force=false) {
+  if (redpillCatalog.ready && !force) return;
+  const meta=new Map(), lists={writer:[],vision:[]};
+  let error="";
+  try {
+    const rows=listOf(await publicJson(redpillApi+"/models",textKey("redpill")));
+    for (const m of rows) {
+      const id=typeof m==="string"?m:m?.id;
+      if (typeof id!=="string"||!id.trim()||meta.has(id)) continue;
+      const inputs=m.architecture?.input_modalities??m.input_modalities;
+      const outputs=m.architecture?.output_modalities??m.output_modalities;
+      if (Array.isArray(outputs)&&!outputs.includes("text")) continue;
+      const vision=Array.isArray(inputs)?inputs.includes("image"):undefined;
+      meta.set(id,{vision});
+      const item=[id,typeof m.name==="string"?m.name+" · "+id:id];
+      lists.writer.push(item);
+      if (vision!==false) lists.vision.push(item);
+    }
+    if (!lists.writer.length) throw Error("Empty catalogue");
+  } catch {
+    error="RedPill models unavailable. Enter the exact model ID under Custom model id.";
+  }
+  Object.assign(redpillCatalog,{ready:true,meta,lists,error,visionKnown:[...meta.values()].every(m=>m.vision!==undefined)});
+}
 const nanoApi = "https://api.nano-gpt.com";
-const textProviderNames = { nanogpt: "NanoGPT", venice: "Venice", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI" };
+const textProviderNames = { redpill: "RedPill", nanogpt: "NanoGPT", venice: "Venice", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI" };
 let textProviderOverride = null; // the provider shown in Settings before it is saved
 function textProvider() {
   return textProviderOverride || config.textProvider || "nanogpt";
 }
 function textKey(provider = textProvider()) {
-  return provider === "nanogpt" ? config.nanoKey || "" : provider === "venice" ? config.veniceKey || "" : spicyKey();
+  return provider === "redpill" ? config.redpillKey || "" : provider === "nanogpt" ? config.nanoKey || "" : provider === "venice" ? config.veniceKey || "" : spicyKey();
 }
 function providerOf(role) {
   return imageRoles.has(role) ? imageProvider() : role === "video" ? "spicyapi" : textProvider();
@@ -512,7 +549,7 @@ function providerName(role) {
 const nanoCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
 function catFor(role) {
   const provider = providerOf(role);
-  return provider === "nanogpt" ? nanoCatalog : provider === "venice" ? (imageRoles.has(role) ? veniceCatalog : veniceTextCatalog) : provider === "runware" ? runwareCatalog : provider === "openuncensored" ? ouCatalog : provider === "comfyui" ? comfyCatalog : catalog;
+  return provider === "redpill" ? redpillCatalog : provider === "nanogpt" ? nanoCatalog : provider === "venice" ? (imageRoles.has(role) ? veniceCatalog : veniceTextCatalog) : provider === "runware" ? runwareCatalog : provider === "openuncensored" ? ouCatalog : provider === "comfyui" ? comfyCatalog : catalog;
 }
 function isNanoConnection(c) {
   return /nano-?gpt/.test([c.provider, c.source, c.service, c.baseUrl, c.endpoint, c.url]
@@ -568,7 +605,7 @@ function connModels(c) {
 function marinaraModels(role) {
   const kind = role === "video" ? "video" : imageRoles.has(role) ? "image" : "text", out = new Map();
   if (providerOf(role) === "comfyui") return [];
-  const matches = providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "venice" ? isVeniceConnection : providerOf(role) === "runware" ? isRunwareConnection : providerOf(role) === "openuncensored" ? isOuConnection : isSpicyConnection;
+  const matches = providerOf(role) === "redpill" ? isRedpillConnection : providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "venice" ? isVeniceConnection : providerOf(role) === "runware" ? isRunwareConnection : providerOf(role) === "openuncensored" ? isOuConnection : isSpicyConnection;
   for (const c of connections) {
     if (!c || !matches(c) || connKind(c) !== kind) continue;
     for (const m of connModels(c)) {
@@ -589,6 +626,7 @@ function modelFor(role, ignoreSaved = false) {
   const saved = ignoreSaved ? undefined : onVenice ? config.veniceModels?.[role] : onRunware ? config.runwareModels?.[role] : onOu ? config.ouModels?.[role] : onComfy ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
   if (saved !== undefined && saved !== null && (saved || role === "vision" || role === "video")) return saved;
   const cat = catFor(role);
+  if (cat === redpillCatalog) return role === "writer" ? marinaraModels(role)[0]?.[0] || "" : "";
   // ComfyUI: the same checkpoint makes new pictures and hearted ones (IPAdapter holds the face). Lustify first.
   if (onComfy) {
     const gen = config.comfyModels?.gen;
@@ -1862,7 +1900,7 @@ function replyJson(data, key = "") {
 }
 // Model-aware requests: JSON mode where the model supports it, more room and no temperature for reasoning models.
 function shapeRequest(body, provider) {
-  const meta = (provider === "nanogpt" ? nanoCatalog : catalog).meta.get(body.model) || {};
+  const meta = (provider === "redpill" ? redpillCatalog : provider === "nanogpt" ? nanoCatalog : catalog).meta.get(body.model) || {};
   const text = JSON.stringify(body.messages || []);
   const shaped = { ...body };
   if (meta.structured && /Return JSON only|requested JSON/.test(text)) shaped.response_format = { type: "json_object" };
@@ -1881,6 +1919,7 @@ async function chatCompletion(body, key = textKey(), provider = textProvider()) 
     body = rest;
   }
   const shaped = shapeRequest(body, provider);
+  if (provider === "redpill") return sendChat(shaped, key, provider);
   try {
     return await sendChat(shaped, key, provider).catch(async (e) => {
       if (!/Could not reach/.test(e.message)) throw e;
@@ -1901,10 +1940,10 @@ async function sendChat(body, key, provider) {
   const name = textProviderNames[provider];
   if (!key) throw Error("Enter your " + name + " key in Settings and save it.");
   if (!body.model) throw Error("Choose a " + name + " " + (Array.isArray(body.messages?.at(-1)?.content) ? "vision" : "writing") + " model in Settings and save it.");
-  const url = provider === "nanogpt" ? nanoApi + "/api/v1/chat/completions" : provider === "venice" ? veniceApi + "/chat/completions" : spicyChatUrl;
+  const url = provider === "redpill" ? redpillApi + "/chat/completions" : provider === "nanogpt" ? nanoApi + "/api/v1/chat/completions" : provider === "venice" ? veniceApi + "/chat/completions" : spicyChatUrl;
   // Venice adds its own system prompt unless told not to; Likeness’s instructions must stand alone.
   const extra = provider === "venice" ? { venice_parameters: { include_venice_system_prompt: false } } : {};
-  const r = await request(provider === "venice" ? url : viaRelay(url), {
+  const r = await request(provider === "venice" || provider === "redpill" ? url : viaRelay(url), {
     method: "POST", credentials: "omit", redirect: "error",
     headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
     body: JSON.stringify({ ...body, ...extra, stream: false }),
@@ -3479,7 +3518,7 @@ button(serverSection,"Cancel queued likeness comparison",async()=>{
   note("Cancellation requested. A comparison already submitted may still incur a charge.");
 });
 const nativeWardrobeBox=section("Server wardrobe administration");
-nativeWardrobeBox.append(node("small","Select a chat and character in the normal selector. Pause and drain the native worker before making changes. Only learning actions send photos to Venice for analysis."));
+nativeWardrobeBox.append(node("small","Select a chat and character in the normal selector. Pause and drain the native worker before making changes. Only confirmed learning actions send photos to the configured vision provider for analysis."));
 const nativeWardrobeStatus=node("small","Load the selected character's wardrobe.");
 nativeWardrobeBox.append(nativeWardrobeStatus);
 const nativeWardrobeItems=label(nativeWardrobeBox,"Saved outfit",node("select"));
@@ -3630,7 +3669,8 @@ async function queueWardrobe(actionName){
       const examples=good===rated?[good]:[good,rated];
       if(actionName==="learn-batch")examples.push(...local.filter(r=>r.rating!=="unrated"&&!examples.includes(r)).slice(0,4-examples.length));
       const requestText=actionName==="refresh-learning"?"Reanalyze both the target and any comparison photo.":"Reuse saved observations and analyze new or changed photos.";
-      if(!window.confirm(requestText+" Confirm the rating and any new link. Each image must show one fully clothed adult in an ordinary setting. Allow one paid Venice request with the full photos if needed? Review changes before applying them.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
+      extra.visionProvider=shared.serverWorkerStatus?.visionProvider==="redpill"?"redpill":"venice";
+      if(!window.confirm(requestText+" Confirm the rating and any new link. Each image must show one fully clothed adult in an ordinary setting. Allow one paid "+(extra.visionProvider==="redpill"?"RedPill":"Venice")+" request with the full photos if needed? Review changes before applying them.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
       Object.assign(extra,{referenceId:refId,rating:rated.rating,evidence:examples.map(r=>[r.id,r.galleryId,r.rating])});
     }else if(actionName==="restore-description"){
       const prior=item.nativeOutfitHistory?.[0];
@@ -3732,13 +3772,16 @@ function imageFormSettings() {
   return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), models, runwareModels, comfyModels, ouModels, veniceModels };
 }
 const textProviderSelect = label(settings, "Writing and vision run on", node("select"));
-options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["venice", "Venice"], ["spicyapi", "SpicyAPI"]]);
+options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["redpill", "RedPill (OpenAI compatible)"], ["venice", "Venice"], ["spicyapi", "SpicyAPI"]]);
 const veniceTextKeyInput = label(settings, "Venice key (writing and vision)", node("input"));
 veniceTextKeyInput.type = "password";
 veniceTextKeyInput.autocomplete = "off";
 veniceTextKeyInput.placeholder = "Venice API key (shared with Venice pictures)";
 veniceTextKeyInput.addEventListener("input", () => { draftKeys.venice = veniceTextKeyInput.value; if (imageProviderSelect.value === "venice") keyInput.value = veniceTextKeyInput.value; });
 keyInput.addEventListener("input", () => { if (imageProviderSelect.value === "venice") veniceTextKeyInput.value = keyInput.value; });
+const redpillKeyInput = label(settings, "RedPill key · optional for browser requests. Leave blank with an Unraid worker key.", node("input"));
+redpillKeyInput.type = "password";
+redpillKeyInput.autocomplete = "off";
 const nanoKeyInput = label(settings, "NanoGPT key", node("input"));
 nanoKeyInput.type = "password";
 nanoKeyInput.autocomplete = "off";
@@ -3791,7 +3834,7 @@ function modelPicker(role, title, allowNone = false) {
       other.append(new Option("Custom model id…", "__custom"));
       groups.push(other);
       select.replaceChildren(...groups);
-      select.value = wanted || (allowNone ? "" : [...select.options][0]?.value || "__custom");
+      select.value = wanted || (allowNone ? "" : cat === redpillCatalog ? "__custom" : [...select.options][0]?.value || "__custom");
       custom.hidden = select.value !== "__custom";
       p.describe();
     },
@@ -3850,6 +3893,7 @@ settings.append(catalogStatus);
 // and video come from your Marinara connections and the live catalogues. Choices you made stay.
 function bestVisionModel(writer) {
   const cat = catFor("vision");
+  if (cat === redpillCatalog) return "";
   if (writer && cat.meta.get(writer)?.vision) return writer;
   const mine = new Set(marinaraModels("vision").map(([id]) => id));
   const scored = (cat.lists.vision || []).map(([id]) => {
@@ -3864,7 +3908,7 @@ async function autoConfigure(force = false) {
   try {
     const chat = chatId && await host("/chats/" + enc(chatId));
     const conn = connections.find((c) => c.id === (chat?.connectionId || chat?.connection_id));
-    if (conn?.model && connKind(conn) === "text" && (tp === "nanogpt" ? isNanoConnection(conn) : tp === "venice" ? isVeniceConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
+    if (conn?.model && connKind(conn) === "text" && (tp === "redpill" ? isRedpillConnection(conn) : tp === "nanogpt" ? isNanoConnection(conn) : tp === "venice" ? isVeniceConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
   } catch {}
   const isSet = (role) => {
     const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : imageRoles.has(role) && imageProvider() === "comfyui" ? config.comfyModels?.[role] : imageRoles.has(role) && imageProvider() === "openuncensored" ? config.ouModels?.[role] : imageRoles.has(role) && imageProvider() === "venice" ? config.veniceModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
@@ -3900,23 +3944,24 @@ async function maybeAutoConfigure() {
   note(done.length ? "Set up automatically from Marinara and the model catalogues:\n" + done.join("\n") + "\nChange anything in Settings; your choices are kept." : "Settings checked: nothing needed changing.");
 }
 async function refreshPickers(force = false) {
+  redpillKeyInput.parentElement.hidden = textProvider() !== "redpill";
   nanoKeyInput.parentElement.hidden = textProvider() !== "nanogpt";
   veniceTextKeyInput.parentElement.hidden = textProvider() !== "venice";
   veniceTextKeyInput.value = draftKeys.venice || "";
   for (const p of Object.values(pickers)) p.fill();
   catalogStatus.textContent = "Loading model lists…";
-  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null, imageProvider() === "venice" ? loadVeniceCatalog(force) : null, textProvider() === "venice" ? loadVeniceTextCatalog(force) : null]);
+  await Promise.all([loadCatalog(force), textProvider() === "redpill" ? loadRedpillCatalog(force) : null, textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null, imageProvider() === "venice" ? loadVeniceCatalog(force) : null, textProvider() === "venice" ? loadVeniceTextCatalog(force) : null]);
   if (!alive) return;
   await adoptKlein();
   for (const p of Object.values(pickers)) p.fill(p.touched ? undefined : modelFor(p.role));
-  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error, imageProvider() === "venice" && veniceCatalog.error, textProvider() === "venice" && veniceTextCatalog.error].filter(Boolean);
+  const problems = [catalog.error, textProvider() === "redpill" && redpillCatalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error, imageProvider() === "venice" && veniceCatalog.error, textProvider() === "venice" && veniceTextCatalog.error].filter(Boolean);
   catalogStatus.textContent = problems.length
     ? "Some model lists could not load (" + problems.join("; ") + "). Recommended picture models are still listed."
     : "Model lists loaded" + (spicyKey() || imageProvider() !== "spicyapi" ? "" : "; save your SpicyAPI key to see every picture model your account can use") + ".";
 }
 textProviderSelect.onchange = () => {
   textProviderOverride = textProviderSelect.value;
-  for (const r of ["writer", "vision"]) { pickers[r].touched = false; pickers[r].fill(modelFor(r)); }
+  for (const r of ["writer", "vision"]) { pickers[r].custom.value = ""; pickers[r].touched = false; pickers[r].fill(modelFor(r)); }
   refreshPickers().catch(() => {});
 };
 const heat = label(settings, "Heat · how far scene drafts and contextual photos may go", node("select"));
@@ -4043,7 +4088,7 @@ async function withFormSettings(fn) {
   const saved = config;
   const tp = textProviderSelect.value;
   const prov = imageProviderSelect.value;
-  config = { ...config, appearanceMode: appearanceModeSelect.value, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
+  config = { ...config, appearanceMode: appearanceModeSelect.value, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), redpillKey: redpillKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
     models: prov !== "spicyapi" ? { ...config.models, video: pickers.video.value } : { ...config.models, gen: pickers.gen.value, edit: pickers.edit.value, video: pickers.video.value },
     runwareModels: prov === "runware" ? { ...config.runwareModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.runwareModels,
     comfyModels: prov === "comfyui" ? { ...config.comfyModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.comfyModels,
@@ -4054,7 +4099,7 @@ async function withFormSettings(fn) {
   try { return await fn(); } finally { config = config.kleinAdopted && !saved.kleinAdopted ? { ...saved, kleinAdopted: true, comfyModels: { ...saved.comfyModels, ...config.comfyModels } } : saved; }
 }
 button(controls, "Auto-configure from Marinara", async () => {
-  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
+  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), redpillKey: redpillKeyInput.value.trim(), textProvider: textProviderSelect.value };
   connections = await host("/connections");
   await refreshPickers(true);
   const done = await autoConfigure(true);
@@ -4075,6 +4120,7 @@ function fillForm() {
   comfyDetailSelect.value = config.comfy?.detail || "off";
   keyInput.value = draftKeys[imageProviderSelect.value] || "";
   paintKeyHint();
+  redpillKeyInput.value = config.redpillKey || "";
   nanoKeyInput.value = config.nanoKey || "";
   textProviderSelect.value = textProvider();
   relayInput.value = config.relay || "";
@@ -4124,7 +4170,7 @@ button(controls, "Save settings", async () => {
     ...config,
     version: 2,
     ...imageFormSettings(),
-    nanoKey: nanoKeyInput.value.trim(),
+    nanoKey: nanoKeyInput.value.trim(), redpillKey: redpillKeyInput.value.trim(),
     textProvider: textProviderSelect.value,
     relay: relayAddress(relayInput.value),
     heat: heat.value,
@@ -4237,6 +4283,11 @@ button(controls, "Check connection (free)", async () => {
       note("Checking SpicyAPI…");
       const r = await spicy("/models?modality=image").then(() => "", (e) => e.message);
       lines.push(r ? "✗ SpicyAPI key check failed: " + r : "✓ SpicyAPI key accepted.");
+    }
+    if (textProvider() === "redpill") {
+      await loadRedpillCatalog(true);
+      lines.push(redpillCatalog.error || "RedPill models listed · " + redpillCatalog.lists.writer.length);
+      if (!textKey()) lines.push("A server-only key is checked on the worker. The extension cannot read it.");
     }
     if (textProvider() === "nanogpt") {
       if (!textKey()) lines.push("✗ No NanoGPT key entered.");
@@ -6836,15 +6887,16 @@ async function describeReference(id, ref) {
 async function queueLikeness(person,ref,path,direction){
   const shared=await serverStore?.get(),control=shared?.serverRuntime;
   if(!control?.enabled||control.paused||control.protocol!=="native-v1")throw Error("Resume native monitoring to queue a comparison.");
-  if(!shared.serverWorkerStatus?.likenessLearning)throw Error("Configure the worker Venice key and vision model first.");
+  if(!shared.serverWorkerStatus?.likenessLearning)throw Error("Configure the worker vision provider key and vision model first.");
   const entry=shared["photos/"+person]?.find(x=>x.path===path&&x.chat===chatId);
   if(!entry?.learnId||entry.anchorRevision!==ref.revision)throw Error("Choose a new solo server photo made with this heart in the selected chat (up to 4 MiB).");
   const chat=entry.chat,key="serverLikeness/"+chat,pending=shared[key];
   if(control.scope!=="all"&&!control.chatIds?.includes(chat))throw Error("Chat outside worker scope.");
   if(pending?.revision===control.revision&&pending.id!==shared["serverLikenessResult/"+chat]?.id)throw Error("Wait for the previous comparison to finish.");
-  if(!window.confirm("Send the full heart and solo photo to Venice for up to one paid vision call? Both must show a fully clothed fictional adult in an ordinary setting. The rating will reinforce "+(direction==="up"?"matching":"differing")+" features in future photos."))return;
+  const visionProvider=shared.serverWorkerStatus?.visionProvider==="redpill"?"redpill":"venice";
+  if(!window.confirm("Send the full heart and solo photo to "+(visionProvider==="redpill"?"RedPill":"Venice")+" for up to one paid vision call? Both must show a fully clothed fictional adult in an ordinary setting. The rating will reinforce "+(direction==="up"?"matching":"differing")+" features in future photos."))return;
   await serverStore.patch({[key]:{id:uid(),at:Date.now(),revision:control.revision,person,jobId:entry.learnId,
-    galleryId:entry.id,anchorRevision:ref.revision,previous:ref.votes[path]?.direction||null,direction,confirm:true}});
+    visionProvider,galleryId:entry.id,anchorRevision:ref.revision,previous:ref.votes[path]?.direction||null,direction,confirm:true}});
   note("Likeness feedback queued. Check Server-side automatic photos for the result.");
 }
 async function rate(row,direction,id=characterSelect.value) {

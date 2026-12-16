@@ -17,7 +17,9 @@ export async function processWardrobeRequest(api,ledger,ext,shared,control,opera
  if(c?.revision!==req.revision||!c.paused||c.pauseToken!==req.pauseToken||fresh[key]?.id!==req.id||fresh.serverWorkerStatus?.drainedToken!==req.pauseToken||fresh.serverWorkerStatus?.drainedRevision!==req.revision||age<0||age>120000)return false;
  if(prior?.status==="claimed")record=await ledger.maintenanceReceipt(hash,{...base,status:"needs-review",detail:"Interrupted maintenance; inspect wardrobe before retrying"});
  else if(!prior){
-  const valid=actions.has(req.action)&&typeof req.person==="string"&&req.person.length>0&&req.person.length<=512&&Number.isFinite(req.at)&&req.at<=Date.now()+60000&&Date.now()-req.at<=1800000;
+  const analyzing=["learn","learn-batch","rate-learn","refresh-learning"].includes(req.action);
+  const sameProvider=(req.visionProvider??"venice")===(learning?.config?.provider??"venice");
+  const valid=(!analyzing||sameProvider)&&actions.has(req.action)&&typeof req.person==="string"&&req.person.length>0&&req.person.length<=512&&Number.isFinite(req.at)&&req.at<=Date.now()+60000&&Date.now()-req.at<=1800000;
   if(!valid)record=await ledger.maintenanceReceipt(hash,{...base,status:"rejected",detail:"Invalid or expired request"});
   else{
    await ledger.maintenanceReceipt(hash,{...base,status:"claimed"});
