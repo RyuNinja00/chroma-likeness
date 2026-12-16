@@ -70,3 +70,23 @@ test("hidden context is not sent to the planner",async()=>{
  });
  assert.equal(body.recent.length,1);
 });
+
+test("planner validates two-person cast, framing and ordinary outfit state",async()=>{
+ const cfg={provider:"nanogpt",writer:"writer",textKey:"test",ratio:"auto"};
+ const people=[{id:"a",name:"A"},{id:"b",name:"B"}];
+ const response={picture:true,characterId:"a",characterIds:["a","b"],prompt:"Two friends in a garden",framing:"landscape",outfits:{a:"blue coat",b:"green sweater"}};
+ const mock=async()=>new Response(JSON.stringify({choices:[{message:{content:JSON.stringify(response)}}]}));
+ const p=await plan(cfg,[],people,"roleplay",null,mock,{outfits:{a:"red coat"}});
+ assert.deepEqual(p.characterIds,["a","b"]);assert.equal(p.ratio,"4:3");assert.equal(p.outfits.b,"green sweater");
+ response.characterIds=["a","unknown"];
+ await assert.rejects(plan(cfg,[],people,"roleplay",null,mock),/Invalid pictured cast/);
+});
+test("two-person edit reserves one reference per character and preserves safe mode",async()=>{
+ const a={refs:["data:image/png;base64,YQ==","extra"]},b={refs:["data:image/png;base64,Yg=="]};
+ let body;
+ const r=await image({edit:"test",imageKey:"test"},{prompt:"Two friends in a garden",ratio:"4:3"},[a,b],async(_url,opts)=>{
+  body=JSON.parse(opts.body);
+  return new Response(new Uint8Array([137,80,78,71,13,10,26,10,0]),{headers:{"content-type":"image/png"}});
+ });
+ assert.equal(r.model,"test");assert.deepEqual(body.images,[a.refs[0],b.refs[0]]);assert.equal(body.aspect_ratio,"4:3");assert.equal(body.safe_mode,true);
+});
