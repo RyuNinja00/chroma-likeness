@@ -46,7 +46,7 @@ export function nextReply(messages,control,chatId,cursor,now=Date.now()){
   return {advance,reply:null,pending:false};
 }
 // A manual request is immutable and scoped to a selected chat.
-export function manualRequest(shared, chats, revision, now=Date.now()) {
+export function manualRequest(shared, chats, revision, now=Date.now(),lastId=null) {
   const requests=[];
   for(const chat of chats) {
     const req=shared["serverManual/"+chat.id], result=shared["serverManualResult/"+chat.id];
@@ -65,7 +65,9 @@ export function manualRequest(shared, chats, revision, now=Date.now()) {
     if(!Number.isFinite(req.at)||req.at>now+60000)continue;
     requests.push({chat,req,expired:now-req.at>1800000,cancelled:shared["serverManualCancel/"+chat.id]?.id===req.id});
   }
-  return requests.sort((a,b)=>a.req.at-b.req.at||a.req.id.localeCompare(b.req.id))[0]||null;
+  requests.sort((a,b)=>a.req.at-b.req.at||a.req.id.localeCompare(b.req.id));
+  const index=requests.findIndex(x=>x.req.id===lastId);
+  return requests[(index+1)%requests.length]||null;
 }
 export function manualTarget(turns,id,now=Date.now()) {
   const m=turns.find(x=>x.id===id), extra=parse(m?.extra)||{};
@@ -111,7 +113,7 @@ export function budgetLimit(value) {
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;
+    this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
@@ -138,6 +140,29 @@ export class Worker {
     }
     return count;
   }
+  setBlocked(chatId,reason){
+    this.blocked.delete(chatId);
+    if(reason)this.blocked.set(chatId,{reason,at:Date.now()});
+    while(this.blocked.size>32)this.blocked.delete(this.blocked.keys().next().value);
+  }
+  async resetBacklog(ext,shared,control){
+    const requests=Object.entries(shared).filter(([key,req])=>key.startsWith("serverReset/")&&req&&typeof req.id==="string"&&req.id.length<=128&&req.id&&req.revision===control.revision&&req.pauseToken===control.pauseToken&&typeof control.pauseToken==="string"&&shared["serverResetResult/"+key.slice(12)]?.id!==req.id);
+    if(!requests.length)return;
+    const chats=scopeChats(await this.api.chats(),control);
+    for(const [key,req] of requests.slice(0,1)){
+      const id=key.slice(12), resultKey="serverResetResult/"+id;
+      let receipt=this.ledger.state.resets?.[id];
+      if(!chats.some(c=>c.id===id))receipt={id:req.id,revision:control.revision,status:"outside scope",at:Date.now()};
+      else if(receipt?.id!==req.id||receipt.revision!==control.revision){
+        const latest=(await this.api.page(id,1)).at(-1);
+        const current=await this.control(ext,control.revision);
+        if(!current?.serverRuntime.paused||current.serverRuntime.pauseToken!==control.pauseToken||current[key]?.id!==req.id)return;
+        receipt=latest?await this.ledger.resetCursor(id,req.id,control.revision,messageCursor(latest)):{id:req.id,revision:control.revision,status:"no messages",at:Date.now()};
+      }
+      this.setBlocked(id,null);
+      await this.api.patch(ext,{[resultKey]:receipt});
+    }
+  }
   async nativeBusy(chatId){
     if(!this.api.generationStatus)return false; // injected test adapter only
     const status=await this.api.generationStatus(chatId);
@@ -146,20 +171,21 @@ export class Worker {
   async heartbeat(ext,mode,extra={}) {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
-    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length}}});
+    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
-    if(c.paused===true){await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now(),drainedToken:c.pauseToken||null});return;}
+    if(c.paused===true){await this.resetBacklog(ext,s,c);await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now(),drainedToken:c.pauseToken||null});return;}
     const storageBytes=Buffer.byteLength(JSON.stringify(s));
     if(storageBytes>=850000){await this.heartbeat(ext,"storage near limit; new jobs paused",{storageBytes});return;}
     let cfg;
     try{cfg=this.providers.validate(s.config||{});}catch(e){await this.heartbeat(ext,e.message);return;}
     const chats=scopeChats(await this.api.chats(),c);
     if(!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
-    const manual=this.manualLast?null:manualRequest(s,chats,c.revision);
+    const manual=this.manualLast?null:manualRequest(s,chats,c.revision,Date.now(),this.lastManualId);
+    if(manual)this.lastManualId=manual.req.id;
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
     const chat=manual?.chat||nextChat(chats,this.lastChatId);
     if(!manual)this.lastChatId=chat.id;
@@ -178,7 +204,8 @@ export class Worker {
     const cursor=this.ledger.state.cursors[chat.id];
     const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
     const history=manual?{messages:direct?[]:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
-    if(!history.complete){await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
+    if(!history.complete){this.setBlocked(chat.id,"history exceeds catch-up limit");await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
+    this.setBlocked(chat.id,null);
     const turns=history.messages;
     const selected=direct?{}:manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
     if(manual && selected.reason){await finishManual(selected.reason);return;}
@@ -208,7 +235,7 @@ export class Worker {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id].status);await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
     }
-    if(await this.nativeBusy(chat.id)){await this.heartbeat(ext,"waiting for Marinara generation to finish");return;}
+    if(await this.nativeBusy(chat.id)){this.setBlocked(chat.id,"Marinara generating");await this.heartbeat(ext,"waiting for Marinara generation to finish");return;}
     const used=Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length;
     if(used>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:direct?"scene":manual?"manual":reply?"reply":"daily"})) {
