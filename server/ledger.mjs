@@ -33,6 +33,18 @@ export class Ledger {
     await this.save();
   }
   async cursor(id,value) { this.state.cursors[id]=value; await this.save(); }
+  async resetCursor(chat,requestId,revision,value){
+    this.state.resets??={};
+    const previous=this.state.resets[chat];
+    if(previous?.id===requestId&&previous.revision===revision)return previous;
+    const old=this.state.cursors[chat], oldAt=Date.parse(old?.createdAt||""), nextAt=Date.parse(value?.createdAt||"");
+    if(!Number.isFinite(nextAt)||typeof value.id!=="string"||!value.id)throw Error("Invalid reset cursor");
+    const advances=!Number.isFinite(oldAt)||nextAt>oldAt||(nextAt===oldAt&&value.id>old.id);
+    if(advances)this.state.cursors[chat]=value;
+    const receipt={id:requestId,revision,status:advances?"advanced":"already current",at:Date.now()};
+    this.state.resets[chat]=receipt;
+    await this.save();return receipt;
+  }
   async recoverInterrupted() {
     let changed=false;
     for(const j of Object.values(this.state.jobs)){
