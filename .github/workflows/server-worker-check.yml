@@ -29,7 +29,7 @@ jobs:
           bundle="$(bash scripts/package-native-worker.sh "${RUNNER_TEMP}/native-worker-release" "${GITHUB_SHA}")"
           mkdir -p "${RUNNER_TEMP}/native-worker-unpacked"
           tar -xzf "$bundle" -C "${RUNNER_TEMP}/native-worker-unpacked" --no-same-owner --no-same-permissions
-          { echo "### Native worker source bundle SHA-256"; echo "```"; cat "$bundle.sha256"; echo "```"; } >> "$GITHUB_STEP_SUMMARY"
+          { printf "### Native worker source bundle SHA-256\n\n"; sed 's/^/    /' "$bundle.sha256"; } >> "$GITHUB_STEP_SUMMARY"
       - name: Build native Docker image from packaged source and verify runtime
         run: |
           docker build -t chroma-worker-ci "${RUNNER_TEMP}/native-worker-unpacked/server"
