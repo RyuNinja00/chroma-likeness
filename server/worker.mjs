@@ -115,6 +115,10 @@ export function providerLimits(env=process.env,limit=budgetLimit(env.MAX_JOBS_PE
   const inherit=value=>value===undefined||value===""?limit:value;
   return {text:budgetLimit(inherit(env.MAX_TEXT_CALLS_PER_24H)),image:budgetLimit(inherit(env.MAX_IMAGE_CALLS_PER_24H))};
 }
+// An unavailable Engine must not be polled aggressively for hours.
+export function pollDelay(failures){
+  return failures>0?Math.min(120000,6000*2**Math.min(failures,5)):6000;
+}
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
     this.api=api;this.ledger=ledger;this.providers=providers;this.lastChatId="";this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();this.spool=null;this.lastManualId=null;this.blocked=new Map();this.providerLimits=providerLimits(process.env,limit);
@@ -359,16 +363,18 @@ export class Worker {
 async function main(){
   if(!process.argv.includes("--kernel-locked"))throw new Error("Start via npm start or the Docker image to acquire the volume lock");
   const dir=process.env.DATA_DIR||"/data";
-  let stopping=false;
-  process.on("SIGTERM",()=>{stopping=true;});process.on("SIGINT",()=>{stopping=true;});
+  let stopping=false, failures=0;
+  const idle=new AbortController();
+  const stop=()=>{stopping=true;idle.abort();};
+  process.on("SIGTERM",stop);process.on("SIGINT",stop);
   try{
     const ledger=new Ledger(dir);await ledger.init();await ledger.recoverInterrupted();
     const worker=new Worker(new Marinara(),ledger);
     worker.spool=new PhotoSpool(dir);
     console.log("Native Chroma worker started (Node.js, no browser)");
     while(!stopping){
-      try{await worker.tick();}catch(e){if(e instanceof LedgerWriteError)throw e;console.warn("Worker check failed:",e.status||e.name);}
-      if(!stopping)await sleep(6000);
+      try{await worker.tick();failures=0;}catch(e){if(e instanceof LedgerWriteError)throw e;failures++;console.warn("Worker check failed:",e.status||e.name,"next check in",pollDelay(failures)/1000,"seconds");}
+      if(!stopping)await sleep(pollDelay(failures),undefined,{signal:idle.signal}).catch(e=>{if(e.name!=="AbortError")throw e;});
     }
   }finally{console.log("Native worker stopped");}
 }
