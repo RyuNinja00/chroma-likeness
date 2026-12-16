@@ -17,7 +17,7 @@ const own = "chroma-likeness";
 // Native Node worker is independently deployed. This client owns UI and manual jobs.
 let serverGateBusy = false;
 const lastServerRefresh = new Map();
-const workerEligible = c => c?.id && ["conversation", "roleplay", "game"].includes(c.mode);
+const workerEligible = c => c?.id && ["conversation", "roleplay", "game"].includes(c.mode) && !(parse(c.metadata,{})||{}).internalAssistant;
 const parse = (x, fallback) => {
   if (typeof x !== "string") return x ?? fallback;
   try {
@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.3";
+const manifestVersion = "4.5.1-server.4";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -4149,8 +4149,25 @@ async function autoWatch() {
 }
 smart.append(node("small","Checks each new character reply in one chat with your writing model. A selected scene costs one additional image call. This replaces automatic native follow-up edits for the watched chat."));
 button(smart,"📷 Picture the last reply (1 text call + 1 paid image)",async()=>{
-  if ((serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Server monitoring owns contextual jobs. Disable it before manually picturing the last reply.");
   if (!chatId) throw Error("Select a chat first.");
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) {
+    const control=shared.serverRuntime;
+    if(control.protocol!=="native-v1")throw Error("Update server monitoring to the native protocol first.");
+    if(control.scope!=="all" && !control.chatIds?.includes(chatId))throw Error("This chat is outside the worker's selected scope.");
+    const key="serverManual/"+chatId;
+    const old=shared[key], result=shared["serverManualResult/"+chatId];
+    if(old?.revision===control.revision && result?.id!==old.id && Date.now()-old.at<1800000)throw Error("A request for this chat is already queued.");
+    const latest=(await recentTurns(chatId)).at(-1);
+    if(!latest?.id||!["assistant","character","model","narrator"].includes(latest.role)||!latest.content?.trim())throw Error("Select a chat with a completed character reply.");
+    const extra=parse(latest.extra,{})||{};
+    if(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image"))throw Error("That reply already has a photo.");
+    const request={id:uid(),replyId:latest.id,revision:control.revision,at:Date.now()};
+    await serverStore.patch({[key]:request});
+    serverModeLine.textContent="Manual contextual request queued on the server.";
+    note("Queued on the server. You can close this browser; no additional browser generation will start.");
+    return;
+  }
   await pollContext(watch?.mode==="context" ? watch : {chat:chatId,mode:"context"}, chatId, true);
 });
 button(smart,"Preview who would be pictured (1 text call)",async()=>{
@@ -6413,6 +6430,8 @@ async function serverModeGate() {
     const counts = status.jobs || {};
     if (recent) serverModeLine.textContent += " Completed: " + (counts.done || 0) + " · Needs review: " + (counts["needs-review"] || 0) + ".";
     const id = currentChat();
+    const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
+    if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : "queued")+".";
     const at = Number(status.results?.[id] || (status.resultChat === id ? status.resultAt : 0) || 0);
     if (id && at > (lastServerRefresh.get(id) || 0)) {
       lastServerRefresh.set(id, at);
