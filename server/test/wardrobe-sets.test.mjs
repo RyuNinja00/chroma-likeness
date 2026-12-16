@@ -10,7 +10,7 @@ const card={id:"p",data:{extensions:{chromaLikenessCloset:{o1:{title:"Coat",outf
 test("wardrobe patch targets only selected card or friend",()=>{
  const p=closetPatch(card,"p~friend~f1",{o2:{title:"Winter hat"}});
  assert.deepEqual(p.body.data.extensions,{chromaLikenessFriends:{f1:{closet:{o2:{title:"Winter hat"}}}}});
- assert.throws(()=>closetPatch(card,"p~friend~missing",{}),/Friend does not exist/);
+ assert.throws(()=>closetPatch(card,"p~friend~fmissing",{}),/Friend does not exist/);
 });
 test("wear and clear affect only selected character state and require drain",async()=>{
  const shared={serverRuntime:{enabled:true,scope:"all",paused:true,pauseToken:"token",revision:"r"},serverWorkerStatus:{drainedToken:"token",drainedRevision:"r",at:Date.now()},"state/a":{outfits:{q:"Gray coat"},outfitKeys:{q:"o3"},location:"Park"}};
