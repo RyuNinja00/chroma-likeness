@@ -1,0 +1,36 @@
+import { mkdir, readFile, writeFile, rename, open, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
+export const jobKey = (...parts) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+export class Ledger {
+  constructor(dir) { this.dir=dir; this.path=join(dir,"ledger.json"); this.state={jobs:{},cursors:{}}; }
+  async init() {
+    await mkdir(this.dir,{recursive:true,mode:0o700});
+    try { this.state=JSON.parse(await readFile(this.path,"utf8")); }
+    catch(e) { if(e.code!=="ENOENT") throw e; }
+    if(!this.state.jobs || !this.state.cursors) throw new Error("Invalid job ledger");
+  }
+  async save() {
+    await writeFile(this.path+".tmp",JSON.stringify(this.state),{mode:0o600});
+    await rename(this.path+".tmp",this.path);
+  }
+  async claim(id, metadata={}) {
+    if (Object.hasOwn(this.state.jobs,id)) return false;
+    this.state.jobs[id]={...metadata,status:"claimed",at:Date.now()};
+    await this.save(); return true;
+  }
+  async mark(id,status,details={}) {
+    this.state.jobs[id]={...this.state.jobs[id],...details,status,updated:Date.now()};
+    await this.save();
+  }
+  async cursor(id,value) { this.state.cursors[id]=value; await this.save(); }
+}
+// A volume lock prevents two processes on the same volume from running paid jobs.
+// An unclean shutdown leaves the lock; operator must verify no worker remains.
+export async function lock(dir) {
+  await mkdir(dir,{recursive:true,mode:0o700});
+  const path=join(dir,"worker.lock");
+  const handle=await open(path,"wx",0o600);
+  await handle.writeFile(String(process.pid)); await handle.close();
+  return async()=>unlink(path);
+}
