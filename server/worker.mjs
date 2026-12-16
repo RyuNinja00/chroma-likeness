@@ -56,8 +56,8 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
     const kind=req.kind||"context";
     if(kind==="context"){
       if(typeof req.replyId!=="string"||!req.replyId||req.replyId.length>512)continue;
-    }else if(kind==="scene"){
-      if(typeof req.scene!=="string"||!req.scene.trim()||req.scene.length>1800||
+    }else if(kind==="scene"||kind==="set"){
+      if((kind==="scene"?(typeof req.scene!=="string"||!req.scene.trim()||req.scene.length>1800):(chat.mode!=="conversation"||!Array.isArray(req.scenes)||req.scenes.length<2||req.scenes.length>3||req.scenes.some(x=>typeof x!=="string"||!x.trim()||x.length>600)))||
          !Array.isArray(req.characterIds)||req.characterIds.length<1||req.characterIds.length>2||
          new Set(req.characterIds).size!==req.characterIds.length||
          req.characterIds.some(id=>typeof id!=="string"||!id||id.length>512))continue;
@@ -199,6 +199,10 @@ export class Worker {
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
     const chat=manual?.chat||nextChat(chats,this.lastChatId);
     if(!manual)this.lastChatId=chat.id;
+    const isSet=manual?.req.kind==="set";
+    const setIds=isSet?manual.req.scenes.map((_,i)=>jobKey("set-frame",chat.id,manual.req.id,i)):[];
+    const setIndex=setIds.findIndex(id=>!Object.hasOwn(this.ledger.state.jobs,id));
+    const previousSetFailure=setIds.find(id=>this.ledger.state.jobs[id]&&this.ledger.state.jobs[id].status!=="done");
     const finishManual=async(status)=>{
       if(manual){
         const fresh=await this.api.storage(ext), key="serverManual/"+chat.id;
@@ -210,7 +214,9 @@ export class Worker {
     if(manual?.receipt){await finishManual(manual.req.status);return;}
     if(manual?.cancelled){await finishManual("cancelled");return;}
     if(manual?.expired){await finishManual("expired");return;}
-    const direct=manual?.req.kind==="scene";
+    if(isSet&&previousSetFailure){await finishManual("set stopped: "+this.ledger.state.jobs[previousSetFailure].status);return;}
+    if(isSet&&setIndex<0){await finishManual("set complete");return;}
+    const direct=manual?.req.kind==="scene"||isSet;
     const cursor=this.ledger.state.cursors[chat.id];
     const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
     const sceneReply=direct&&chat.mode!=="conversation";
@@ -233,7 +239,7 @@ export class Worker {
     const automaticId=reply?jobKey("reply",chat.id,reply.id):null;
     // An explicit request may re-plan a reply skipped before image generation,
     // but never replay a completed or ambiguous paid image request.
-    const id=direct?jobKey("scene",chat.id,manual.req.id):reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):!manual&&dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
+    const id=isSet?setIds[setIndex]:direct?jobKey("scene",chat.id,manual.req.id):reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):!manual&&dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
     if(!id){await finishManual("no eligible reply");await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     const current=await this.control(ext,c.revision);
     if(!current || current.serverRuntime.paused===true)return;
@@ -250,7 +256,7 @@ export class Worker {
     const usage=this.usage();
     if(usage.claims>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
     if(usage.text>=this.providerLimits.text||usage.image>=this.providerLimits.image){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
-    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1})) {
+    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:isSet?"set-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(isSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{})})) {
       if(reply&&!manual)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
     }
@@ -274,7 +280,7 @@ export class Worker {
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
       await this.ledger.mark(id,"planning",{textSubmittedAt:Date.now()});
-      const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:manual.req.scene,characterIds:manual.req.characterIds}:null);
+      const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:isSet?manual.req.scenes[setIndex]:manual.req.scene,characterIds:manual.req.characterIds}:null);
       if(!p){await this.ledger.mark(id,"skipped");return;}
       const beforeImage=await this.control(ext,c.revision);
       if(!beforeImage||(manual&&beforeImage["serverManualCancel/"+chat.id]?.id===manual.req.id)){await this.ledger.mark(id,"cancelled");return;}
@@ -356,7 +362,12 @@ export class Worker {
       // Back off on rate limiting / overload without replaying an ambiguous paid job.
       if(e.status===429||e.status===503)await sleep(60000);
     } finally {
-      if(manual&&!this.ledger.failed)await finishManual(this.ledger.state.jobs[id]?.status||"needs-review").catch(()=>{});
+      if(manual&&!this.ledger.failed){
+        const status=this.ledger.state.jobs[id]?.status||"needs-review";
+        if(isSet&&status==="done"&&setIndex<setIds.length-1){
+          await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now()}}).catch(()=>{});
+        }else await finishManual(isSet?(status==="done"?"set complete":"set stopped: "+status):status).catch(()=>{});
+      }
     }
   }
 }
