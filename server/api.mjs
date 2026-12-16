@@ -24,21 +24,27 @@ export class Marinara {
     if(r.status===204)return null;
     return r.json();
   }
+  async gallery(id){
+    const rows=await this.request("/api/gallery/"+enc(id));
+    if(!Array.isArray(rows))throw new Error("Unexpected gallery response");
+    return rows;
+  }
   async extension() {
     const rows = await this.request("/api/personal-extensions/runtime/client");
+    if(!Array.isArray(rows))throw new Error("Unexpected approved extensions response");
     const matches = rows.filter(x => x.name === "Chroma Likeness" && x.executionMode === "full-page");
     if (matches.length !== 1 || !matches[0].id) throw new Error("Exactly one approved Chroma Likeness extension is required");
     return matches[0];
   }
   async storage(ext) {
     const r = await this.request("/api/personal-extensions/" + enc(ext.id) + "/storage");
-    if (!r.value || typeof r.value !== "object") throw new Error("Invalid extension storage");
+    if (!r?.value || typeof r.value !== "object" || Array.isArray(r.value)) throw new Error("Invalid extension storage");
     return r.value;
   }
   async patch(ext, patch) {
     return this.request("/api/personal-extensions/" + enc(ext.id) + "/storage", "PATCH", patch);
   }
-  chats() { return this.request("/api/chats"); }
+  async chats() { const rows=await this.request("/api/chats");if(!Array.isArray(rows))throw new Error("Unexpected chat list");return rows; }
   chat(id) { return this.request("/api/chats/" + enc(id)); }
   async generationStatus(id) {
     const value=await this.request("/api/generate/status/"+enc(id));
@@ -50,7 +56,8 @@ export class Marinara {
     if(before) query.set("before",before.createdAt+"|"+enc(before.id));
     const rows=await this.request("/api/chats/"+enc(id)+"/messages?"+query);
     if(!Array.isArray(rows))throw new Error("Unexpected messages response");
-    return rows.sort((a,b)=>String(a.createdAt||"").localeCompare(String(b.createdAt||""))||String(a.id).localeCompare(String(b.id)));
+    if(rows.some(m=>!m||typeof m.id!=="string"||!Number.isFinite(Date.parse(m.createdAt))))throw new Error("Malformed message page");
+    return rows.sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt)||(a.id<b.id?-1:a.id>b.id?1:0));
   }
   async turns(id, limit=32) {
     return (await this.page(id,limit)).filter(x=>["assistant","character","model","narrator","user"].includes(x.role));
@@ -62,6 +69,7 @@ export class Marinara {
       const page=await this.page(id,pageSize,before);
       pages=page.concat(pages);
       if(page.length<pageSize || Date.parse(page[0]?.createdAt||"")<since){complete=true;break;}
+      if(before?.id===page[0]?.id&&before?.createdAt===page[0]?.createdAt)break;
       before=page[0];
     }
     const unique=[...new Map(pages.map(m=>[m.id,m])).values()];
