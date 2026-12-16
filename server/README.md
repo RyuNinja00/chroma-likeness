@@ -7,7 +7,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.13 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.14 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
@@ -116,3 +116,30 @@ Run from repo root: `node --test server/test/*.test.mjs`. The GitHub workflow ch
 - The API client rejects malformed list/storage/message responses and orders same-time messages by the same ID comparison as the worker. Repeated full history pages no longer waste the entire pagination allowance and are treated as incomplete. The new audit validates the actual installed API's cursor behavior rather than assuming every Marinara release is identical.
 - Repeated top-level Engine/API failures now increase the polling delay from six seconds to a maximum of two minutes, resetting to six seconds after a successful tick. SIGTERM interrupts an idle polling delay but does not abort a paid request already underway. Persistent ledger failures still terminate the worker. This is not a provider retry mechanism.
 - CI tests exercise redacted compatibility output, chat scope, repeated cursor responses, malformed API responses and retry delays. The actual live audit needs to be run on the Docker host. Provider authentication, real photo delivery, closed-browser behavior, Slurp integration, additional providers and full generation parity remain unverified or pending.
+
+## Revision .14 — wardrobe administration, native everyday photo sets, provider reservation windows
+
+### Wardrobe administration
+
+The existing character-card wardrobe schema is retained, including separate friend closets. The native CLI supports listing, creating, editing, removing, selecting and clearing saved outfit descriptions. List is read-only. For mutations, pause native jobs and wait for the worker's drain acknowledgement; avoid simultaneous browser wardrobe edits. Commands from server/ (substitute actual chat and character IDs; friend IDs use OWNER~friend~SLOT):
+
+```sh
+docker compose exec -T chroma-worker node wardrobe.mjs list CHAT PERSON
+docker compose exec -T chroma-worker node wardrobe.mjs save CHAT PERSON "Rain jacket" "Yellow rain jacket and jeans"
+docker compose exec -T chroma-worker node wardrobe.mjs edit CHAT PERSON OUTFIT_KEY "Rain jacket" "Green rain jacket and jeans"
+docker compose exec -T chroma-worker node wardrobe.mjs wear CHAT PERSON OUTFIT_KEY
+docker compose exec -T chroma-worker node wardrobe.mjs clear CHAT PERSON
+docker compose exec -T chroma-worker node wardrobe.mjs remove CHAT PERSON OUTFIT_KEY --confirm
+````
+
+Edits use narrow nested patches and verify the returned card; removal requires explicit confirmation. Worn-outfit text is updated for the selected chat when the selected item is edited or removed. Other chats reconcile stale wardrobe links when next planning. The existing browser wardrobe interface remains available; outfit-specific reference image rendering, automatic visual learning and a native wardrobe UI are not migrated. CLI arguments can appear in shell history; do not include sensitive information. The API does not offer transactional writes across card and chat state; check the card if a subsequent state update fails.
+
+### Native everyday photo sets
+
+Select **Server photo set** in the existing Create section. Enter two or three independent ordinary, non-sexual everyday scenes, one per line, and select one or two existing cast members. This feature is Conversation-only. Each scene uses the same restricted native single-photo planner and supported provider configuration; no transcript history is sent. It is not a port of the original escalating sequence generator. Each frame has a persistent child job ID and independently consumes at most one text and one image attempt. Photos post separately as they finish. A declined or failed frame stops the remainder; a completed frame is not replayed after restart. Cancellation and expiry stop future frames, not an already submitted call. A partial set retains delivered images and any recovery copies. The legacy browser set control is unavailable while native monitoring is active.
+
+### Provider coordination
+
+Optional `CHROMA_QUIET_HOURS=08:00-09:00,23:00-01:00` in server/.env reserves daily local-time windows for other workloads. Set TZ to the relevant timezone. No new provider work starts during these windows; if a window begins during planning the image is skipped. Existing in-flight requests may finish. Pending manual requests retain their normal expiry. Invalid time ranges are rejected. This supplements the per-chat generation status check and persistent usage limits.
+
+A true account-wide FIFO with Marinara/Slurp is **not implemented**. Upstream `packages/server/src/services/image/image-generation-queue.ts` exposes an internal in-process `runMediaGenerationRequest` service, not a documented external lease/queue endpoint. The native Gallery selfie route compiles its own prompts and uses configured connections; substituting that route is not equivalent to Chroma's reference workflow. A supported upstream integration contract would be required before sharing that queue; do not assume quiet-hour windows enforce mutual exclusion. Live deployment and actual Slurp tests are still pending.
