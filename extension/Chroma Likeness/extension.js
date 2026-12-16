@@ -5283,6 +5283,7 @@ button(create,"Queue everyday photo set on server",async()=>{
 const setSize = label(create, "Photo set size", node("select"));
 options(setSize, [["3", "3 photos"], ["4", "4 photos"]]);
 button(create, "Generate a photo set (1 text call + 3–4 paid calls)", async () => {
+  if(serverStore&&(await serverStore.get())?.serverRuntime?.enabled)throw Error("Use the server photo set control while native monitoring is active.");
   const c = cards.find((c) => c.id === characterSelect.value);
   if (!chatId || !c) throw Error("Select a chat and character first.");
   await makeSet(chatId, c, cards.find((x) => x.id === companion.value), Number(setSize.value) || 3, prompt.value.trim());
