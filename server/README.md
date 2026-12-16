@@ -4,9 +4,16 @@
 
 The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling and ComfyUI](#shared-marinara-media-scheduling-and-comfyui) require a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
+## RedPill
+
+1. Open **Chroma Likeness → Settings → Writing and vision run on → RedPill (OpenAI compatible)**. Choose the writing model or use **Custom model id…** with the full model ID from your RedPill account. Keep your existing picture provider and click **Save settings**.
+2. In the [Unraid installer](UNRAID.md) enter the RedPill API key at the hidden prompt. For Compose set `CHROMA_REDPILL_KEY` in the existing private `.env` and rebuild the worker. The worker uses [RedPill chat completions](https://docs.redpill.ai/developers/quickstart) directly. A worker key takes precedence over a separately entered extension key. The worker never exposes its key to the client. Browser-based tools can use an optional key saved in extension storage and may depend on browser cross-origin access.
+3. For optional server learning, supply a RedPill vision model ID via the installer or `CHROMA_REDPILL_VISION_MODEL` in Compose. Use a model that accepts several images and structured JSON. This requires the worker RedPill key. It overrides Venice for both wardrobe and likeness analysis, independently of the writer. A blank setting leaves Venice learning unchanged. To clear a previously saved override in Unraid, enter a single `-`. The separate garment study CLI still uses Venice.
+4. Refresh the extension after changing providers. Confirm the provider shown before sharing photos. Queued requests for a different provider are rejected. Cached observations are separated by provider and model. The worker preflight checks presence of settings only. Real requests may incur charges.
+
 ## Context and continuity
 
-Import server.24, open **Chroma Likeness → Settings** and click **Save settings** after changing the options below. All three new switches default off. Each extra writer call uses the worker's job and text allowance. Each generated image also uses image allowance.
+Import server.25, open **Chroma Likeness → Settings** and click **Save settings** after changing the options below. All three new switches default off. Each extra writer call uses the worker's job and text allowance. Each generated image also uses image allowance.
 
 | Setting | When enabled |
 | --- | --- |
@@ -27,7 +34,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.24 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.25 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
@@ -36,7 +43,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 
 ## Shared Marinara media scheduling and ComfyUI
 
-Version 0.4.0 supports **optional shared image execution**. The standard worker calls Venice, Runware or an explicitly enabled SpicyAPI image account directly. To share lanes, build a derived Marinara image and enable the worker overlay below. Stock Marinara exposes its queue inside the Node process. Its Gallery routes have chat, prompt and reference constraints. The small build-time change registers a consumer in the existing connections plugin. It opens no HTTP route and adds no service to the network.
+Version 0.4.1 supports **optional shared image execution**. The standard worker calls Venice, Runware or an explicitly enabled SpicyAPI image account directly. To share lanes, build a derived Marinara image and enable the worker overlay below. Stock Marinara exposes its queue inside the Node process. Its Gallery routes have chat, prompt and reference constraints. The small build-time change registers a consumer in the existing connections plugin. It opens no HTTP route and adds no service to the network.
 
 The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5). It uses internal APIs and needs a compatibility check when Engine changes. The build refuses an unrecognized plugin layout. Test on a staging copy first. Never mount the worker ledger or Docker socket into the Engine.
 
@@ -46,7 +53,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
 
    ```sh
    docker volume create chroma-media
-   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.4.0 server
+   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.4.1 server
    ```
 
 2. In the existing Marinara Compose project, use the derived image for the Engine service and merge the following entries into its existing configuration. Retain the current ports, storage, network, authentication and other settings. Use your actual service name. Run one Engine replica and one worker on the same Docker host, with matching node UID and write access to the private exchange volume. Only these two containers should have access.
@@ -54,7 +61,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
    ```yaml
    services:
      marinara:
-       image: marinara-chroma:0.4.0
+       image: marinara-chroma:0.4.1
        environment:
          CHROMA_SHARED_MEDIA: "1"
          CHROMA_COMFY_CONNECTION: "${CHROMA_COMFY_CONNECTION:-}"
@@ -114,7 +121,7 @@ For a local change, try **Replace the jacket with a green raincoat. Keep the pos
 
 ### Native worker opt-in
 
-1. Pause and drain the worker. Select SpicyAPI for pictures and save one of the three editors above. Choose Seedream 5.0 Pro, Seedream 5.5, Z-Image Spicy or Z-Image Spicy Pro for first pictures without a reference. Keep a supported NanoGPT or Venice writing model.
+1. Pause and drain the worker. Select SpicyAPI for pictures and save one of the three editors above. Choose Seedream 5.0 Pro, Seedream 5.5, Z-Image Spicy or Z-Image Spicy Pro for first pictures without a reference. Keep a supported RedPill, NanoGPT or Venice writing model.
 2. Set `CHROMA_SPICYAPI_KEY` privately in the worker's `.env`. Use the base Compose file in direct mode. Rebuild and recreate the worker with the existing project name and volume. The native adapter requires this separate environment setting even when the client has a saved API key. Client-only tools still use their normal key.
 3. Review the monitoring scope and budget before resuming. Native jobs can incur provider charges. The existing worker serializes its own work. SpicyAPI does not participate in Marinara's shared provider queue. The adapter rejects shared mode to avoid silently bypassing scheduling.
 4. For an authorized test, use one ordinary fully clothed adult character. Verify a small change against the same heart with each editor. Check the result for identity, outfit and framing. A reference photo for clothing needs separate provider approval and a compatible Seedream editor. Qwen uses the primary heart only.
@@ -145,10 +152,10 @@ Only the selected main card receives the copy. The source, character text, frien
 
 ## Server likeness ratings
 
-Set `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL` in the worker environment. Use a Venice vision model that accepts at least two images and JSON output. This setting is shared with clothing analysis.
+Configure [RedPill vision](#redpill) or set `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL` in the worker environment. Use a vision model that accepts at least two images and JSON output. This setting is shared with clothing analysis.
 
 1. Enable native monitoring and generate a new solo photo with the character’s current main heart. Select **Learn on server from solo worker photos** under **Gallery likeness ratings for this session**. The default keeps the original browser controls. Server learning requires the new client and worker, a current heart revision and a solo worker output of at most 4 MiB in the selected chat.
-2. Use the gallery thumbs and confirm the comparison. Only use fictional, clearly adult, fully clothed characters in ordinary scenes. A new comparison sends the **full heart and generated photo** to Venice and consumes one job and one text attempt. The queue holds one pending request per chat for up to 30 minutes. Monitoring must be active. You can close the tab once the request is queued.
+2. Use the gallery thumbs and confirm the comparison. Only use fictional, clearly adult, fully clothed characters in ordinary scenes. A new comparison sends the **full heart and generated photo** to the confirmed vision provider and consumes one job and one text attempt. The queue holds one pending request per chat for up to 30 minutes. Monitoring must be active. You can close the tab once the request is queued.
 3. Check the receipt in the server section. A positive rating reinforces matching details. A poor rating emphasizes differences to correct against the heart. The worker accepts only face, eyes, nose, hair, skin and build labels. It preserves manual traits. Up to three weighted features inform planning and new solo and paired image prompts. For Venice, Runware and ComfyUI, a single reference in a pair is assigned to its owner even when that person comes second. Changing the heart excludes ratings tied to its previous revision. Older unversioned votes keep their original behavior.
 4. Tap the same thumb again to remove a vote. Reversing the vote can reuse the comparison stored in the local ledger when the model, photo and anchor still match. No new provider allowance is used for a cache hit. **Cancel queued likeness comparison** stops pending work. A submitted call can still be billed. A changed vote or reference during analysis prevents applying its result.
 
@@ -156,7 +163,7 @@ Worker mode checks the original job and current image hashes. After a new compar
 
 ## Learning from character clothing ratings
 
-Set `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL` in the worker environment to use a Venice model that accepts multiple images and structured JSON. This is optional. The ordinary catalog, ratings and notes still work without a model.
+Configure [RedPill vision](#redpill) or set `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL` in the worker environment to use a Venice model that accepts multiple images and structured JSON. This is optional. The ordinary catalog, ratings and notes still work without a model.
 
 1. Open **Server wardrobe administration**, pause and drain, load the wardrobe and select a saved outfit. Use a photo showing one clearly adult, fully clothed character in an ordinary setting. Check the image in the current chat gallery first.
 2. Set the rating and choose **Rate latest solo outfit photo and learn** for a recent server image filed under this outfit. For existing gallery images, link the photo, refresh, select the reference and choose **Save rating and learn**. **Learn from saved rating** uses the rating already stored. The separate plain rating button never calls a provider.
@@ -193,7 +200,7 @@ Run from repo root: `node --test server/test/*.test.mjs`. The GitHub workflow ch
 - Fixed JPEG/WebP uploads incorrectly named PNG, validated actual image file signatures, and added strict planner response validation.
 - Restored ordinary photo framing, bounded two-person composition, basic outfit state and per-character gallery indexing.
 - Added restart recovery and review counts, paginated history catch-up, private-context filtering, and browser completion notifications per chat.
-- Current provider coverage remains NanoGPT/Venice writing and Venice images. A full rewrite of the remaining provider adapters and manual/wardrobe tools is not included in this revision.
+- Native writers include RedPill, NanoGPT and Venice. Choose an image provider independently.
 - No live installation or production provider request is performed by CI. Review pending jobs in ledger.json and the Chroma panel before changing modes.
 
 ## Revision .4: manual contextual jobs and Runware
@@ -363,9 +370,9 @@ If a command fails, inspect its exit code before using the output file. The comm
 
 Run `docker compose exec -T chroma-worker node volume-audit.mjs` to inspect persistent data without reading image contents or contacting Marinara/providers. The report includes ledger validity and size, maintenance counts, free space, recovery directory usage, missing files, size mismatches, orphaned files and temporary files. No file is deleted or repaired. It intentionally omits job identifiers, filenames, chat identifiers and notes. For a stable snapshot stop the worker and use `docker compose run --rm chroma-worker node volume-audit.mjs`; an active worker can change the ledger or files during the audit. A nonzero exit indicates an error finding, while warnings still require review. This checks file sizes only, not checksums or actual image content. Also corrected an escaped-dot filename matching error in the spool quota accounting: existing `.image` and `.image.tmp` files now count toward the quota. The standard status command now reports maintenance counts separately.
 
-## Native worker deployment bundle (0.4.0)
+## Native worker deployment bundle (0.4.1)
 
-The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.24. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
+The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.25. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
 
 To build the same bundle from a local clone:
 

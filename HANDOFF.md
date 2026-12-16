@@ -1,12 +1,16 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.24** · Native worker **0.4.0**
+Updated December 16, 2026 · Client **4.5.1-server.25** · Native worker **0.4.1**
 
 **Next step is staging on the installed Marinara revision.** Rebuild both the worker and the optional derived Engine image. The foreground cooldown fix runs inside the Engine. Preserve the existing Compose project name, volume, configuration and cards.
 
+## RedPill milestone
+
+Worker 0.4.1 and client server.25 support [RedPill writing and optional vision](server/README.md#redpill). Update both, including the standalone installer for the new hidden key prompt. The worker uses `CHROMA_REDPILL_KEY`. Only a configured `CHROMA_REDPILL_VISION_MODEL` selects RedPill for server photo analysis. Old consent records default to Venice. Image generation still uses the selected picture provider. The new tests cover the OpenAI-compatible payload, client catalogue, credential isolation, consent changes, model cache separation and key rotation. No live RedPill call was made. Stage with the actual account model ID and confirm JSON responses before testing vision.
+
 ## Unraid installation
 
-See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.24 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
+See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.25 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
 
 ## Context and continuity milestone
 
@@ -24,7 +28,7 @@ The 0.4.0 worker implements the first five intelligence tracks. Read [the settin
 - [Character and clothing feedback](https://github.com/RyuNinja00/chroma-likeness/commit/cb4eb6b9dcae0e5c7ac10c2fd51b31c23a8e1f0a) checks gallery bytes again after vision and binds new wardrobe approvals to the contributing evidence. A refusal invalidates the affected observations. Existing proposals only have a primary photo hash. Earlier approvals and ratings remain readable. Reviews and subsequent prompts can emphasize specific colors, fabrics and patterns.
 - Paired prompts map each reference to its actual owner, including a lone second-person heart on compatible providers. Seedream and Qwen preserve local edit intent across writer paraphrases. Explicit wardrobe changes suppress stale outfit guidance. The native path remains scoped to ordinary non-sexual photos.
 
-**Verified offline** on Node 24 with 216 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
+**Verified offline** on Node 24 with 222 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
 
 ## Runtime and data ownership
 
@@ -58,7 +62,7 @@ Learning changes future prompts and reference choices. Model weights stay unchan
 | [Transfer learning](server/README.md#transfer-learning-to-a-new-card) | Select the new main card, pause and drain, then preview the old card ID or a compatible JSON export. Copy current likeness and missing outfits selectively. | No automatic name match. Existing conflicting learning wins. Gallery links still rely on the original albums. Local caches, pending proposals and photo permissions stay behind. Keep the source until the copy is verified. |
 | [Retry first appearance](server/README.md#retry-first-appearance) | Enter `/retry` or `retry` alone in Chroma's **Scene or image prompt** field, or use the Gallery control. Confirm a fresh solo candidate from authored card details. | The candidate stays in the gallery without a chat post. Only acceptance changes the heart. Acceptance starts a clean likeness revision and retains the wardrobe. One prior heart set can be restored if it existed. |
 
-A new vision comparison sends full photos to Venice and uses one job and one text attempt. Plain wardrobe ratings do not call a provider. Review [likeness-learning.mjs](server/likeness-learning.mjs), [clothing-learning.mjs](server/clothing-learning.mjs) and [clothing-memory.mjs](server/clothing-memory.mjs) before extending feedback. Card transfer and retry coverage lives in [card-learning.test.mjs](server/test/card-learning.test.mjs) and [portrait-retry.test.mjs](server/test/portrait-retry.test.mjs).
+A new vision comparison sends full photos to the confirmed Venice or RedPill provider and uses one job and one text attempt. Plain wardrobe ratings do not call a provider. Review [likeness-learning.mjs](server/likeness-learning.mjs), [clothing-learning.mjs](server/clothing-learning.mjs) and [clothing-memory.mjs](server/clothing-memory.mjs) before extending feedback. Card transfer and retry coverage lives in [card-learning.test.mjs](server/test/card-learning.test.mjs) and [portrait-retry.test.mjs](server/test/portrait-retry.test.mjs).
 
 ## SpicyAPI editing
 

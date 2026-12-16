@@ -1,13 +1,13 @@
 # Chroma Likeness on Unraid
 
-This installs one native Docker worker next to an existing Marinara Engine. It runs without a browser, Compose, a plugin or a new listening port. Use this installer for **direct mode** with NanoGPT or Venice writing and Venice, SpicyAPI or Runware pictures. Shared scheduling and ComfyUI require the [derived Engine setup](README.md#shared-marinara-media-scheduling-and-comfyui).
+This installs one native Docker worker next to an existing Marinara Engine. It runs without a browser, Compose, a plugin or a new listening port. Use this installer for **direct mode** with RedPill, NanoGPT or Venice writing and Venice, SpicyAPI or Runware pictures. Shared scheduling and ComfyUI require the [derived Engine setup](README.md#shared-marinara-media-scheduling-and-comfyui).
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.24.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
-2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.25.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. For a worker-only installation you can leave the extension key fields blank. Browser-only tools may need their own keys. Existing extension keys are preserved unless you edit the fields. Marinara connection credentials are separate.
 
@@ -66,10 +66,14 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 | SpicyAPI | Required for direct SpicyAPI pictures even if saved in the extension. The native worker does not support SpicyAPI as a writer |
 | Runware | Only for Runware pictures |
 | Venice vision model ID | Optional exact Venice model ID with multi-image vision support for server likeness and wardrobe comparisons. Requires the Venice key |
+| RedPill API key | Paste the key at the hidden prompt for RedPill writing or server vision |
+| RedPill multi-image model ID | Optional. When set, sends confirmed server likeness and wardrobe comparisons to RedPill in place of Venice. Enter a single `-` to remove the override. |
+
+**RedPill writing + SpicyAPI pictures**. Import server.25, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
 
 For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. Add a Venice key and vision model ID only if you want server visual learning. For **Venice writing + Venice pictures**, one Venice key covers both.
 
-The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank NanoGPT, Venice or Runware keys allow the original extension fallback. Clearing a worker key leaves any extension copy intact.
+The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank RedPill, NanoGPT, Venice or Runware keys allow the original extension fallback. Clearing a worker key leaves any extension copy intact.
 
 The preflight checks the Marinara API, approved extension, model selection, key presence and storage. It makes no provider requests and cannot confirm a provider accepts a key. If the first preflight fails, settings are saved for correction. Fix the reported issue and repeat the installation command. On updates a failed preflight keeps the previous settings and container. If changing the server URL or network, reenter any Marinara login details.
 
@@ -94,7 +98,7 @@ To update the code or change the URL, pause and drain, back up appdata, and repe
 
 ## Existing Compose installations
 
-Pause and drain in the extension. From your original checkout’s `server` folder, keep your original project name and Compose files. Edit the existing `.env` privately with `nano .env`. The writer variables are `CHROMA_NANOGPT_KEY` and `CHROMA_VENICE_KEY`. Direct pictures use `CHROMA_VENICE_KEY`, `CHROMA_RUNWARE_KEY` or `CHROMA_SPICYAPI_KEY`. Optional visual learning uses `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL`. In nano press Ctrl+O, Enter, then Ctrl+X. Keep the rest of your settings unchanged.
+Pause and drain in the extension. From your original checkout’s `server` folder, keep your original project name and Compose files. Edit the existing `.env` privately with `nano .env`. The writer variables are `CHROMA_REDPILL_KEY`, `CHROMA_NANOGPT_KEY` and `CHROMA_VENICE_KEY`. Direct pictures use `CHROMA_VENICE_KEY`, `CHROMA_RUNWARE_KEY` or `CHROMA_SPICYAPI_KEY`. Optional visual learning uses `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL`. In nano press Ctrl+O, Enter, then Ctrl+X. Keep the rest of your settings unchanged.
 
 ```bash
 chmod 600 .env
