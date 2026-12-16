@@ -12,7 +12,10 @@ export class Ledger {
   }
   async save() {
     await writeFile(this.path+".tmp",JSON.stringify(this.state),{mode:0o600});
+    const handle=await open(this.path+".tmp","r+");
+    try { await handle.sync(); } finally { await handle.close(); }
     await rename(this.path+".tmp",this.path);
+    const dir=await open(this.dir,"r");try{await dir.sync();}finally{await dir.close();}
   }
   async claim(id, metadata={}) {
     if (Object.hasOwn(this.state.jobs,id)) return false;
@@ -24,6 +27,19 @@ export class Ledger {
     await this.save();
   }
   async cursor(id,value) { this.state.cursors[id]=value; await this.save(); }
+  async recoverInterrupted() {
+    let changed=false;
+    for(const j of Object.values(this.state.jobs)){
+      if(["claimed","generating","uploading","uploaded","delivering"].includes(j.status)){
+        j.stage=j.status;j.status="needs-review";j.updated=Date.now();changed=true;
+      }
+    }
+    if(changed)await this.save();
+  }
+  summary() {
+    const counts={};for(const j of Object.values(this.state.jobs))counts[j.status]=(counts[j.status]||0)+1;
+    return counts;
+  }
 }
 // A volume lock prevents two processes on the same volume from running paid jobs.
 // An unclean shutdown leaves the lock; operator must verify no worker remains.
