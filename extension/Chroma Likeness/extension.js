@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.9";
+const manifestVersion = "4.5.1-server.10";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3240,7 +3240,7 @@ const serverPauseButton = button(serverSection, "Pause / resume server jobs", as
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
   const shared=await serverStore.get(), control=shared?.serverRuntime;
   if(!control?.enabled || control.protocol!=="native-v1")throw Error("Enable native server monitoring first.");
-  const next={...control,paused:!control.paused};
+  const next={...control,paused:!control.paused,pauseRequestedAt:control.paused?null:Date.now()};
   await serverStore.patch({serverRuntime:next});
   if(serverData)serverData.serverRuntime=next;
   note(next.paused?"Pause requested. The current job may finish; browser automatic jobs remain disabled.":"Server jobs resumed.");
@@ -3258,6 +3258,12 @@ options(serverScopeSelect, [["selected","Selected target chat only"],["list","Se
 serverScopeSelect.value = "all";
 const serverIdsInput = label(serverSection, "Chat IDs for list mode (comma separated)", node("textarea"));
 serverSection.append(node("small", "All mode checks Conversation, Roleplay and Game chats; each new reply may use your configured text model. Existing replies are baselined, not replayed. Choose list mode to limit usage."));
+function serverDrained(shared){
+  const control=shared?.serverRuntime, status=shared?.serverWorkerStatus;
+  return control?.paused===true&&status?.runtime==="node"&&status.drainedRevision===control.revision&&
+    Number(status.drainedAt||0)>=Number(control.pauseRequestedAt||Infinity)&&
+    Date.now()-Number(status.at||0)<120000;
+}
 button(serverSection, "Enable / update server monitoring", async () => {
   if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
@@ -3268,11 +3274,13 @@ button(serverSection, "Enable / update server monitoring", async () => {
   if (!ids.length || ids.some(id => !list.some(c => c.id === id))) throw Error("Choose at least one valid Conversation, Roleplay or Game chat.");
   const saved = await serverStore.get();
   if (!saved?.config) throw Error("Save provider settings in Marinara before enabling server mode.");
+  if(saved.serverRuntime?.enabled&&!serverDrained(saved))throw Error("Pause server jobs and wait for the drained confirmation before changing scope.");
   if (!modelFor("writer")) throw Error("Save the writing model first. Provider keys can be configured in the native worker environment.");
   const baselines = {};
-  for (const id of ids) baselines[id] = (await recentTurns(id)).at(-1)?.id || "";
+  // enabledAt is the baseline for all mode; do not read every chat during activation.
+  if(scope!=="all")for (const id of ids) baselines[id] = (await recentTurns(id)).at(-1)?.id || "";
   await flushServer();
-  const control = { enabled: true, protocol: "native-v1", scope, chatIds: ids, baselines, enabledAt: Date.now(), revision: uid() };
+  const control = { enabled: true, protocol: "native-v1", scope, chatIds: scope==="all"?[]:ids, baselines, enabledAt: Date.now(), revision: uid() };
   await serverStore.patch({ serverRuntime: control });
   if (serverData) serverData.serverRuntime = control;
   serverModeLine.textContent = "Server mode enabled for " + ids.length + " chats; local automatic polling is paused.";
@@ -3281,8 +3289,8 @@ button(serverSection, "Enable / update server monitoring", async () => {
 button(serverSection, "Disable server monitoring (return to browser)", async () => {
   if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
-  // An in-flight worker may already have submitted a paid job; stop it and
-  // let it drain before returning ownership to a browser.
+  const shared=await serverStore.get();
+  if(shared.serverRuntime?.enabled&&!serverDrained(shared))throw Error("Pause server jobs and wait for the drained confirmation before returning to browser mode.");
   const control = { enabled: false, revision: uid() };
   await serverStore.patch({ serverRuntime: control });
   if (serverData) serverData.serverRuntime = control;
@@ -6468,7 +6476,7 @@ async function serverModeGate() {
   generateAndPostButton.textContent=active?"Queue scene on server (1 text + up to 1 image call)":"Generate and post (1 paid call)";
   serverJobLine.textContent="";
   if (active) {
-    if(control.paused)serverModeLine.textContent+=" Pause requested; no new jobs.";
+    if(control.paused)serverModeLine.textContent+=serverDrained(fresh)?" Worker drained; safe to change scope or disable.":" Pause requested; waiting for current work to finish.";
     const counts = status.jobs || {};
     if (recent) serverModeLine.textContent += " Completed: " + (counts.done || 0) + " · Needs review: " + (counts["needs-review"] || 0) + ".";
     const budget=status.budget, jobs=Array.isArray(status.recentJobs)?status.recentJobs.slice(0,8):[];
@@ -6478,7 +6486,7 @@ async function serverModeGate() {
     serverJobLine.textContent=lines.join("\n");
     const id = currentChat();
     const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
-    if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : "queued")+".";
+    if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : request.receipt===true ? request.status : "queued")+".";
     const at = Number(status.results?.[id] || (status.resultChat === id ? status.resultAt : 0) || 0);
     if (id && at > (lastServerRefresh.get(id) || 0)) {
       lastServerRefresh.set(id, at);
