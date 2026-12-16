@@ -74,7 +74,7 @@ export function budgetLimit(value) {
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.startedAt=Date.now();
+    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.reviewOffset=0;this.startedAt=Date.now();
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
@@ -83,7 +83,9 @@ export class Worker {
   async reconcile() {
     if(!this.api.deliveryConfirmed||!this.ledger.reviewJobs)return 0;
     let count=0;
-    for(const [id,j] of this.ledger.reviewJobs(10)){
+    const batch=this.ledger.reviewJobs(10,this.reviewOffset);
+    this.reviewOffset+=batch.length;
+    for(const [id,j] of batch){
       try {
         if(await this.api.deliveryConfirmed(j.chat,id,j.galleryUrl)){
           await this.ledger.mark(id,"done",{reconciled:true});
