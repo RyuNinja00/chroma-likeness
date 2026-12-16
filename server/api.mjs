@@ -21,6 +21,7 @@ export class Marinara {
     }
     const r = await this.fetcher(this.config.origin + path, { method, headers, body, redirect: "error", signal: AbortSignal.timeout(60000) });
     if (!r.ok) throw new HttpError(r.status, "Marinara");
+    if(r.status===204)return null;
     return r.json();
   }
   async extension() {
@@ -92,6 +93,9 @@ export class Marinara {
     const form=new FormData();form.append("file",image,"likeness."+extension);
     return this.request("/api/characters/"+enc(id)+"/gallery/upload","POST",form);
   }
+  async deliveryConfirmed(chatId,jobId,url){
+    return Boolean(await this.findMessage(chatId,m=>parse(m.extra)?.chromaServerJob===jobId&&parse(m.extra)?.attachments?.some(a=>a.url===url)));
+  }
   async deliver(chat, reply, person, row, prompt, jobId, pictured=[person]) {
     const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt};
     const extra = {chromaLikeness:true,likenessCast:pictured,chromaServerJob:jobId};
@@ -109,7 +113,7 @@ export class Marinara {
     } else {
       await this.request(path,"POST",{role:"assistant",characterId:person,content:"",extra:{...extra,attachments:[attachment]}});
     }
-    const confirmed = await this.findMessage(chat.id,m=>parse(m.extra)?.chromaServerJob===jobId&&parse(m.extra)?.attachments?.some(a=>a.url===row.url));
+    const confirmed = await this.deliveryConfirmed(chat.id,jobId,row.url);
     if (!confirmed) throw new Error("Delivery unconfirmed; inspect gallery before retrying");
   }
 }
