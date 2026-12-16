@@ -112,6 +112,18 @@ if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github
     const home=join(dir,"appdata"),worker="chroma-likeness",network="chroma-test-"+process.pid;
     const docker=(...args)=>execFileSync("docker",args,{encoding:"utf8",timeout:90000}).trim();
     assert.equal(docker("ps","-a","--filter","name=^/chroma-likeness$","--format","{{.Names}}"),"");
+    // Hosted runners share Docker Hub quotas. Preload the same official Node
+    // tag for the fixture and docker build, falling back only on rate limits.
+    const base="node:22-bookworm-slim";
+    const pull=spawnSync("docker",["pull",base],{encoding:"utf8",timeout:65000});
+    if(pull.status!==0){
+      const reason=pull.stderr||pull.error?.message||"Docker pull failed";
+      if(!/429|toomanyrequests|rate limit/i.test(reason))throw Error(reason);
+      const mirror="public.ecr.aws/docker/library/"+base;
+      console.log("Docker Hub rate limited the runner. Using the Docker Official Image on ECR Public.");
+      docker("pull",mirror);
+      docker("tag",mirror,base);
+    }
     docker("network","create","--internal",network);
     t.after(()=>{
       for(const name of [worker,worker+"-previous",network])spawnSync("docker",["rm","-f",name]);
@@ -119,7 +131,7 @@ if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github
       rmSync(dir,{recursive:true,force:true});
     });
     docker("run","-d","--name",network,"--network",network,"--network-alias","marinara",
-      "node:22-bookworm-slim","node","-e",`
+      base,"node","-e",`
         const config={imageProvider:"spicyapi",textProvider:"nanogpt",textModels:{nanogpt:{writer:"mock"}},
           models:{gen:"bytedance/seedream-5.5/text-to-image",edit:"bytedance/seedream-5.5/edit"}};
         require("node:http").createServer((req,res)=>{
