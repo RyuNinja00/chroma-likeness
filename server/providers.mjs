@@ -68,6 +68,24 @@ export function wardrobeState(state,people){
   }
   return {...state,outfits,outfitKeys};
 }
+// Read network responses with a hard byte limit before decoding.
+export async function boundedBody(response,maxBytes){
+  const declared=Number(response.headers.get("content-length")||0);
+  if(declared>maxBytes){await response.body?.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
+  if(!response.body)throw new Error("Provider returned an empty response");
+  const reader=response.body.getReader(), chunks=[];
+  let size=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.byteLength;
+      if(size>maxBytes){await reader.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
+      chunks.push(Buffer.from(value));
+    }
+  }finally{reader.releaseLock();}
+  return Buffer.concat(chunks,size);
+}
+async function boundedJson(response,maxBytes){return JSON.parse((await boundedBody(response,maxBytes)).toString("utf8"));}
 async function send(url,key,body,fetcher,timeout=120000) {
   const r=await fetcher(url,{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json"},body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(timeout)});
   if(!r.ok) throw new HttpError(r.status,"Provider");
@@ -82,7 +100,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
       {role:"user",content:JSON.stringify({mode,daily,manual,requestedScene:direct?.scene||null,requestedCast:direct?.characterIds||null,style:cfg.style,characters:people.map(({id,name,appearance,traits,closet})=>({id,name,appearance,traits,outfit:state.outfits?.[id]||"",wardrobeKey:state.outfitKeys?.[id]||null,wardrobe:(closet||[]).slice(0,8).map(({key,title,outfit})=>({key,title,outfit:outfit.slice(0,240)}))})),recent:turns.filter(t=>["assistant","character","model","narrator","user"].includes(t.role)&&!(parse(t.extra)||{}).hiddenFromAI&&!((parse(t.extra)||{}).hiddenFromAICharacterIds?.length)).slice(-6).map(t=>({role:t.role,content:String(t.content||"").slice(0,1600)}))})}
     ]
   },fetcher);
-  const data=await r.json();
+  const data=await boundedJson(r,1024*1024);
   if(data.choices?.[0]?.finish_reason==="length")throw new Error("Writer response truncated");
   const raw=String(data.choices?.[0]?.message?.content||"").trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g,"");
   let p;try{p=JSON.parse(raw)}catch{throw new Error("Invalid writer response")}
@@ -122,7 +140,7 @@ export async function image(cfg,p,person,fetcher=fetch) {
     const task={taskType:"imageInference",taskUUID,model,positivePrompt:prompt,width,height,numberResults:1,outputType:"dataURI",outputFormat:"PNG",includeCost:true};
     if(editing)task.inputs={referenceImages:references};
     const r=await send("https://api.runware.ai/v1",cfg.imageKey,[task],fetcher,360000);
-    const data=await r.json();
+    const data=await boundedJson(r,48*1024*1024);
     if(data.errors?.length)throw new Error("Runware rejected image request");
     const row=data.data?.find(x=>x.taskUUID===taskUUID);
     const match=typeof row?.imageDataURI==="string"&&row.imageDataURI.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
@@ -134,8 +152,8 @@ export async function image(cfg,p,person,fetcher=fetch) {
   const r=await send(imageRoot+(editing?"multi-edit":"generate"),cfg.imageKey,body,fetcher,360000);
   if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw new Error("Provider declined image");
   let blob;
-  if(editing){blob=await r.blob();}
-  else{const data=await r.json();const b64=data.images?.[0];if(typeof b64!=="string"||b64.length>40*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(b64))throw new Error("No usable picture");blob=new Blob([Buffer.from(b64,"base64")],{type:"image/png"});}
+  if(editing){blob=new Blob([await boundedBody(r,30*1024*1024)],{type:(r.headers.get("content-type")||"").split(";")[0]});}
+  else{const data=await boundedJson(r,48*1024*1024);const b64=data.images?.[0];if(typeof b64!=="string"||b64.length>40*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(b64))throw new Error("No usable picture");blob=new Blob([Buffer.from(b64,"base64")],{type:"image/png"});}
   return {blob:await checkedImage(blob),model};
 }
 export async function checkedImage(blob){
