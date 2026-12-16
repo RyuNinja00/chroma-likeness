@@ -77,3 +77,16 @@ test("set stops on declined frame instead of proceeding",async()=>fixture(async(
  await worker.tick();assert.equal(shared["serverManualResult/a"].status,"set stopped: skipped");
  await worker.tick();await worker.tick();assert.equal(calls.length,1);
 }));
+
+test("set resumes at next frame after worker restart",async()=>fixture(async({worker,ledger,shared,calls,providers})=>{
+ await worker.tick();const fresh=new Ledger(ledger.dir);await fresh.init();await fresh.recoverInterrupted();
+ const restarted=new Worker(worker.api,fresh,providers);await restarted.tick();
+ assert.deepEqual(calls,["At a café","Walking in a park"]);
+ assert.equal(shared["serverManualResult/a"].status,"set complete");
+}));
+test("a reserved provider window leaves set queued without a claim",async()=>fixture(async({worker,ledger,shared,calls})=>{
+ const now=new Date(), minute=now.getHours()*60+now.getMinutes();
+ worker.quiet=[{start:minute,end:(minute+2)%1440}];
+ await worker.tick();assert.equal(calls.length,0);assert.deepEqual(ledger.state.jobs,{});
+ assert.equal(shared["serverManualResult/a"],undefined);
+}));
