@@ -74,20 +74,36 @@ export function budgetLimit(value) {
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
-    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";
+    this.api=api;this.ledger=ledger;this.providers=providers;this.index=0;this.resultAt=0;this.resultChat="";this.results=new Map();this.limit=limit;this.manualLast=false;this.mode="standby";this.reviewAt=0;this.startedAt=Date.now();
   }
   async control(ext,revision) {
     const s=await this.api.storage(ext);
     return s.serverRuntime?.enabled===true && s.serverRuntime?.protocol==="native-v1" && s.serverRuntime.revision===revision ? s : null;
   }
+  async reconcile() {
+    if(!this.api.deliveryConfirmed||!this.ledger.reviewJobs)return 0;
+    let count=0;
+    for(const [id,j] of this.ledger.reviewJobs(10)){
+      try {
+        if(await this.api.deliveryConfirmed(j.chat,id,j.galleryUrl)){
+          await this.ledger.mark(id,"done",{reconciled:true});
+          this.resultAt=Date.now();this.resultChat=j.chat;this.results.delete(j.chat);this.results.set(j.chat,this.resultAt);
+          count++;
+        }
+      }catch(e){console.warn("Delivery verification unavailable:",e.status||e.name);}
+    }
+    return count;
+  }
   async heartbeat(ext,mode) {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
-    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{}}});
+    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:Object.values(this.ledger.state.jobs).filter(j=>j.at>Date.now()-86400000).length}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
+    if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
+    if(c.paused===true){await this.heartbeat(ext,"paused (server owns automatic jobs)");return;}
     let cfg;
     try{cfg=this.providers.validate(s.config||{});}catch(e){await this.heartbeat(ext,e.message);return;}
     const chats=scopeChats(await this.api.chats(),c);
@@ -121,7 +137,8 @@ export class Worker {
     // but never replay a completed or ambiguous paid image request.
     const id=reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
     if(!id){await finishManual("no eligible reply");await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
-    if(!await this.control(ext,c.revision))return;
+    const current=await this.control(ext,c.revision);
+    if(!current || current.serverRuntime.paused===true)return;
     // Skip non-requested conversations and disabled story photos before consuming a job slot.
     const requested=context.slice(-2).some(t=>/\b(photo|picture|selfie|snapshot)\b/i.test(t.content||""));
     if(!manual&&reply&&!requested&&((chat.mode==="conversation"&&(s.config.initiative||"off")==="off")||(chat.mode!=="conversation"&&s.config.story==="photos"))){
@@ -194,6 +211,7 @@ export class Worker {
       // No automatic retries of ambiguous paid submissions or writes.
       const previous=this.ledger.state.jobs[id]?.status;
       if(previous!=="done")await this.ledger.mark(id,"needs-review",{stage:previous||"unknown",httpStatus:e.status||null});
+      else await this.ledger.mark(id,"done",{postDeliveryWarning:true,httpStatus:e.status||null});
       console.warn("Job needs review:",id.slice(0,12),previous||"unknown",e.status||e.name);
       await this.heartbeat(ext,"job needs review").catch(()=>{});
       // Back off on rate limiting / overload without replaying an ambiguous paid job.
