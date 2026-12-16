@@ -1,6 +1,6 @@
 {
   "name": "chroma-server-worker",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "check": "node --test test/*.test.mjs",
     "probe": "node probe.mjs",
     "status": "node status.mjs",
-    "doctor": "node doctor.mjs"
+    "doctor": "node doctor.mjs",
+    "compatibility": "node compatibility.mjs"
   }
 }
