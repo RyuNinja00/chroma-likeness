@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.4";
+const manifestVersion = "4.5.1-server.5";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3233,6 +3233,25 @@ function options(select, items) {
 const serverSection = section("Server-side automatic photos");
 const serverModeLine = node("small", "Checking shared server mode…");
 serverSection.append(serverModeLine);
+const serverJobLine = node("small");
+serverJobLine.style.whiteSpace = "pre-line";
+serverSection.append(serverJobLine);
+const serverPauseButton = button(serverSection, "Pause / resume server jobs", async () => {
+  if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
+  const shared=await serverStore.get(), control=shared?.serverRuntime;
+  if(!control?.enabled || control.protocol!=="native-v1")throw Error("Enable native server monitoring first.");
+  const next={...control,paused:!control.paused};
+  await serverStore.patch({serverRuntime:next});
+  if(serverData)serverData.serverRuntime=next;
+  note(next.paused?"Pause requested. The current job may finish; browser automatic jobs remain disabled.":"Server jobs resumed.");
+});
+button(serverSection,"Cancel pending manual request for selected chat",async()=>{
+  if(!serverStore||!chatId)throw Error("Select a chat and enable shared storage.");
+  const shared=await serverStore.get(), request=shared["serverManual/"+chatId], result=shared["serverManualResult/"+chatId];
+  if(!shared.serverRuntime?.enabled||!request||request.revision!==shared.serverRuntime.revision||result?.id===request.id)throw Error("No pending request for this chat.");
+  await serverStore.patch({["serverManualCancel/"+chatId]:{id:request.id,at:Date.now()}});
+  note("Cancellation requested. If image generation already started it may complete. Automatic monitoring is unaffected.");
+});
 serverSection.append(node("small", "Monitor one chat, an explicit list, or all eligible chats. New work is processed sequentially on the server. Manual controls remain here. Wait for existing jobs before changing modes."));
 const serverScopeSelect = label(serverSection, "Server monitoring scope", node("select"));
 options(serverScopeSelect, [["selected","Selected target chat only"],["list","Selected chat IDs"],["all","All eligible chats (including new chats)"]]);
@@ -4154,6 +4173,7 @@ button(smart,"📷 Picture the last reply (1 text call + 1 paid image)",async()=
   if (shared?.serverRuntime?.enabled) {
     const control=shared.serverRuntime;
     if(control.protocol!=="native-v1")throw Error("Update server monitoring to the native protocol first.");
+    if(control.paused)throw Error("Resume server jobs before queuing a request.");
     if(control.scope!=="all" && !control.chatIds?.includes(chatId))throw Error("This chat is outside the worker's selected scope.");
     const key="serverManual/"+chatId;
     const old=shared[key], result=shared["serverManualResult/"+chatId];
@@ -6428,9 +6448,18 @@ async function serverModeGate() {
   serverModeLine.textContent = active
     ? "Server mode: " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : inFlight ? (status.mode || "working") + " (last update stale; request may still be in flight)" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
     : "Browser mode" + (recent ? " · native worker standing by" : "");
+  serverPauseButton.textContent=control.paused?"Resume server jobs":"Pause server jobs (finish current job)";
+  serverPauseButton.disabled=!active;
+  serverJobLine.textContent="";
   if (active) {
+    if(control.paused)serverModeLine.textContent+=" Pause requested; no new jobs.";
     const counts = status.jobs || {};
     if (recent) serverModeLine.textContent += " Completed: " + (counts.done || 0) + " · Needs review: " + (counts["needs-review"] || 0) + ".";
+    const budget=status.budget, jobs=Array.isArray(status.recentJobs)?status.recentJobs.slice(0,8):[];
+    const lines=[];
+    if(budget&&Number.isFinite(budget.used)&&Number.isFinite(budget.limit))lines.push("Rolling 24-hour job allowance: "+budget.used+" / "+budget.limit);
+    for(const j of jobs)lines.push(String(j.id||"").slice(0,12)+" · "+String(j.kind||"job")+" · "+String(j.status||"unknown")+(j.stage?" ("+j.stage+")":"")+(j.httpStatus?" · HTTP "+j.httpStatus:"")+(j.mirrorFailed?" · gallery copy failed":""));
+    serverJobLine.textContent=lines.join("\n");
     const id = currentChat();
     const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
     if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : "queued")+".";
