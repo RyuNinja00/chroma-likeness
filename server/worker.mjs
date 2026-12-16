@@ -112,7 +112,8 @@ export function budgetLimit(value) {
   return n;
 }
 export function providerLimits(env=process.env,limit=budgetLimit(env.MAX_JOBS_PER_24H)){
-  return {text:budgetLimit(env.MAX_TEXT_CALLS_PER_24H??limit),image:budgetLimit(env.MAX_IMAGE_CALLS_PER_24H??limit)};
+  const inherit=value=>value===undefined||value===""?limit:value;
+  return {text:budgetLimit(inherit(env.MAX_TEXT_CALLS_PER_24H)),image:budgetLimit(inherit(env.MAX_IMAGE_CALLS_PER_24H))};
 }
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
@@ -175,7 +176,8 @@ export class Worker {
   async heartbeat(ext,mode,extra={}) {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
-    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:this.usage().claims,text:{used:this.usage().text,limit:this.providerLimits.text},image:{used:this.usage().image,limit:this.providerLimits.image}}}});
+    const usage=this.usage();
+    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
