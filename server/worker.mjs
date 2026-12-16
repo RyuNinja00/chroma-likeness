@@ -296,6 +296,7 @@ export class Worker {
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await this.control(ext,c.revision)){await this.ledger.mark(id,"cancelled");return;}
+      if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       await this.ledger.mark(id,"planning",{textSubmittedAt:Date.now()});
       const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,s["state/"+chat.id]||{},Boolean(manual),direct?{scene:isSet?manual.req.scenes[setIndex]:manual.req.scene,characterIds:manual.req.characterIds}:null);
       if(!p){await this.ledger.mark(id,"skipped");return;}
@@ -382,9 +383,11 @@ export class Worker {
     } finally {
       if(manual&&!this.ledger.failed){
         const status=this.ledger.state.jobs[id]?.status||"needs-review";
-        if(isSet&&status==="done"&&setIndex<setIds.length-1){
-          await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now()}}).catch(()=>{});
-        }else await finishManual(isSet?(status==="done"?"set complete":"set stopped: "+status):status).catch(()=>{});
+        if(isSet&&status==="done"){
+          const shared=await this.api.storage(ext).catch(()=>null);
+          if(shared?.["serverManual/"+chat.id]?.id===manual.req.id)await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now()}}).catch(()=>{});
+          if(setIndex===setIds.length-1)await finishManual("set complete").catch(()=>{});
+        }else await finishManual(isSet?"set stopped: "+status:status).catch(()=>{});
       }
     }
   }
