@@ -1,0 +1,27 @@
+# Standalone sidecar; attach to Marinara's existing Compose network.
+services:
+  chroma-worker:
+    build: .
+    init: true
+    restart: unless-stopped
+    shm_size: 512mb
+    environment:
+      MARINARA_URL: "${MARINARA_URL:?set MARINARA_URL in server/.env}"
+      MARINARA_ADMIN_SECRET: "${MARINARA_ADMIN_SECRET:-}"
+      MARINARA_BASIC_USER: "${MARINARA_BASIC_USER:-}"
+      MARINARA_BASIC_PASS: "${MARINARA_BASIC_PASS:-}"
+      PROFILE_DIR: /data/profile
+      TZ: "${TZ:-America/Los_Angeles}"
+    volumes:
+      - chroma-profile:/data/profile
+    networks:
+      - marinara
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 45s
+networks:
+  marinara:
+    external: true
+    name: "${MARINARA_NETWORK:?set MARINARA_NETWORK in server/.env}"
+volumes:
+  chroma-profile:
