@@ -92,9 +92,9 @@ export class Marinara {
     const form=new FormData();form.append("file",image,"likeness."+extension);
     return this.request("/api/characters/"+enc(id)+"/gallery/upload","POST",form);
   }
-  async deliver(chat, reply, person, row, prompt, jobId) {
+  async deliver(chat, reply, person, row, prompt, jobId, pictured=[person]) {
     const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt};
-    const extra = {chromaLikeness:true,likenessCast:[person],chromaServerJob:jobId};
+    const extra = {chromaLikeness:true,likenessCast:pictured,chromaServerJob:jobId};
     const path = "/api/chats/" + enc(chat.id) + "/messages";
     const turns = await this.turns(chat.id,60);
     if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId && parse(m.extra)?.attachments?.some(a=>a.url===row.url))) return;
