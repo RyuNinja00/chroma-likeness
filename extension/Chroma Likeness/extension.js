@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.5";
+const manifestVersion = "4.5.1-server.6";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5193,7 +5193,7 @@ async function withIdentity(c, ref, scene) {
   const appearance = await appearanceFor(c);
   return [!scene.includes(c.name) && c.name, appearance && !scene.includes(appearance) && appearance, scene].filter(Boolean).join(". ");
 }
-button(create, "Generate and post (1 paid call)", async () => {
+const generateAndPostButton = button(create, "Generate and post (1 paid call)", async () => {
   const id = chatId,
     c = cards.find((c) => c.id === characterSelect.value);
   if (!id || !c) throw Error("Select a character first.");
@@ -5202,6 +5202,22 @@ button(create, "Generate and post (1 paid call)", async () => {
   const key = sceneKey(c);
   const scene = prompt.value.trim();
   const other=cards.find(x=>x.id===companion.value);
+  const shared=serverStore&&await serverStore.get();
+  if(shared?.serverRuntime?.enabled){
+    const control=shared.serverRuntime;
+    if(control.protocol!=="native-v1")throw Error("Update native server monitoring first.");
+    if(control.paused)throw Error("Resume server jobs before requesting a picture.");
+    if(control.scope!=="all"&&!control.chatIds?.includes(id))throw Error("This chat is outside the worker's selected scope.");
+    if(c.owner||other?.owner)throw Error("Native scene requests currently support main chat characters only.");
+    if(scene.length>1800)throw Error("Keep the server scene request within 1800 characters.");
+    const key="serverManual/"+id, old=shared[key], result=shared["serverManualResult/"+id];
+    if(old?.revision===control.revision&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request for this chat is already queued.");
+    const req={id:uid(),kind:"scene",scene,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now()};
+    await serverStore.patch({[key]:req});
+    serverModeLine.textContent="Scene request queued on server.";
+    note("Queued on the server (one text planning call and at most one image call). You can close this browser.");
+    return;
+  }
   const { ref, pair } = await castFor(c, other);
   const ctx = await pictureContext(id, [c, other].filter(Boolean));
   note(ref ? "Editing with the hearted reference…" : "Generating with " + savedModel(false) + "…");
@@ -6450,6 +6466,7 @@ async function serverModeGate() {
     : "Browser mode" + (recent ? " · native worker standing by" : "");
   serverPauseButton.textContent=control.paused?"Resume server jobs":"Pause server jobs (finish current job)";
   serverPauseButton.disabled=!active;
+  generateAndPostButton.textContent=active?"Queue scene on server (1 text + up to 1 image call)":"Generate and post (1 paid call)";
   serverJobLine.textContent="";
   if (active) {
     if(control.paused)serverModeLine.textContent+=" Pause requested; no new jobs.";
