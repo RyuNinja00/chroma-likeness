@@ -1,5 +1,5 @@
 import { Marinara, parse } from "./api.mjs";
-import { Ledger, lock, jobKey } from "./ledger.mjs";
+import { Ledger, jobKey } from "./ledger.mjs";
 import { validate, profile, profiles, plan, image } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -290,7 +290,8 @@ export class Worker {
   }
 }
 async function main(){
-  const dir=process.env.DATA_DIR||"/data", release=await lock(dir);
+  if(!process.argv.includes("--kernel-locked"))throw new Error("Start via npm start or the Docker image to acquire the volume lock");
+  const dir=process.env.DATA_DIR||"/data";
   let stopping=false;
   process.on("SIGTERM",()=>{stopping=true;});process.on("SIGINT",()=>{stopping=true;});
   try{
@@ -301,6 +302,6 @@ async function main(){
       try{await worker.tick();}catch(e){console.warn("Worker check failed:",e.status||e.name);}
       if(!stopping)await sleep(6000);
     }
-  }finally{await release();}
+  }finally{console.log("Native worker stopped");}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(e=>{console.error("Worker startup failed:",e.code||e.name);process.exitCode=1;});
