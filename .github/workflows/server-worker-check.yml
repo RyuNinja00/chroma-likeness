@@ -13,9 +13,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Check scripts
+      - name: Check native modules and UI
         run: |
-          node --check server/worker.mjs
-          node --check server/probe.mjs
+          for f in server/*.mjs; do node --check "$f"; done
           node --input-type=module --check < "extension/Chroma Likeness/extension.js"
           node --test server/test/*.test.mjs
