@@ -286,7 +286,7 @@ export class Worker {
       // Back off on rate limiting / overload without replaying an ambiguous paid job.
       if(e.status===429||e.status===503)await sleep(60000);
     } finally {
-      if(manual)await finishManual(this.ledger.state.jobs[id]?.status||"needs-review").catch(()=>{});
+      if(manual&&!this.ledger.failed)await finishManual(this.ledger.state.jobs[id]?.status||"needs-review").catch(()=>{});
     }
   }
 }
