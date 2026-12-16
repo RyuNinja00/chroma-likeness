@@ -36,6 +36,12 @@ export class Ledger {
     }
     if(changed)await this.save();
   }
+  recent(limit=12) {
+    return Object.entries(this.state.jobs).sort((a,b)=>(b[1].updated||b[1].at||0)-(a[1].updated||a[1].at||0)).slice(0,limit).map(([id,j])=>({id:id.slice(0,12),kind:j.kind||"unknown",status:j.status,stage:j.stage||null,at:j.updated||j.at||0,httpStatus:j.httpStatus||null,mirrorFailed:!!j.mirrorFailed}));
+  }
+  reviewJobs(limit=10) {
+    return Object.entries(this.state.jobs).filter(([,j])=>j.status==="needs-review"&&j.chat&&j.galleryId&&j.galleryUrl).sort((a,b)=>(b[1].updated||0)-(a[1].updated||0)).slice(0,limit);
+  }
   summary() {
     const counts={};for(const j of Object.values(this.state.jobs))counts[j.status]=(counts[j.status]||0)+1;
     return counts;
