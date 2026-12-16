@@ -44,6 +44,29 @@ function closetEntries(map,worn){
     .map(([key,v])=>({key,title:clean(v.title,60),outfit:clean(v.outfit,600),auto:v.auto===true,at:Number(v.at)||0}))
     .sort((a,b)=>Number(b.key===worn)-Number(a.key===worn)||Number(a.auto)-Number(b.auto)||b.at-a.at).slice(0,40);
 }
+// A shared description may have been written by Chroma from the previous
+// heart. Keep Marinara's authored appearance available for a fresh portrait.
+function cardAppearance(c, fresh) {
+  const ext=c.extensions||{};
+  const image=fresh&&ext.chromaLikenessSharedBackup||ext;
+  return (image.imageAppearanceEnabled&&image.imageAppearance)||ext.appearance||c.appearance||c.description;
+}
+export function initialPortrait(card,person) {
+  const raw=parse(card.data)||{}, c=raw.data??raw;
+  const [owner,slot,...rest]=person.split("~friend~");
+  const friend=slot&&c.extensions?.chromaLikenessFriends?.[slot];
+  if(owner!==card.id||rest.length||(slot!==undefined&&(!/^f[a-z0-9]+$/.test(slot)||!friend?.name)))throw Error("Unknown portrait subject");
+  const profile=slot?friend.profile:c.extensions?.chromaLikenessProfile;
+  if(profile&&profile.version!==1)throw Error("Unsupported profile");
+  const description=slot?friend.description:c.description;
+  const appearance=slot?friend.appearance:cardAppearance(c,true);
+  const subject=friend||c;
+  const age=Number(subject.age??subject.age_years??String(description||"").match(/\bage\s*[:=-]?\s*(\d{1,2})\b/i)?.[1]);
+  if(age>0&&age<18)return null;
+  return {id:person,name:clean(slot?friend.name:c.name||card.name||"Character",100),
+    appearance:[age>=18?"Age "+age:"",clean(appearance,1000),appearance!==description?clean(description,800):""].filter(Boolean).join(" "),
+    traits:"",focus:[],refs:[],closet:[],previousRevision:profile?.anchor?.revision??null};
+}
 export function profile(card,slot=null,worn={}) {
   const raw=parse(card.data)||{}, c=raw.data??raw, ext=c.extensions||{};
   const friend=slot&&ext.chromaLikenessFriends?.[slot];
@@ -53,7 +76,7 @@ export function profile(card,slot=null,worn={}) {
   const id=slot?card.id+"~friend~"+slot:card.id;
   return {id,...(slot?{owner:card.id}:{}),
     name:clean(slot?friend.name:c.name||card.name||"Character",100),
-    appearance:clean(slot?friend.appearance||friend.description:(ext.imageAppearanceEnabled&&ext.imageAppearance)||ext.appearance||c.appearance||c.description,1000),
+    appearance:clean(slot?friend.appearance||friend.description:cardAppearance(c,p?.learning?.[a?.revision]?.freshPortrait),1000),
     ...traitsFrom(p),anchorRevision:a?.revision,closet:closetEntries(slot?friend.closet:ext.chromaLikenessCloset,worn[id]),
     refs:a?[a,...(Array.isArray(p.extras)?p.extras.filter(validReference).slice(0,2):[])].map(x=>"data:"+x.mime+";base64,"+x.bytes):[]};
 }

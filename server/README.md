@@ -7,7 +7,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.20 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.21 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports NanoGPT or Venice writing, Venice and Runware image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
@@ -16,7 +16,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 ## Shared Marinara media scheduling and ComfyUI
 
-Version 0.3.1 supports **optional shared image execution**. The standard worker still calls Venice or Runware directly. To share lanes, build a derived Marinara image and enable the worker overlay below. Stock Marinara exposes its queue inside the Node process. Its Gallery routes have chat, prompt and reference constraints. The small build-time change registers a consumer in the existing connections plugin. It opens no HTTP route and adds no service to the network.
+Version 0.3.2 supports **optional shared image execution**. The standard worker still calls Venice or Runware directly. To share lanes, build a derived Marinara image and enable the worker overlay below. Stock Marinara exposes its queue inside the Node process. Its Gallery routes have chat, prompt and reference constraints. The small build-time change registers a consumer in the existing connections plugin. It opens no HTTP route and adds no service to the network.
 
 The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5). It uses internal APIs and needs a compatibility check when Engine changes. The build refuses an unrecognized plugin layout. Test on a staging copy first. Never mount the worker ledger or Docker socket into the Engine.
 
@@ -26,7 +26,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
 
    ```sh
    docker volume create chroma-media
-   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.3.1 server
+   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.3.2 server
    ```
 
 2. In the existing Marinara Compose project, use the derived image for the Engine service and merge the following entries into its existing configuration. Retain the current ports, storage, network, authentication and other settings. Use your actual service name. Run one Engine replica and one worker on the same Docker host, with matching node UID and write access to the private exchange volume. Only these two containers should have access.
@@ -34,7 +34,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
    ```yaml
    services:
      marinara:
-       image: marinara-chroma:0.3.1
+       image: marinara-chroma:0.3.2
        environment:
          CHROMA_SHARED_MEDIA: "1"
          CHROMA_COMFY_CONNECTION: "${CHROMA_COMFY_CONNECTION:-}"
@@ -77,6 +77,26 @@ The exchange may temporarily contain private prompts, references and image bytes
 Put ComfyUI on a network reachable from **Marinara**, for example `http://comfyui:8188` on a shared Docker network. Container localhost points to that container. Set any bearer or Basic credential and proxy headers on the saved Marinara connection. Test that connection in Marinara first. See [Marinara's workflow guide](https://github.com/Pasta-Devs/Marinara-Engine/blob/743be3a04298f1286cf2120dda72fd12ec5badc5/docs/media/comfyui.md).
 
 Use the built-in basic workflow for text-only generation or a trusted API-format JSON graph with `%prompt%` in a node input. Use an ordinary still-image workflow with a single intended output. For editing, provide one slot per reference, up to four. Use `%reference_image_name%` for a LoadImage filename or `%reference_image%` for a raw base64 input. Number subsequent inputs with `_02`, `_03` and `_04` before the closing percent sign. Likeness references come first and an approved clothing reference comes last. Missing required slots fail before generation. Enable Marinara's missing-reference placeholder setting only for graphs designed for it. The Engine handles upload, queue submission, prompt-specific history polling and output download. Model files, custom node dependencies, graph wiring and content controls need verification on your own ComfyUI installation.
+
+## Transfer learning to a new card
+
+Use this after importing an edited version under a new character ID. If the card already contains the same learning, there is nothing to copy. Keep the old card or a single-character Marinara JSON export containing Chroma data until you have verified the replacement.
+
+1. Select the **new** main character in its chat. If monitoring is enabled, pause server jobs and wait for the drained status.
+2. Open **Transfer learning to a new card**. Search for the old character in Marinara, including cards from other chats, or select an earlier native or compatible JSON export up to 24 MiB. For a large native export with a gallery, use the compatible JSON export. The client reads the file locally.
+3. Choose likeness, missing outfits or both. Use **Review and copy learning**. Compare names, versions and IDs or the export filename before confirming. A matching name never triggers a transfer.
+4. Verify the heart, refresh the wardrobe list and resume monitoring. Avoid simultaneous edits from another tab. Chroma rechecks both cards before submitting one nested update and reads the destination back. Marinara has no conditional card write covering those reads.
+
+The transfer copies the main and extra reference images, current appearance notes, features and applicable likeness ratings. A different existing heart or learning blocks a likeness copy. For an identical heart, the client fills missing learning and ratings without replacing current entries. Wardrobe copies include saved descriptions, history, notes, votes and gallery links. Existing outfit keys and matching descriptions take precedence.
+
+Only the selected main card receives the copy. The source, character text, friends, chat messages, worn selections, shared Marinara appearance and albums stay untouched. Photo links still depend on the original galleries. Pending proposals, local comparison caches, job IDs, approved prompt guidance and permission to send reference photos stay scoped to the original card. Review clothing again on the new card to authorize reuse. A deleted source without an export or retained profile cannot be recovered from the worker ledger.
+
+## Retry first appearance
+
+1. Select one character or recurring friend in a monitored chat. With the native worker running, choose **Gallery and hearted reference → Retry first appearance**, or enter `/retry` or `retry` by itself in Chroma’s **Scene or image prompt** field and queue it. This command belongs to Chroma’s panel. It does not intercept Marinara chat messages.
+2. Confirm one writing call and up to one image call. Each confirmed request gets a new variation and uses the normal scheduling, cancellation and budget checks. The browser may close. The worker uses authored card details with no previous hearts, learned traits, clothing references or chat history. A fixed model or workflow can still yield similar results.
+3. Return to Gallery to review the latest successful candidate for this chat. The worker neither posts to the conversation nor modifies a roleplay or game reply. Leaving the candidate alone keeps your current look. A new retry replaces the preview and leaves the earlier picture in the gallery.
+4. Select **Use this look as the new heart** to start a new revision with blank notes, no extra references and no active ratings. The card keeps its wardrobe. If a previous heart existed, **Restore previous heart** brings back the preceding heart and extras and reactivates its learning. One previous reference set is stored on the card. **Clear heart and learning** also removes this backup. Accepting a portrait does not automatically rewrite Marinara’s shared image appearance.
 
 ## Server likeness ratings
 
@@ -298,9 +318,9 @@ If a command fails, inspect its exit code before using the output file. The comm
 
 Run `docker compose exec -T chroma-worker node volume-audit.mjs` to inspect persistent data without reading image contents or contacting Marinara/providers. The report includes ledger validity and size, maintenance counts, free space, recovery directory usage, missing files, size mismatches, orphaned files and temporary files. No file is deleted or repaired. It intentionally omits job identifiers, filenames, chat identifiers and notes. For a stable snapshot stop the worker and use `docker compose run --rm chroma-worker node volume-audit.mjs`; an active worker can change the ledger or files during the audit. A nonzero exit indicates an error finding, while warnings still require review. This checks file sizes only, not checksums or actual image content. Also corrected an escaped-dot filename matching error in the spool quota accounting: existing `.image` and `.image.tmp` files now count toward the quota. The standard status command now reports maintenance counts separately.
 
-## Native worker deployment bundle (0.3.1)
+## Native worker deployment bundle (0.3.2)
 
-The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.20. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
+The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.21. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
 
 To build the same bundle from a local clone:
 

@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.20";
+const manifestVersion = "4.5.1-server.21";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5429,6 +5429,7 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
   if (!id || !c) throw Error("Select a character first.");
   if (!prompt.value.trim())
     throw Error("Enter a scene or reuse a gallery prompt.");
+  if(/^\/?retry$/i.test(prompt.value.trim()))return queuePortrait();
   const key = sceneKey(c);
   const scene = prompt.value.trim();
   const other=cards.find(x=>x.id===companion.value);
@@ -5540,6 +5541,280 @@ const extraHearts = node("div", undefined, "actions extra-hearts");
 const refPlanLine = node("small");
 gallery.append(extraHearts, refPlanLine);
 gallery.append(node("small","The reference pictures, appearance notes and likeness ratings travel in Marinara character card exports."));
+// Native first portraits are gallery candidates. Review is a separate card edit.
+const portraitControls = node("div",undefined,"actions");
+gallery.append(portraitControls);
+button(portraitControls,"Retry first appearance",queuePortrait);
+const undoPortraitButton=button(portraitControls,"Restore previous heart",restorePortrait);
+const portraitInfo=node("small"),portraitImage=node("img");
+portraitImage.style.cssText="max-width:210px;max-height:240px;object-fit:contain";
+portraitImage.alt="Latest first portrait candidate";
+gallery.append(portraitInfo,portraitImage);
+const usePortraitButton=button(gallery,"Use this look as the new heart",acceptPortrait);
+portraitImage.hidden=usePortraitButton.hidden=undoPortraitButton.hidden=true;
+gallery.append(node("small","Retry or /retry in the scene field makes one new solo portrait on the server. Review it here before changing the heart. The image stays in the chat gallery."));
+let displayedHeart=null;
+function showPortrait(shared){
+  const candidate=shared?.["serverPortrait/"+chatId], req=shared?.["serverManual/"+chatId];
+  const current=displayedHeart?.person===characterSelect.value?displayedHeart:null;
+  const path=candidate?.person===characterSelect.value&&candidate.path!==current?.url&&imgPath(candidate.path);
+  const stale=path&&current&&candidate.anchorRevision!==current.revision;
+  const pending=req?.kind==="retry"&&req.revision===shared.serverRuntime?.revision&&!req.receipt&&req.characterIds?.[0]===characterSelect.value;
+  portraitInfo.textContent=pending?"Portrait queued. Your current look stays active.":stale?"Heart changed. Retry for the current look.":path?"Latest retry · review before accepting.":"";
+  portraitImage.hidden=!path;
+  usePortraitButton.hidden=!path||!!stale;
+  if(path){
+    if(portraitImage.getAttribute("src")!==path)portraitImage.src=path;
+  }else portraitImage.removeAttribute("src");
+}
+async function portraitProfile(id){
+  const [owner,slot]=id.split("~friend~"),row=await host("/characters/"+enc(owner));
+  if(row.id!==owner||slot&&!pickCard(row).friends.some(f=>f.id===id))throw Error("Character changed. Refresh the chat.");
+  const p=readProfile(row,slot);
+  if(p!=null&&p.version!==1)throw Error("Unsupported likeness profile.");
+  return p||{};
+}
+async function queuePortrait(){
+  const chat=chatId,person=characterSelect.value,c=cards.find(c=>c.id===person);
+  if(!chat||!c||!serverStore)throw Error("Select a chat and character and enable native server monitoring first.");
+  if(c.age&&c.age<18)throw Error("Portrait retry requires an adult character.");
+  const p=await portraitProfile(person),shared=await serverStore.get(),control=shared.serverRuntime;
+  if(!control?.enabled||control.protocol!=="native-v1"||!shared.serverWorkerStatus?.portraitRetry)
+    throw Error("Enable monitoring with the updated native worker to retry a portrait.");
+  if(control.paused)throw Error("Resume server jobs before requesting a portrait.");
+  if(control.scope!=="all"&&!control.chatIds?.includes(chat))throw Error("This chat is outside server scope.");
+  const key="serverManual/"+chat,old=shared[key];
+  if(old?.revision===control.revision&&shared["serverManualResult/"+chat]?.id!==old.id&&Date.now()-old.at<1800000)
+    throw Error("A request for this chat is already queued.");
+  if(!window.confirm("Retry "+c.name+"’s first appearance? This uses one writing call and up to one image call. No chat post or heart change."))return;
+  const req={id:uid(),kind:"retry",confirm:true,revision:control.revision,at:Date.now(),characterIds:[person],anchorRevision:p.anchor?.revision??null};
+  const fresh=await serverStore.get();
+  if(chatId!==chat||characterSelect.value!==person||fresh[key]?.id!==old?.id||fresh.serverRuntime?.revision!==control.revision||fresh.serverRuntime.paused||!fresh.serverRuntime.enabled)
+    throw Error("Selection, queue or worker changed. Review before retrying.");
+  await serverStore.patch({[key]:req});
+  showPortrait({...fresh,[key]:req});
+  note("First portrait queued. You can close the browser and return to Gallery to review.");
+}
+function freshPortraitPatch(profile,image,path,revision){
+  // Arrays replace during Marinara's deep merge. Keep exactly one rollback copy.
+  const prior=profile.anchor,ratings={};
+  for(const [url,v] of Object.entries(profile.ratings||{})){
+    if(v&&v.anchorRevision==null&&imgPath(url))ratings[url]={anchorRevision:prior?.revision||"pre-retry"};
+  }
+  return {version:1,anchor:{...image,url:path,revision},extras:[],
+    learning:{[revision]:{traits:"",features:null,manual:false,freshPortrait:true}},
+    previousLook:prior?[{forRevision:revision,anchor:prior,extras:profile.extras||[]}]:[],
+    ...(Object.keys(ratings).length?{ratings}:{})};
+}
+async function verifyPortraitTarget(chat,person,profile){
+  const cast=await chatCast(chat);
+  if(!cast.some(c=>c.id===person)||chatId!==chat||characterSelect.value!==person||
+    JSON.stringify(await portraitProfile(person))!==JSON.stringify(profile))throw Error("Character or learning changed. Refresh before continuing.");
+}
+async function acceptPortrait(){
+  const chat=chatId,person=characterSelect.value,key="serverPortrait/"+chat;
+  const candidate=(await serverStore.get())[key];
+  if(!candidate||candidate.person!==person||!candidate.path||imgPath(candidate.path)!==portraitImage.getAttribute("src")||
+     !portraitImage.complete||!portraitImage.naturalWidth)throw Error("Wait for the current preview or refresh the gallery.");
+  const p=await portraitProfile(person);
+  if((p.anchor?.revision??null)!==candidate.anchorRevision)throw Error("Heart changed since this portrait was requested. Retry again to start from here.");
+  const row=(await host("/gallery/"+enc(chat))).find(r=>r.id===candidate.galleryId);
+  if(!row||row.provider!==own||imgPath(row.url)!==candidate.path||(row.chatId&&row.chatId!==chat))throw Error("Portrait no longer matches this gallery.");
+  if(!window.confirm("Use this portrait for "+cards.find(c=>c.id===person)?.name+"? Start fresh notes and ratings, with no extra hearts. Keep the wardrobe and one previous heart for undo."))return;
+  const patch=freshPortraitPatch(p,await portableImage(await getPicture(candidate.path)),candidate.path,uid());
+  if(JSON.stringify((await serverStore.get())[key])!==JSON.stringify(candidate))throw Error("A new portrait arrived. Review it first.");
+  await verifyPortraitTarget(chat,person,p);
+  await saveProfile(person,patch);
+  await paint();
+  note("Fresh heart saved. New likeness feedback will apply to this look.");
+}
+async function restorePortrait(){
+  const chat=chatId,person=characterSelect.value,p=await portraitProfile(person);
+  const prior=p.previousLook?.[0];
+  if(!prior?.anchor||prior.forRevision!==p.anchor?.revision)throw Error("No previous retry heart for this selection.");
+  unpackProfile({version:1,anchor:prior.anchor,extras:prior.extras});
+  if(!window.confirm("Restore the previous heart, extra references, notes and ratings? The new picture stays in the gallery."))return;
+  await verifyPortraitTarget(chat,person,p);
+  await saveProfile(person,{version:1,anchor:prior.anchor,extras:prior.extras,previousLook:[]});
+  await paint();
+  note("Previous heart restored.");
+}
+// Copy only portable Chroma fields. Never install another card's job records,
+// provider approvals, chat state or general extensions from a card file.
+function transferData(row){
+  const raw=parse(row?.data??row,null),card=raw?.data??raw,ext=card?.extensions;
+  if(!card||typeof card.name!=="string"||!card.name.trim())throw Error("Expected a Marinara character card.");
+  return {name:card.name,version:card.character_version||"",profile:ext?.chromaLikenessProfile,closet:ext?.chromaLikenessCloset||{}};
+}
+function portableFields(value,keys){
+  return Object.fromEntries(keys.filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]));
+}
+function transferImage(image){
+  if(typeof image?.bytes!=="string"||image.bytes.length>4*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(image.bytes)||
+     !/^image\/(png|jpeg|webp)$/i.test(image.mime)||!imgPath(image.url))throw Error("The old reference cannot be used by the native worker.");
+  atob(image.bytes);
+  return {mime:image.mime,bytes:image.bytes,url:imgPath(image.url)};
+}
+function transferPlan(source,target,likeness,wardrobe){
+  const extensions={},details=[];
+  const p=source.profile,t=target.profile;
+  if(likeness&&p!=null&&p.version!==1)throw Error("Unsupported source profile.");
+  if(likeness&&p?.anchor){
+    const a=p.anchor,rev=a.revision;
+    if((t!=null&&t.version!==1)||typeof rev!=="string"||!/^[a-zA-Z0-9_-]{1,128}$/.test(rev)||["constructor","__proto__","prototype"].includes(rev))
+      throw Error("Unsupported likeness profile or revision.");
+    const anchor={...transferImage(a),revision:rev};
+    const same=t?.anchor?.revision===rev&&t.anchor.bytes===a.bytes&&t.anchor.mime===a.mime;
+    if(!same&&(t?.anchor||t?.extras?.length||Object.values(t?.ratings||{}).some(Boolean)||Object.values(t?.learning||{}).some(Boolean)))
+      throw Error("The destination has different learning. Keep it and deselect likeness to copy only missing outfits.");
+    const patch={version:1};
+    if(!same){
+      patch.anchor=anchor;
+      patch.extras=(p.extras||[]).slice(0,2).map(transferImage);
+      details.push("Main heart and "+patch.extras.length+" extra references");
+    }
+    const info=p.learning?.[rev];
+    if(info&&!t?.learning?.[rev]){
+      const fields=portableFields(info,["traits","manual","freshPortrait"]);
+      if(info.features)fields.features=portableFields(info.features,traitKeys);
+      if([fields.traits,...Object.values(fields.features||{})].some(v=>v!=null&&typeof v!=="string")||
+         [fields.manual,fields.freshPortrait].some(v=>v!=null&&typeof v!=="boolean"))
+        throw Error("Invalid appearance notes in source card.");
+      patch.learning={[rev]:fields};
+      details.push("Appearance notes and learned features");
+    }
+    const ratings={};
+    for(const [url,vote] of Object.entries(p.ratings||{})){
+      if(!vote||vote.anchorRevision!=null&&vote.anchorRevision!==rev||!["up","down"].includes(vote.direction)||
+         !Array.isArray(vote.keys)||!imgPath(url)||t?.ratings?.[imgPath(url)]!=null)continue;
+      ratings[imgPath(url)]={direction:vote.direction,keys:vote.keys.filter(k=>traitKeys.includes(k)),anchorRevision:rev};
+    }
+    if(Object.keys(ratings).length){
+      patch.ratings=ratings;
+      details.push(Object.keys(ratings).length+" likeness ratings");
+    }
+    if(Object.keys(patch).length>1)extensions.chromaLikenessProfile=patch;
+  }
+  if(wardrobe){
+    const add={};
+    let kept=0;
+    const normalize=s=>String(s||"").trim().toLowerCase().replace(/\s+/g," ");
+    const outfits=new Set(Object.values(target.closet).map(v=>normalize(v?.outfit)));
+    for(const [key,v] of Object.entries(source.closet)){
+      if(!/^o[a-z0-9]+$/i.test(key)||typeof v?.outfit!=="string"||!v.outfit.trim())continue;
+      if(target.closet[key]!=null||outfits.has(normalize(v.outfit))){kept++;continue;}
+      const item=portableFields(v,["title","outfit","auto","at","notes","prevOutfit","nativeOutfitHistory"]);
+      if([item.title,item.prevOutfit].some(v=>v!=null&&typeof v!=="string")||
+         item.auto!=null&&typeof item.auto!=="boolean"||item.at!=null&&!Number.isFinite(item.at)||
+         item.notes!=null&&(!Array.isArray(item.notes)||item.notes.some(n=>typeof n!=="string"))||
+         item.nativeOutfitHistory!=null&&(!Array.isArray(item.nativeOutfitHistory)||item.nativeOutfitHistory.some(h=>typeof h?.description!=="string"||!Number.isFinite(h.at))))
+        throw Error("Invalid outfit notes or history.");
+      if(item.nativeOutfitHistory)item.nativeOutfitHistory=item.nativeOutfitHistory.map(h=>({description:h.description,at:h.at}));
+      if(v.picture&&imgPath(v.picture)){item.picture=imgPath(v.picture);item.pictureChosen=v.pictureChosen===true;}
+      if(Array.isArray(v.pictures))item.pictures=v.pictures.map(imgPath).filter(Boolean).slice(0,24);
+      if(v.votes)item.votes=Object.fromEntries(Object.entries(v.votes).filter(([k,d])=>imgPath(k)&&["up","down"].includes(d)));
+      const lib=v.nativeOutfitReferences;
+      if(lib!=null){
+        if(lib.version!==1||!Array.isArray(lib.items)||lib.items.length>24)throw Error("Unsupported outfit library.");
+        const ids=new Set(),links=new Set();
+        for(const r of lib.items){
+          const link=JSON.stringify([r?.chatId,r?.galleryId]);
+          if(!r||[r.id,r.chatId,r.galleryId].some(v=>typeof v!=="string"||!v||v.length>512||/[\x00-\x1f]/.test(v))||
+             !["unrated","up","down"].includes(r.rating)||typeof r.note!=="string"||r.note.length>240||
+             r.at!=null&&!Number.isFinite(r.at)||ids.has(r.id)||links.has(link))throw Error("Invalid outfit reference.");
+          ids.add(r.id);links.add(link);
+        }
+        if(lib.preferredId!=null&&!lib.items.some(r=>r.id===lib.preferredId&&r.rating!=="down"))throw Error("Invalid preferred reference.");
+        item.nativeOutfitReferences={version:1,preferredId:lib.preferredId??null,
+          items:lib.items.map(r=>portableFields(r,["id","chatId","galleryId","rating","note","at"]))};
+      }
+      add[key]=item;
+    }
+    if(Object.keys(add).length)extensions.chromaLikenessCloset=add;
+    details.push(Object.keys(add).length+" new outfits, "+kept+" existing outfits skipped");
+  }
+  if(!Object.keys(extensions).length)throw Error("Nothing new to copy. Check the selected fields and whether the old card still contains Chroma learning.");
+  // Imported JSON is untrusted, including nested keys in legacy fields.
+  JSON.stringify(extensions,(key,value)=>{
+    if(["__proto__","constructor","prototype"].includes(key))throw Error("Unsafe card field.");
+    return value;
+  });
+  return {extensions,details};
+}
+async function transferGuard(){
+  if(!serverStore)throw Error("Connect to shared storage before copying learning.");
+  const shared=await serverStore.get();
+  if(shared.serverRuntime?.enabled&&!serverDrained(shared))throw Error("Pause server jobs and wait for the worker to drain before copying learning.");
+  return JSON.stringify([shared.serverRuntime?.revision,shared.serverRuntime?.pauseToken]);
+}
+async function copyCardLearning(){
+  const chat=chatId,to=characterSelect.value,from=sourceCard.value,file=sourceFile.files?.[0];
+  if(!chat||!to||to.includes("~friend~"))throw Error("Select the new main character card in a chat.");
+  if((!file&&!from)||(file&&from))throw Error("Choose either one old card or one exported JSON file.");
+  if(from===to)throw Error("Choose two different cards.");
+  const guard=await transferGuard();
+  const read=async id=>{
+    const row=await host("/characters/"+enc(id));
+    if(row.id!==id)throw Error("Card identity changed.");
+    return transferData(row);
+  };
+  if(file&&file.size>24*1024*1024)throw Error("Choose a card JSON file under 24 MiB.");
+  const source=file?transferData(JSON.parse(await file.text())):await read(from);
+  const target=await read(to);
+  const {extensions,details}=transferPlan(source,target,includeLikeness.checked,includeOutfits.checked);
+  const label=(c,id)=>c.name+" "+c.version+" ["+id+"]";
+  if(!window.confirm("Confirm these are versions of the same character.\nFrom "+label(source,from||file.name)+"\nTo "+label(target,to)+"\n\n"+details.join("\n")+"\n\nThe source stays unchanged. Photo links still point to their original chats. Provider permissions stay separate."))return;
+  const ids=parse((await host("/chats/"+enc(chat))).characterIds,[]);
+  if(chat!==chatId||to!==characterSelect.value||!Array.isArray(ids)||!ids.includes(to)||
+     !file&&JSON.stringify(await read(from))!==JSON.stringify(source)||
+     JSON.stringify(await read(to))!==JSON.stringify(target)||await transferGuard()!==guard)
+    throw Error("Card, chat or worker changed. Review the transfer again.");
+  await host("/characters/"+enc(to),"PATCH",{data:{extensions},skipVersionSnapshot:true,versionSource:"Chroma Likeness"});
+  refCache.delete(to);
+  nativeWardrobeLoaded=null;
+  const after=await read(to);
+  const matches=(actual,patch)=>patch&&typeof patch==="object"&&!Array.isArray(patch)?
+    !!actual&&Object.entries(patch).every(([k,v])=>matches(actual[k],v)):JSON.stringify(actual)===JSON.stringify(patch);
+  if(extensions.chromaLikenessProfile&&!matches(after.profile,extensions.chromaLikenessProfile)||
+     extensions.chromaLikenessCloset&&!matches(after.closet,extensions.chromaLikenessCloset))
+    throw Error("Could not verify the saved learning. Inspect the new card before repeating.");
+  await paint();
+  note("Copied to "+target.name+" · "+details.join(" · ")+". Refresh the wardrobe list before editing.");
+}
+const transferBox=section("Transfer learning to a new card");
+transferBox.append(node("small","Select the new card in the chat above. Pause server jobs before copying. Search for the old version in Marinara or open an earlier character JSON export with Chroma learning."));
+const sourceSearch=label(transferBox,"Old character name",node("input"));
+const sourceCard=label(transferBox,"Copy from",node("select"));
+const searchActions=node("div",undefined,"actions");
+transferBox.append(searchActions);
+let sourceOffset=0,sourceQuery="";
+async function findSourceCards(next=false){
+  const query=sourceSearch.value.trim();
+  const offset=next&&sourceQuery===query?sourceOffset:0;
+  const page=await host("/characters?limit=20&offset="+offset+"&search="+enc(query));
+  const items=Array.isArray(page)?page:page.items;
+  if(!Array.isArray(items))throw Error("Unexpected Marinara character list.");
+  sourceOffset=offset+items.length;
+  sourceQuery=query;
+  nextSourcePage.disabled=!page.hasMore;
+  const choices=items.filter(r=>r.id&&r.id!==characterSelect.value).map(r=>{
+    const card=transferData(r);
+    return [r.id,card.name+" "+card.version+" · "+r.id];
+  });
+  options(sourceCard,[["",choices.length?"Choose an old card":"No other cards on this page"],...choices]);
+}
+button(searchActions,"Search Marinara",()=>findSourceCards());
+const nextSourcePage=button(searchActions,"Next page",()=>findSourceCards(true));
+nextSourcePage.disabled=true;
+const sourceFile=label(transferBox,"Or use a saved character JSON file",node("input"));
+sourceFile.type="file";
+sourceFile.accept=".json,application/json";
+sourceFile.onchange=()=>{sourceCard.value="";};
+sourceCard.onchange=()=>{sourceFile.value="";};
+const includeLikeness=label(transferBox,"Heart, extra references, notes and ratings",node("input"));
+const includeOutfits=label(transferBox,"Missing outfits, history and photo ratings",node("input"));
+for(const input of [includeLikeness,includeOutfits]){input.type="checkbox";input.checked=true;}
+button(transferBox,"Review and copy learning",copyCardLearning);
 const traitsInput = label(gallery, "Appearance · from the hearted photo, used in every picture (likeness ratings refine it)", node("textarea"));
 traitsInput.maxLength = 450;
 traitsInput.placeholder = "Face shape, hair color and cut, distinguishing features, build";
@@ -5560,7 +5835,7 @@ button(galleryControls, "Refresh", async () => {
 });
 button(galleryControls, "Clear heart and learning", async () => {
   if (!characterSelect.value) throw Error("Choose a character first.");
-  await saveProfile(characterSelect.value, {version:1, anchor:null, learning:null, ratings:null, extras:null});
+  await saveProfile(characterSelect.value, {version:1, anchor:null, learning:null, ratings:null, extras:null, previousLook:null});
   await paint();
   note("Cleared the reference and learning from this card.");
 });
@@ -6289,7 +6564,7 @@ function unpackProfile(profile) {
   if(typeof a.bytes!=="string" || a.bytes.length>4*1024*1024 || !/^image\/(png|jpeg|webp|gif|avif)$/i.test(a.mime))
     throw Error("The character card's saved reference picture is unreadable.");
   const info=profile.learning?.[a.revision] || {};
-  return {url:a.url,revision:a.revision,blob:new Blob([Uint8Array.from(atob(a.bytes),c=>c.charCodeAt(0))],{type:a.mime}),
+  return {url:a.url,revision:a.revision,canRestore:profile.previousLook?.[0]?.forRevision===a.revision,blob:new Blob([Uint8Array.from(atob(a.bytes),c=>c.charCodeAt(0))],{type:a.mime}),
     manual:info.manual, features:info.features || undefined,traits:info.traits||"",
     votes:Object.fromEntries(Object.entries(profile.ratings||{}).filter(([k,v])=>imgPath(k) && v && (v.anchorRevision==null||v.anchorRevision===a.revision) && ["up","down"].includes(v.direction) && Array.isArray(v.keys))),
     extras:(Array.isArray(profile.extras)?profile.extras:[]).filter(e=>e && typeof e.bytes==="string" && e.bytes.length<=4*1024*1024 && /^image\/(png|jpeg|webp|gif|avif)$/i.test(e.mime) && e.url!==a.url).slice(0,2)
@@ -6517,6 +6792,9 @@ async function paint() {
   const ref =
     characterSelect.value &&
     (await cardReference(characterSelect.value));
+  displayedHeart={person:characterSelect.value,url:ref?.url,revision:ref?.revision??null};
+  undoPortraitButton.hidden=!ref?.canRestore;
+  showPortrait(serverData);
   traitsInput.value = ref?.traits || "";
   traitsInput.disabled = !ref;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -6571,12 +6849,15 @@ async function paint() {
     }
     item.append(node("small", mine.title ? mine.title + " · " + (mine.fields?.model ?? r.model ?? "Image") : (mine.fields?.provider ?? r.provider) === own ? "Likeness · " + (mine.fields?.model ?? r.model ?? "Image") : "Marinara · " + (mine.fields?.model ?? r.model ?? "Image")));
     if (mine.tags?.length) item.append(node("small", mine.tags.map((t) => "#" + t).join(" ")));
-    button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
-    if (ref && ref.url !== path && who) {
+    const portrait=serverData?.["serverPortrait/"+chatId];
+    const review=portrait&&portrait.galleryId===r.id&&portrait.person===who&&portrait.path===path&&ref?.url!==path&&portrait.anchorRevision===(ref?.revision??null);
+    if(review)button(item,"Use fresh look",acceptPortrait);
+    else button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
+    if (!review && ref && ref.url !== path && who) {
       const isExtra = ref.extras?.some((e) => e.url === path);
       button(item, isExtra ? "♥+" : "♡+", async () => { if (!isExtra && !(await heartCheck(r))) throw Error(notMadeText); const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
     }
-    if(ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
+    if(!review && ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
       const b=button(item,label,async()=>{await rate(r,dir);await paint();});
       b.title=dir==="up"?"Good likeness":"Poor likeness";
       b.setAttribute("aria-label",b.title);b.setAttribute("aria-pressed",String(ref.votes?.[path]?.direction===dir));
@@ -6728,6 +7009,7 @@ async function serverModeGate() {
   catch { serverModeLine.textContent = "Could not verify server mode; automatic polling paused."; return false; }
   if (!fresh || typeof fresh !== "object") return false;
   serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
+  showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   const active = control.enabled === true;
   const now = Date.now(), age = now - Number(status.at || 0);
