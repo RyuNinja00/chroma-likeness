@@ -149,9 +149,9 @@ export class Marinara {
       if(old.handyPicture?.state==="drawing"||(!edit&&(old.attachments?.some(a=>a.type==="image")||old.handyPicture?.state==="done")))
         throw new Error("Reply already has an image or pending native image; picture retained in gallery");
       if(edit){
-        if(!["append","regenerate","replace"].includes(edit.action)||old.likenessLocked||
+        if(!["append","regenerate","replace","group"].includes(edit.action)||old.likenessLocked||
            JSON.stringify(old.attachments||[])!==JSON.stringify(before.attachments||[])||
-           (edit.action!=="append"&&(!variantSource(old,edit.target,chat.id)||
+           (!["append","group"].includes(edit.action)&&(!variantSource(old,edit.target,chat.id)||
             JSON.stringify(old.likenessCast)!==JSON.stringify(before.likenessCast))))
           throw new Error("Picture changed during generation; new picture retained in gallery");
       }
@@ -160,7 +160,8 @@ export class Marinara {
         {...a,likenessCast:old.likenessCast,chromaServerJob:old.chromaServerJob}:a);
       if(edit?.action==="replace")attachments[edit.target.index]=attachment;
       else attachments.push(attachment);
-      if(chat.mode!=="conversation"||edit?.action==="replace"){
+      // "group": a later frame of a Conversation set joins the set's first message.
+      if(chat.mode!=="conversation"||edit?.action==="replace"||edit?.action==="group"){
         post=false;
         await this.request(path + "/" + enc(target.id) + "/extra","PATCH",{...extra,attachments});
       }

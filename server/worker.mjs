@@ -53,6 +53,19 @@ export function nextReply(messages,control,chatId,cursor,now=Date.now()){
   }
   return {advance,reply:null,pending:false};
 }
+// Photo sets work in every chat type. Either a shot list (2–4 lines) or a count
+// (2–4) with an optional premise or dare; one writer call plans every frame.
+export function setTotal(req){
+  return Array.isArray(req?.scenes)&&req.scenes.length?req.scenes.length:Number(req?.count);
+}
+export function validSet(req){
+  const total=setTotal(req);
+  if(!Number.isInteger(total)||total<2||total>4)return false;
+  if(req.scenes!==undefined&&(!Array.isArray(req.scenes)||req.scenes.some(x=>typeof x!=="string"||!x.trim()||x.length>600)))return false;
+  if(req.premise!==undefined&&(typeof req.premise!=="string"||req.premise.length>1800))return false;
+  if(req.dare!==undefined&&(typeof req.dare!=="string"||req.dare.length>300))return false;
+  return true;
+}
 // A manual request is immutable and scoped to a selected chat.
 export function manualRequest(shared, chats, revision, now=Date.now(),lastId=null) {
   const requests=[];
@@ -69,7 +82,7 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
          typeof req.characterIds[0]!=="string"||!req.characterIds[0]||req.characterIds[0].length>512||
          !(req.anchorRevision===null||typeof req.anchorRevision==="string"&&req.anchorRevision.length<=128))continue;
     }else if(kind==="scene"||kind==="set"){
-      if((kind==="scene"?(typeof req.scene!=="string"||!req.scene.trim()||req.scene.length>1800):(chat.mode!=="conversation"||!Array.isArray(req.scenes)||req.scenes.length<2||req.scenes.length>3||req.scenes.some(x=>typeof x!=="string"||!x.trim()||x.length>600)))||
+      if((kind==="scene"?(typeof req.scene!=="string"||!req.scene.trim()||req.scene.length>1800):!validSet(req))||
          !Array.isArray(req.characterIds)||req.characterIds.length<1||req.characterIds.length>2||
          new Set(req.characterIds).size!==req.characterIds.length||
          req.characterIds.some(id=>typeof id!=="string"||!id||id.length>512))continue;
@@ -201,6 +214,15 @@ export class Worker {
     return status.active||status.translating;
   }
   usage(){return this.ledger.usage();}
+  async frameReference(url){
+    if(typeof url!=="string"||!url.startsWith("/api/gallery/file/")||!this.api.response)return null;
+    const r=await this.api.response(url.split("?")[0]);
+    const type=(r.headers.get("content-type")||"").split(";")[0];
+    if(!/^image\/(png|jpeg|webp)$/.test(type))return null;
+    const bytes=Buffer.from(await r.arrayBuffer());
+    if(!bytes.length||bytes.length>8*1024*1024)return null;
+    return "data:"+type+";base64,"+bytes.toString("base64");
+  }
   async cleanupSpool(id){
     if(this.spool&&this.ledger.state.jobs[id]?.spool){
       try{await this.spool.remove(id);await this.ledger.mark(id,"done",{spool:null});}
@@ -211,7 +233,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -247,7 +269,7 @@ export class Worker {
       if(!eligible(chat))return false;
       if(c.scope==="all"||c.chatIds?.includes(chat.id))return true;
       const r=s["serverManual/"+chat.id];
-      return r?.once===true&&["context","scene","variation"].includes(r.kind);
+      return r?.once===true&&["context","scene","variation","set"].includes(r.kind);
     });
     if(!this.lastWasLearning&&Object.keys(s).some(k=>k.startsWith("serverLikeness/"))){
       const {processLikeness}=await import("./likeness-learning.mjs");
@@ -273,9 +295,16 @@ export class Worker {
     const retry=manual?.req.kind==="retry";
     const retryId=retry?jobKey("retry",chat.id,manual.req.id):null;
     const isSet=manual?.req.kind==="set"&&!manual.receipt;
-    const setIds=isSet?manual.req.scenes.map((_,i)=>jobKey("set-frame",chat.id,manual.req.id,i)):[];
+    const setIds=isSet?Array.from({length:setTotal(manual.req)},(_,i)=>jobKey("set-frame",chat.id,manual.req.id,i)):[];
     const setIndex=setIds.findIndex(id=>!Object.hasOwn(this.ledger.state.jobs,id));
-    const previousSetFailure=setIds.find(id=>this.ledger.state.jobs[id]&&this.ledger.state.jobs[id].status!=="done");
+    // One planning job writes every frame; frames then need only an image call.
+    // Sets queued by an older client with frames already claimed keep per-frame planning.
+    const setPlanId=isSet?jobKey("set-plan",chat.id,manual.req.id):null;
+    const setPlan=isSet?this.ledger.state.jobs[setPlanId]:null;
+    const legacySet=isSet&&!setPlan&&setIds.some(id=>Object.hasOwn(this.ledger.state.jobs,id));
+    const planningSet=isSet&&!legacySet&&!setPlan;
+    const plannedFrame=isSet&&setPlan?.status==="done"&&setIndex>=0?setPlan.shots?.[setIndex]:null;
+    const previousSetFailure=setPlan&&setPlan.status!=="done"?setPlanId:setIds.find(id=>this.ledger.state.jobs[id]&&this.ledger.state.jobs[id].status!=="done");
     const finishManual=async(status)=>{
       if(manual){
         const fresh=await this.api.storage(ext), key="serverManual/"+chat.id;
@@ -292,18 +321,20 @@ export class Worker {
     if(manual?.receipt){await finishManual(manual.req.status);return;}
     if(manual?.cancelled){await finishManual("cancelled");return;}
     if(manual?.expired){await finishManual("expired");return;}
-    if(isSet&&previousSetFailure){await finishManual("set stopped: "+this.ledger.state.jobs[previousSetFailure].status);return;}
+    if(isSet&&previousSetFailure){const job=this.ledger.state.jobs[previousSetFailure];await finishManual("set stopped: "+(job.status==="skipped"&&job.stage||job.status));return;}
+    if(isSet&&setPlan?.status==="done"&&setIndex>=0&&!plannedFrame){await finishManual("set stopped: planned frame missing");return;}
     if(isSet&&setIndex<0){await finishManual("set complete");return;}
     const variation=manual?.req.kind==="variation";
     const action=manual?.req.action;
     if(variation&&(!["replace","regenerate"].includes(action)||!manual.req.target||
        (action==="replace"&&manual.req.confirm!==true))){await finishManual("invalid picture selection");return;}
-    const edit=variation?{action,target:manual.req.target}:action==="append"&&["context","scene"].includes(manual?.req.kind)?{action}:null;
+    // Roleplay and Game sets attach every frame to the same reply.
+    const edit=variation?{action,target:manual.req.target}:isSet&&chat.mode!=="conversation"?{action:"append"}:action==="append"&&["context","scene"].includes(manual?.req.kind)?{action}:null;
     const direct=retry||manual?.req.kind==="scene"||isSet||variation;
     const cursor=this.ledger.state.cursors[chat.id];
     const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
     const sceneReply=variation||(direct&&!retry&&chat.mode!=="conversation");
-    const history=manual?{messages:direct&&!sceneReply?[]:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
+    const history=manual?{messages:direct&&!sceneReply&&!planningSet?[]:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
     if(!history.complete){this.setBlocked(chat.id,"history exceeds catch-up limit");await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
     this.setBlocked(chat.id,null);
     const turns=history.messages;
@@ -340,9 +371,10 @@ export class Worker {
     // Explicit alternatives are idempotent per click. Ordinary first attempts
     // still share the automatic claim so concurrent checks cannot double bill.
     let id;
-    if(edit)id=jobKey("picture-action",chat.id,manual.req.id);
-    else if(retry)id=retryId;
+    if(planningSet)id=setPlanId;
     else if(isSet)id=setIds[setIndex];
+    else if(edit)id=jobKey("picture-action",chat.id,manual.req.id);
+    else if(retry)id=retryId;
     else if(direct)id=jobKey("scene",chat.id,manual.req.id);
     else if(reply)id=manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?
       jobKey("manual",chat.id,reply.id,manual.req.id):automaticId;
@@ -387,7 +419,7 @@ export class Worker {
     if(reservedTime(this.quiet)){await this.heartbeat(ext,"reserved provider quiet hours");return;}
     const usage=this.usage();
     if(usage.claims>=this.limit){await finishManual("job limit reached");await this.heartbeat(ext,"daily job limit reached ("+this.limit+")");return;}
-    if(usage.text>=this.providerLimits.text||(!stateOnly&&usage.image>=this.providerLimits.image)){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
+    if((!plannedFrame&&usage.text>=this.providerLimits.text)||(!stateOnly&&!planningSet&&usage.image>=this.providerLimits.image)){await finishManual("provider allowance reached");await this.heartbeat(ext,"provider allowance reached");return;}
     if(!stateOnly&&cfg.shared&&!await ready(this.mediaDir,cfg.imageProvider)){
       await this.heartbeat(ext,"waiting for Marinara shared media connection");return;
     }
@@ -396,7 +428,7 @@ export class Worker {
       return !!now&&!now.serverRuntime.paused&&(!series||now.config.serverSets==="on")&&(!manual||(now["serverManual/"+chat.id]?.id===manual.req.id&&
         now["serverManualCancel/"+chat.id]?.id!==manual.req.id));
     };
-    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:edit?edit.action:retry?"retry":series?"auto-frame":isSet?"set-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(series?{frame,total:intent.total}:{}),...(isSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{})})) {
+    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:planningSet?"set-plan":isSet?"set-frame":edit?edit.action:retry?"retry":series?"auto-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(series?{frame,total:intent.total}:{}),...(isSet&&!planningSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{}),...(planningSet?{setId:manual.req.id,total:setIds.length}:{})})) {
       if(reply&&!manual&&!more)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
     }
@@ -438,15 +470,16 @@ export class Worker {
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
-      await this.ledger.mark(id,"planning",{textSubmittedAt:Date.now(),...(retry?{
+      if(plannedFrame)await this.ledger.mark(id,"planning");
+      else await this.ledger.mark(id,"planning",{textSubmittedAt:Date.now(),...(retry?{
         person:people[0].id,previousRevision:people[0].previousRevision
       }:{})});
       const scene=retry?"Create a fresh, solo, fully clothed head-and-shoulders portrait of this fictional adult against a simple backdrop. Respect stated features and age. Choose a distinct interpretation of unspecified facial details. Variation "+id.slice(0,12)+" (do not draw text).":
-        isSet?manual.req.scenes[setIndex]:manual?.req.scene;
+        isSet?(legacySet?manual.req.scenes[setIndex]:manual.req.premise||manual.req.dare||manual.req.scenes?.join("\n")||""):manual?.req.scene;
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
       let skipStage=stateOnly?"state update only":"no usable photo plan",writerReason="";
-      const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&!direct?reply?.id:undefined,onSkip:(reason,why)=>{skipStage=reason;writerReason=why||"";},
+      const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&(!direct||isSet)?reply?.id:undefined,onSkip:(reason,why)=>{skipStage=reason;writerReason=why||"";},
         onRetry:async()=>{
           // Reserve the insisting retry against the same rolling text allowance.
           if(this.usage().text>=this.providerLimits.text||reservedTime(this.quiet)||!await allowed())return false;
@@ -456,8 +489,10 @@ export class Worker {
         },
         frame:series?{index:frame,total:intent.total}:undefined,
         previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
-        caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};
-      const p=await this.providers.plan(cfg,direct?[]:context,people,chat.mode,manual||reply?null:daily,undefined,retry?{}:s[stateKey]||{},Boolean(manual),direct?{scene,characterIds:manual.req.characterIds}:null,options);
+        caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry,
+        ...(planningSet?{set:{count:setIds.length,scenes:manual.req.scenes,premise:manual.req.premise,dare:manual.req.dare}}:{})};
+      const p=plannedFrame?{...structuredClone(plannedFrame),text:setIndex===0?setPlan.caption||"":""}:
+        await this.providers.plan(cfg,direct&&!planningSet?[]:context,people,chat.mode,manual||reply?null:daily,undefined,retry?{}:s[stateKey]||{},Boolean(manual),direct?{scene,characterIds:manual.req.characterIds}:null,options);
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
       if(continuing&&p&&p.picture!==false){
         const target=p.characterIds||[p.characterId];
@@ -482,6 +517,13 @@ export class Worker {
         if(Object.keys(patch).length)await this.api.patch(ext,patch);
         await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
       }
+      if(planningSet&&p?.set){
+        await this.ledger.mark(id,"done",{shots:p.shots,caption:p.caption||""});
+        await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:0,total:setIds.length,at:Date.now()}}).catch(()=>{});
+        console.log("Planned a "+p.shots.length+"-photo set "+id.slice(0,12));
+        await this.heartbeat(ext,"photo set planned");return;
+      }
+      if(planningSet&&p&&p.picture!==false)throw new Error("Writer returned no usable photo set");
       if(!p||p.picture===false||stateOnly){await this.ledger.mark(id,"skipped",{stage:skipStage,...(writerReason?{writerReason}:{})});console.log("Skipped "+id.slice(0,12)+": "+skipStage+(writerReason?" ("+writerReason+")":""));return;}
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
@@ -492,6 +534,16 @@ export class Worker {
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x||x.group))throw new Error("Unknown planned character");
+      // As on main: without a heart, the set's first photo is the reference for the rest,
+      // so every frame shows the same person, place and outfit.
+      if(plannedFrame&&setIndex>0&&cast.length===1&&!cast[0].refs?.length&&(cfg.edit||cfg.imageProvider==="comfyui")){
+        const first=await this.frameReference(this.ledger.state.jobs[setIds[0]]?.galleryUrl).catch(()=>null);
+        if(first){
+          cast[0]={...cast[0],refs:[first]};
+          p.prompt+=" Continue from the reference photo: the same person, place, light and outfit, in a new pose and framing.";
+          await this.ledger.mark(id,"planning",{frameReference:true});
+        }
+      }
       let filedOutfit;
       if(!retry&&!p.changeOutfit)for(const [index,person] of cast.entries()){
         const state=s["state/"+chat.id]||{};
@@ -556,7 +608,13 @@ export class Worker {
       await this.ledger.mark(id,"delivering");
       const speaker=people.find(x=>x.id===p.characterId);
       if(!speaker)throw new Error("Unknown speaking character");
-      await this.api.deliver(chat,reply,speaker.owner||speaker.id,row,p.prompt,id,pictured,options.caption?p.text:"",edit);
+      // A Conversation set arrives as one message, as on main: later frames join the first.
+      let target=reply,how=edit;
+      if(isSet&&chat.mode==="conversation"&&setIndex>0&&this.api.findMessage){
+        const firstJob=setIds[0],first=await this.api.findMessage(chat.id,m=>parse(m.extra)?.chromaServerJob===firstJob||parse(m.extra)?.attachments?.some(a=>a.chromaServerJob===firstJob)).catch(()=>null);
+        if(first){target=first;how={action:"group"};}
+      }
+      await this.api.deliver(chat,target,speaker.owner||speaker.id,row,p.prompt,id,pictured,(options.caption||isSet)?p.text||"":"",how);
       await this.ledger.mark(id,"done");
       reportPhoto("done");
       this.resultAt=Date.now();this.resultChat=chat.id;
@@ -620,7 +678,9 @@ export class Worker {
       }
       if(manual&&!this.ledger.failed){
         const status=this.ledger.state.jobs[id]?.status||"needs-review";
-        if(isSet&&status==="done"){
+        if(planningSet&&status==="done"){/* progress already reported; frames follow */}
+        else if(planningSet){const job=this.ledger.state.jobs[id];await finishManual("set stopped: "+(status==="skipped"&&job?.stage||status)).catch(()=>{});}
+        else if(isSet&&status==="done"){
           const shared=await this.api.storage(ext).catch(()=>null);
           if(shared?.["serverManual/"+chat.id]?.id===manual.req.id)await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now()}}).catch(()=>{});
           if(setIndex===setIds.length-1)await finishManual("set complete").catch(()=>{});

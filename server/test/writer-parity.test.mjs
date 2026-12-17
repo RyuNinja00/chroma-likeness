@@ -146,3 +146,26 @@ test("worker reports its version in the heartbeat",async()=>{
   await w.heartbeat({},"monitoring 1 chats");
   assert.equal(sent.serverWorkerStatus.workerVersion,pkg.version);
 });
+
+test("a photo set is planned in one writer call, every shot checked like a single photo",async()=>{
+  const shot=i=>({characterId:"p",prompt:"Pat at the lake, shot "+i,outfits:{p:"red swimsuit"}});
+  const w=writer({picture:true,framing:"portrait",caption:"Wish you were here",shots:[shot(1),shot(2),shot(3),shot(4),shot(5)]});
+  const r=await plan(cfg,turns,people,"roleplay",null,w.fetcher,{},true,{scene:"A day at the lake",characterIds:["p"]},{set:{count:4,dare:"Beach poses"}});
+  assert.equal(w.calls.length,1);
+  assert.equal(r.set,true);assert.equal(r.shots.length,4);assert.equal(r.caption,"Wish you were here");
+  assert.ok(r.shots.every(s=>s.prompt.startsWith(adultAnchor)&&s.ratio==="3:4"&&s.outfits.p==="red swimsuit"));
+  const sys=w.system(0);
+  assert.match(sys,/photo set of exactly 4/);assert.match(sys,/frames of one scene/);assert.match(sys,/answers this dare/);
+  const user=JSON.parse(w.calls[0].messages[1].content);
+  assert.equal(user.photoCount,4);assert.equal(user.dare,"Beach poses");
+});
+
+test("a set with a shot involving a minor is refused whole; too few shots is an error",async()=>{
+  const bad=writer({picture:true,shots:[{characterId:"p",prompt:"Pat at the beach"},{characterId:"p",prompt:"Pat with a schoolgirl"}]});
+  assert.equal(await plan(cfg,turns,people,"conversation",null,bad.fetcher,{},true,{scene:"",characterIds:["p"]},{set:{count:2}}),null);
+  const thin=writer({picture:true,shots:[{characterId:"p",prompt:"one"}]});
+  await assert.rejects(plan(cfg,turns,people,"conversation",null,thin.fetcher,{},true,{scene:"",characterIds:["p"]},{set:{count:3}}),/no usable photo set/);
+  const list=writer({picture:true,shots:[{characterId:"p",prompt:"a"},{characterId:"p",prompt:"b"}]});
+  await plan(cfg,turns,people,"conversation",null,list.fetcher,{},true,{scene:"",characterIds:["p"]},{set:{scenes:["At a café","In the park"]}});
+  assert.deepEqual(JSON.parse(list.calls[0].messages[1].content).requestedShots,["At a café","In the park"]);
+});

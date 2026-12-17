@@ -4132,7 +4132,7 @@ options(handoffSelect, [
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
 const serverSetsSelect = label(settings, "Server · Conversation photo sets", node("select"));
-options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two or three photos (one paid job each)"]]);
+options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two to four photos (one paid job each)"]]);
 const serverReturnSelect = label(settings, "Server · when a linked scene ends", node("select"));
 options(serverReturnSelect, [["off", "Return outfit and mood only"], ["on", "Also share the last scene photo in the original chat"]]);
 const serverMemorySelect = label(settings, "Server · remember changes between photos", node("select"));
@@ -5641,6 +5641,8 @@ button(create, "Send dare (1 text call + 3 paid images)", async () => {
   try { await host("/chats/" + enc(chatId) + "/messages", "POST", { role: "user", content: dare, extra: { chromaLikenessDare: true } }); refreshChatView(chatId); }
   catch (e) { note("Could not post your dare to the chat (" + e.message + "); she will still answer it."); }
   dareInput.value = "";
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, null, { count: 3, dare }); return; }
   await makeSet(chatId, c, null, 3, "", dare);
 });
 // ---------- Wardrobe: a thumbnail per outfit, and a folder for each ----------
@@ -6034,33 +6036,52 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
   await store("settings","put",key,scene.slice(0,1800));
   if (id === chatId) await refreshRows();
 });
-// Native sets are independent everyday scenes, each with its own persistent job.
-const nativeSetScenes=label(create,"Server photo set: 2–3 everyday scenes, one per line",node("textarea"));
-nativeSetScenes.rows=3;
-nativeSetScenes.placeholder="At a café window\nWalking through a park\nReading in a library";
-button(create,"Queue everyday photo set on server",async()=>{
-  const id=chatId,c=cards.find(x=>x.id===characterSelect.value),other=cards.find(x=>x.id===companion.value);
-  if(!id||!c||!serverStore)throw Error("Select a character and enable native server monitoring.");
-  if(await chatArena(id)!=="conversation")throw Error("Native photo sets currently support Conversation mode.");
-  const scenes=nativeSetScenes.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  if(scenes.length<2||scenes.length>3||scenes.some(x=>x.length>600))throw Error("Enter 2–3 scenes, up to 600 characters each.");
-  const shared=await serverStore.get(),control=shared.serverRuntime;
-  if(!control?.enabled||control.protocol!=="native-v1"||control.paused)throw Error("Enable or resume native server monitoring.");
-  if(control.scope!=="all"&&!control.chatIds?.includes(id))throw Error("Chat is outside server scope.");
-  const key="serverManual/"+id,old=shared[key],result=shared["serverManualResult/"+id];
-  if(old?.revision===control.revision&&!old.receipt&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request is already queued.");
-  await serverStore.patch({[key]:{id:uid(),kind:"set",scenes,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now()}});
-  logStep("Docker · photo set request queued");
-  note("Set queued: up to "+scenes.length+" planning and image calls. Individual photos post as they finish.");
-});
 // Photo sets: one escalating sequence, same person, same place, posted together.
+// One control for both runtimes: with server mode on, the set is queued on the
+// Docker worker (any chat type, 2–4 photos, planned in one writer call).
 const setSize = label(create, "Photo set size", node("select"));
-options(setSize, [["3", "3 photos"], ["4", "4 photos"]]);
-button(create, "Generate a photo set (1 text call + 3–4 paid calls)", async () => {
-  if(serverStore&&(await serverStore.get())?.serverRuntime?.enabled)throw Error("Use the server photo set control while native monitoring is active.");
-  const c = cards.find((c) => c.id === characterSelect.value);
+options(setSize, [["2", "2 photos"], ["3", "3 photos"], ["4", "4 photos"]]);
+setSize.value = "3";
+const setShots = label(create, "Photo set shots (optional): one per line, 2–4 lines; leave empty to plan from the scene above or the chat", node("textarea"));
+setShots.rows = 3;
+setShots.placeholder = "Standing outside a café, smiling at the camera\nSitting by the window holding a coffee\nWalking down the street with her coffee";
+function setRequest() {
+  const scenes = setShots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (scenes.length && (scenes.length < 2 || scenes.length > 4 || scenes.some((x) => x.length > 600))) throw Error("Enter 2–4 shots, one per line, up to 600 characters each, or leave the shots empty.");
+  const premise = prompt.value.trim();
+  if (premise.length > 1800) throw Error("Keep the scene within 1800 characters.");
+  return { scenes, count: scenes.length || Number(setSize.value) || 3, premise: /^\/?retry$/i.test(premise) ? "" : premise };
+}
+async function queueServerSet(shared, id, c, other, { scenes = [], count, premise = "", dare = "" }) {
+  if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later for photo sets on the server (Unraid: run the update command, then reload this tab).");
+  const permission = picturePermission(shared, id);
+  if (!permission) return false;
+  let replyId;
+  if (await chatArena(id) !== "conversation") {
+    const latest = (await recentTurns(id)).at(-1);
+    checkPhotoReply(latest);
+    if (!latest.content?.trim()) throw Error("Wait for a completed reply.");
+    replyId = latest.id;
+  }
+  if (chatId !== id) throw Error("Chat changed. Select the scene again.");
+  const req = { id: uid(), kind: "set", characterIds: [c.id, other?.id].filter(Boolean), ...permission, at: Date.now(),
+    ...(scenes.length ? { scenes } : { count }), ...(premise ? { premise } : {}), ...(dare ? { dare: dare.slice(0, 300) } : {}), ...(replyId ? { replyId } : {}) };
+  await serverStore.patch({ ["serverManual/" + id]: req });
+  const n = scenes.length || count;
+  dockerProgress(id, "📷 Planning a " + n + "-photo set…", 60000);
+  logStep("Docker · " + n + "-photo set queued" + (dare ? " (dare)" : ""));
+  serverModeLine.textContent = "Photo set queued on server.";
+  note("Set queued on the server: 1 writing call plans all " + n + " photos, then 1 image call each. You can close this browser.");
+  return true;
+}
+const setButton = button(create, "Generate a photo set (1 text call + 2–4 paid images)", async () => {
+  const c = cards.find((c) => c.id === characterSelect.value), other = cards.find((x) => x.id === companion.value);
   if (!chatId || !c) throw Error("Select a chat and character first.");
-  await makeSet(chatId, c, cards.find((x) => x.id === companion.value), Number(setSize.value) || 3, prompt.value.trim());
+  const wanted = setRequest();
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, other, wanted); return; }
+  const premise = [wanted.premise, wanted.scenes.length ? "Shots, in order: " + wanted.scenes.map((x, i) => (i + 1) + ") " + x).join(" ") : ""].filter(Boolean).join(" ");
+  await makeSet(chatId, c, other, wanted.count, premise);
 });
 // One escalating set, used by the button, by dares and by contextual mode.
 async function makeSet(id, c, other, count, premise = "", dare = "") {
@@ -7625,6 +7646,7 @@ async function serverModeGate() {
   serverPauseButton.textContent=control.paused?"Resume server jobs":"Pause server jobs (finish current job)";
   serverPauseButton.disabled=!active;
   generateAndPostButton.textContent=active?"Queue scene on server (1 text + up to 1 image call)":"Generate and post (1 paid call)";
+  setButton.textContent=active?"Queue photo set on server (1 text + 2–4 image calls)":"Generate a photo set (1 text call + 2–4 paid images)";
   serverJobLine.textContent="";
   if (active) {
     if(control.paused)serverModeLine.textContent+=serverDrained(fresh)?" Worker drained; safe to change scope or disable.":" Pause requested; waiting for current work to finish.";

@@ -1,0 +1,46 @@
+// One photo set control: with server mode on it queues a set on the Docker worker
+// in any chat type (2–4 photos, optional shot list, premise or dare).
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {runInNewContext} from "node:vm";
+const ui=readFileSync(new URL("../../extension/Chroma%20Likeness/extension.js",import.meta.url),"utf8");
+const between=(a,b)=>ui.slice(ui.indexOf(a),ui.indexOf(b,ui.indexOf(a)));
+
+function setup({arena="conversation",shots="",scene="",size="3",photoSets=2}={}){
+  const shared={serverRuntime:{enabled:true,protocol:"native-v1",revision:"r",scope:"all"},serverWorkerStatus:{pictureActions:1,photoSets}};
+  const env={chatId:"a",shared,setShots:{value:shots},setSize:{value:size},prompt:{value:scene},
+    serverStore:{get:async()=>shared,patch:async p=>Object.assign(shared,p)},
+    chatArena:async()=>arena,recentTurns:async()=>[{id:"m",role:"assistant",content:"She smiles.",extra:{}}],
+    checkPhotoReply:()=>({}),uid:()=>"q",dockerProgress(){},logStep(){},note(){},serverModeLine:{},window:{confirm:()=>true},parse:x=>x};
+  runInNewContext(between("function picturePermission","function checkPhotoReply")+between("function setRequest","const setButton")+"this.setRequest=setRequest;this.queue=queueServerSet;",env);
+  return env;
+}
+
+test("the old disabled-in-server-mode error is gone and one button serves both runtimes",()=>{
+  assert.doesNotMatch(ui,/Use the server photo set control/);
+  assert.doesNotMatch(ui,/Queue everyday photo set on server/);
+  assert.match(ui,/\["4", "4 photos"\]/);
+  assert.match(between('button(create, "Send dare','// ---------- Wardrobe'),/queueServerSet\(shared, chatId, c, null, \{ count: 3, dare \}\)/);
+});
+
+test("a set planned from the scene field or the chat uses the chosen size",async()=>{
+  const env=setup({scene:"A day at the lake",size:"4"});
+  await env.queue(env.shared,"a",{id:"p"},null,env.setRequest());
+  const req=env.shared["serverManual/a"];
+  assert.equal(req.kind,"set");assert.equal(req.count,4);assert.equal(req.premise,"A day at the lake");assert.equal(req.scenes,undefined);
+});
+
+test("a shot list sets the size; Roleplay sets attach to the latest reply",async()=>{
+  const env=setup({arena:"roleplay",shots:"At a café\nWalking\nReading"});
+  await env.queue(env.shared,"a",{id:"p"},{id:"q"},env.setRequest());
+  const req=env.shared["serverManual/a"];
+  assert.deepEqual([...req.scenes],["At a café","Walking","Reading"]);assert.equal(req.count,undefined);
+  assert.equal(req.replyId,"m");assert.deepEqual([...req.characterIds],["p","q"]);
+  assert.throws(()=>setup({shots:"Only one"}).setRequest(),/2–4 shots/);
+});
+
+test("an older worker is told to update instead of half-working",async()=>{
+  const env=setup({photoSets:null});
+  await assert.rejects(env.queue(env.shared,"a",{id:"p"},null,env.setRequest()),/0\.7\.0/);
+});

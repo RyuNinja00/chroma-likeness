@@ -227,9 +227,20 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   // Same picture rules as the browser release on main: requests and photos taken
   // in the story are pictured at the user's heat level; only minors are refused.
   const photoTaken=Boolean(options.asked&&!options.stateOnly);
+  // Photo sets, as on main: one writer call plans every frame, so the set is one
+  // sequence (same people, place and light) that builds towards its last photo.
+  const set=options.set&&!options.stateOnly?{count:Math.min(4,Math.max(2,Number(options.set.scenes?.length||options.set.count)||3)),
+    scenes:Array.isArray(options.set.scenes)?options.set.scenes.slice(0,4):[],dare:clean(options.set.dare,300),premise:clean(options.set.premise,1800)}:null;
+  const setRule=set?["Plan a photo set of exactly "+set.count+" "+(mode==="conversation"?"photos sent one after another in this moment.":"pictures that follow this story moment as it unfolds, like frames of one scene."),
+    "Return JSON only: {picture:true, shots:[{characterId:string, characterIds?:string[], prompt:string, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}}], framing?:portrait|landscape|square"+(set.dare||options.caption?", caption:string":"")+"} with one shot per photo, or {picture:false, reason:string}.",
+    "Same people, same place and lighting throughout. The set builds: each photo is a little bolder than the last (pose, framing, how much the outfit reveals), ending on the strongest image the tone allows. Vary the camera angle and pose between photos. Repeat the location and outfit details in every prompt so each stands alone.",
+    set.scenes.length?"Follow the user's shot list in requestedShots, in order, one shot per line; keep each line's subject.":"",
+    set.premise?"Build the set around requestedScene.":"Build the set from the recent chat.",
+    set.dare?'The set answers this dare, playfully and fully within the tone: "'+set.dare.replace(/"/g,"'")+'".':"",
+    set.dare||options.caption?"caption is one short line the character sends with the set, in her voice.":""].filter(Boolean).join(" "):"";
   const system=insist=>[
     "You decide whether the latest chat moment becomes a picture and write its prompt for an adults-only app about invented adult characters.",
-    "Return JSON only: {picture:boolean, characterId:string, characterIds?:string[], prompt:string, framing?:portrait|landscape|square, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}, reason?:string}. When picture is false, give the reason in a few words.",
+    set?setRule:"Return JSON only: {picture:boolean, characterId:string, characterIds?:string[], prompt:string, framing?:portrait|landscape|square, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}, reason?:string}. When picture is false, give the reason in a few words.",
     "A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, a postponed or declined photo, or a request already fulfilled is not.",
     "Distinguish the sender and photographer from the people visible. When anyone takes a photo or video of someone, picture the people being photographed from that camera's point of view. A friend sending a selfie pictures herself.",
     photoTaken?"A photo is being taken, sent or asked for in the latest exchange: picture what that camera captures, unless it clearly shows nobody among the supplied characters.":"",
@@ -242,11 +253,11 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   ].filter(Boolean).join(" ");
   const ask=insist=>send(roots[cfg.provider],cfg.textKey,{
     // As on main: a low temperature, and Venice's own system prompt switched off.
-    model:cfg.writer,stream:false,max_tokens:1200,temperature:0.3,
+    model:cfg.writer,stream:false,max_tokens:set?1000+set.count*500:1200,temperature:0.3,
     ...(cfg.provider==="venice"?{venice_parameters:{include_venice_system_prompt:false}}:{}),
     messages:[
       {role:"system",content:system(insist)},
-      {role:"user",content:JSON.stringify({mode,daily,manual,requestedScene:direct?.scene||null,requestedCast:direct?.characterIds||null,style:cfg.style,
+      {role:"user",content:JSON.stringify({mode,daily,manual,requestedScene:set?set.premise||null:direct?.scene||null,...(set?{photoCount:set.count,requestedShots:set.scenes.length?set.scenes:undefined,dare:set.dare||undefined}:{}),requestedCast:direct?.characterIds||null,style:cfg.style,
         memory,tracker:options.tracker,frame:options.frame,previousPhoto:options.previousPhoto,
         characters:people.map(({id,name,appearance,traits,confidence,closet,group,extract})=>({id,name,appearance,traits,confidence,group,lookMode:extract?.mode,
           outfit:state.outfits?.[id]||"",wardrobeKey:state.outfitKeys?.[id]||null,
@@ -275,6 +286,20 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   if(options.stateOnly)return skip("state update only",updates?{picture:false,updates}:null);
   if(p?.picture===false)return skip(options.asked||manual?"writer declined requested photo":"writer declined photo",updates?{picture:false,updates}:null,why);
   if(p?.picture!==true)throw new Error("Writer did not return a boolean picture decision");
+  if(set){
+    const list=Array.isArray(p.shots)?p.shots.filter(x=>x&&typeof x==="object").slice(0,set.count):[];
+    if(list.length<2)throw new Error("Writer returned no usable photo set");
+    const shots=[];
+    for(const shot of list){
+      const one=shape({...shot,framing:shot.framing||p.framing});
+      if(!one)return null;
+      shots.push(one);
+    }
+    return {set:true,shots,caption:clean(p.caption,300),...(updates?{updates}:{})};
+  }
+  const one=shape(p);
+  return one&&{...(updates?{updates}:{}),...(options.caption?{text:clean(p.text,300)}:{}),...one};
+  function shape(p){
   if(!people.some(c=>c.id===p.characterId)||typeof p.prompt!=="string"||!p.prompt.trim()||p.prompt.length>1400)throw new Error("Invalid photo plan");
   if(mentionsMinor(p.prompt)) return skip("prompt rejected by validation");
   const requested=Array.isArray(p.characterIds)&&p.characterIds.length?p.characterIds:[p.characterId];
@@ -297,8 +322,9 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   }
   const requestedRatio={"portrait":"3:4","landscape":"4:3","square":"1:1"}[p.framing];
   const ratio=["1:1","3:4","4:3","2:3","3:2","9:16","16:9"].includes(cfg.ratio)?cfg.ratio:requestedRatio||(mode==="conversation"?"3:4":"4:3");
-  return {...(updates?{updates}:{}),...(options.caption?{text:clean(p.text,300)}:{}),characterId:p.characterId,characterIds:ids,prompt:adultAnchor+" "+adultWording(p.prompt),ratio,outfits,outfitKeys,...(spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{}),
+  return {characterId:p.characterId,characterIds:ids,prompt:adultAnchor+" "+adultWording(p.prompt),ratio,outfits,outfitKeys,...(spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{}),
     ...(editor&&spicyLocalEdit(direct?.scene)?{localEdit:true}:{})};
+  }
 }
 function spicyRequest(cfg,p,cast){
   const editing=cast.some(person=>person.refs?.length);
