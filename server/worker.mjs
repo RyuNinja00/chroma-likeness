@@ -367,7 +367,7 @@ export class Worker {
       if(reply&&!manual&&!more)await this.ledger.cursor(chat.id,messageCursor(reply));
       const details=await this.api.chat(chat.id);
       const ids=parse(details.characterIds,[]);
-      if(!Array.isArray(ids)||!ids.length){await this.ledger.mark(id,"skipped");return;}
+      if(!Array.isArray(ids)||!ids.length){await this.ledger.mark(id,"skipped",{stage:"no character selected"});return;}
       const roots=direct?[...new Set(manual.req.characterIds.map(id=>id.split("~friend~")[0]))]:ids.slice(0,8);
       if(roots.some(id=>!ids.includes(id))){
         await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;
@@ -403,7 +403,8 @@ export class Worker {
         isSet?manual.req.scenes[setIndex]:manual?.req.scene;
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
-      const options={capture,
+      let skipStage=stateOnly?"state update only":"no usable photo plan";
+      const options={capture,onSkip:reason=>{skipStage=reason;},
         frame:series?{index:frame,total:intent.total}:undefined,
         previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};
@@ -432,7 +433,7 @@ export class Worker {
         if(Object.keys(patch).length)await this.api.patch(ext,patch);
         await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
       }
-      if(!p||p.picture===false||stateOnly){await this.ledger.mark(id,"skipped");return;}
+      if(!p||p.picture===false||stateOnly){await this.ledger.mark(id,"skipped",{stage:skipStage});return;}
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();

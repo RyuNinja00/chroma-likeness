@@ -4,9 +4,13 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
+## Activity log
+
+Client server.27 copies the latest eight job summaries from each worker update into the local Activity log, including jobs seen after reopening Marinara. Fast intermediate steps may be missed. Worker 0.5.1 records why a plan was skipped. Older skips without reasons cannot be reconstructed. A writer decline is a photo decision, not a provider authentication error. The new entries omit prompts, replies and credentials.
+
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.26.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.27.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
 2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. For a worker-only installation you can leave the extension key fields blank. Browser-only tools may need their own keys. Existing extension keys are preserved unless you edit the fields. Marinara connection credentials are separate.
@@ -71,7 +75,7 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 | RedPill API key | Paste the key at the hidden prompt for RedPill writing or server vision |
 | RedPill multi-image model ID | Optional. When set, sends confirmed server likeness and wardrobe comparisons to RedPill in place of Venice. Enter a single `-` to remove the override. |
 
-**RedPill writing + SpicyAPI pictures**. Import server.26, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
+**RedPill writing + SpicyAPI pictures**. Import server.27, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
 
 For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. For optional server learning, enter a Venice or RedPill key and select the vision provider and model in the extension. For **Venice writing + Venice pictures**, one Venice key covers both.
 

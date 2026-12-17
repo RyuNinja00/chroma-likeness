@@ -1,6 +1,9 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.26** · Native worker **0.5.0**
+Updated December 16, 2026 · Client **4.5.1-server.27** · Native worker **0.5.1**
+
+## Docker activity log
+The Unraid installation reached one-chat native mode. Two text attempts were skipped before image submission on 0.5.0. The precise cause was not recorded. Client server.27 imports recent job summaries into the local log. Worker 0.5.1 adds planning skip reasons to the ledger and Docker logs. Verify a new solo scene on Unraid after upgrading both components. A direct scene was posted successfully on 0.5.0. Chat-based generation, multi-image vision and the updated logs still need live checks.
 
 **Next step is staging on the installed Marinara revision.** Rebuild both the worker and the optional derived Engine image. The foreground cooldown fix runs inside the Engine. Preserve the existing Compose project name, volume, configuration and cards.
 
@@ -18,7 +21,7 @@ Worker 0.4.1 and client server.25 introduced [RedPill writing and optional visio
 
 The doctor stops at the first HTTP 401 and exits with code 41. The installer offers one explicit retry with just the Marinara login and the same image. A first-install failure saves settings for a rerun of the original clone command. The hosted Docker fixture now requires Basic authentication and checks that the corrected login survives key rotation. An HTTP 403 requires reviewing route permissions separately.
 
-See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.26 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
+See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.27 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
 
 ## Context and continuity milestone
 

@@ -41,7 +41,7 @@ function fixture(){
     chatId:"c",characterSelect:{value:"b"},cards:[{id:"b",name:"Sam"}],own:"chroma-likeness",refCache:new Map(),
     sourceFile:{files:[]},sourceCard:{value:"a"},includeOutfits:{checked:true},includeLikeness:{checked:true},
     serverStore:{get:async()=>structuredClone(shared),patch:async patch=>Object.assign(shared,structuredClone(patch))},
-    serverDrained:()=>true,window:{confirm:msg=>{prompts.push(msg);return true;}},uid:()=>"fresh",note:()=>{},paint:async()=>{},
+    serverDrained:()=>true,window:{confirm:msg=>{prompts.push(msg);return true;}},uid:()=>"fresh",logStep:()=>{},note:()=>{},paint:async()=>{},
     portraitImage:{complete:true,naturalWidth:50,getAttribute:()=>path},showPortrait:()=>{},chatCast:async()=>ctx.cards,
     getPicture:async()=>null,portableImage:async()=>({mime:"image/png",bytes:"Yg=="}),
     host:async(url,method,body)=>{

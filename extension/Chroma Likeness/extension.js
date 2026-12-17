@@ -148,11 +148,44 @@ function redact(text) {
   for (const k of [config?.spicyKey, config?.nanoKey, config?.redpillKey]) if (k && k.length > 6) out = out.split(k).join("•••");
   return out.replace(/(Bearer\s+|x-api-key[:=]\s*)[\w.\-]+/gi, "$1•••");
 }
-function logStep(message, level = "info") {
-  logLines.push({ t: Date.now(), level, msg: redact(message).slice(0, 700) });
+function logStep(message, level = "info", timestamp = Date.now()) {
+  logLines.push({ t: timestamp, level, msg: redact(message).slice(0, 700) });
   if (logLines.length > 400) logLines.splice(0, logLines.length - 400);
   if (logBox?.isConnected) paintLog();
   if (!logSaveTimer) logSaveTimer = marinara.setTimeout(() => { logSaveTimer = 0; localStore("settings", "put", "activityLog", logLines).catch(() => {}); }, 1500);
+}
+// Recent worker snapshots are newest first. Only copy known fields into the exportable log.
+const workerStates = new Set("claimed planning generating rendered uploading uploaded delivering done skipped cancelled cancelled-after-generation gallery-only needs-review".split(" "));
+const workerStages = new Set([...workerStates, "writer declined photo", "state update only", "prompt rejected by validation",
+  "no usable photo plan", "no character selected", "cast not in chat", "ineligible portrait", "heart changed",
+  "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
+  "Marinara generation restarted", "conversation changed", "recovered shared image"]);
+const workerEvents = new Set();
+function recordWorkerJobs(status) {
+  if(status?.runtime!=="node" || !Array.isArray(status.recentJobs))return;
+  const events=[];
+  for(const job of status.recentJobs.slice(0,8)){
+    if(!job)continue;
+    for(const [step,at] of [["planning",job.textAt],["generating",job.imageAt]]){
+      if(at && at<=job.at && job.status!==step)events.push({id:job.id,kind:job.kind,status:step,at});
+    }
+    events.push(job);
+  }
+  for(const j of events.sort((a,b)=>a.at-b.at)){
+    if(typeof j?.id!=="string" || !/^[a-f0-9]{12}$/.test(j.id) || !workerStates.has(j.status)
+      || !Number.isSafeInteger(j.at) || j.at<=0 || j.at>8640000000000000)continue;
+    const key=j.id+"/"+j.status;
+    if(workerEvents.has(key))continue;
+    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame"].includes(j.kind)?j.kind:"job";
+    const stage=workerStages.has(j.stage)?j.stage:j.status==="skipped"?"reason unavailable":"";
+    const http=Number.isInteger(j.httpStatus)&&j.httpStatus>=100&&j.httpStatus<=599?" · HTTP "+j.httpStatus:"";
+    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http;
+    workerEvents.add(key);
+    if(workerEvents.size>400)workerEvents.delete(workerEvents.values().next().value);
+    if(logLines.some(l=>l.msg===msg))continue;
+    const level=j.status==="needs-review"?"error":/^(skipped|cancelled|gallery-only)/.test(j.status)?"warn":"info";
+    logStep(msg,level,j.at);
+  }
 }
 function logText() {
   return logLines.map((l) => new Date(l.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + (l.level === "error" ? " ✖ " : l.level === "warn" ? " ⚠ " : "   ") + l.msg).join("\n");
@@ -163,7 +196,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.26";
+const manifestVersion = "4.5.1-server.27";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -4777,6 +4810,7 @@ button(smart,"📷 Picture the last reply (1 text call + 1 paid image)",async()=
     if(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image"))throw Error("That reply already has a photo.");
     const request={id:uid(),replyId:latest.id,revision:control.revision,at:Date.now()};
     await serverStore.patch({[key]:request});
+    logStep("Docker · last reply request queued");
     serverModeLine.textContent="Manual contextual request queued on the server.";
     note("Queued on the server. You can close this browser; no additional browser generation will start.");
     return;
@@ -5816,6 +5850,7 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
     }
     const req={id:uid(),kind:"scene",scene,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now(),...(replyId?{replyId}:{})};
     await serverStore.patch({[key]:req});
+    logStep("Docker · scene request queued");
     serverModeLine.textContent="Scene request queued on server.";
     note("Queued on the server (one text planning call and at most one image call). You can close this browser.");
     return;
@@ -5850,6 +5885,7 @@ button(create,"Queue everyday photo set on server",async()=>{
   const key="serverManual/"+id,old=shared[key],result=shared["serverManualResult/"+id];
   if(old?.revision===control.revision&&!old.receipt&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request is already queued.");
   await serverStore.patch({[key]:{id:uid(),kind:"set",scenes,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now()}});
+  logStep("Docker · photo set request queued");
   note("Set queued: up to "+scenes.length+" planning and image calls. Individual photos post as they finish.");
 });
 // Photo sets: one escalating sequence, same person, same place, posted together.
@@ -5957,6 +5993,7 @@ async function queuePortrait(){
     throw Error("Selection, queue or worker changed. Review before retrying.");
   await serverStore.patch({[key]:req});
   showPortrait({...fresh,[key]:req});
+  logStep("Docker · portrait request queued");
   note("First portrait queued. You can close the browser and return to Gallery to review.");
 }
 function freshPortraitPatch(profile,image,path,revision){
@@ -7380,6 +7417,7 @@ async function serverModeGate() {
   showDockerStatus(fresh);
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
+  recordWorkerJobs(status);
   const active = control.enabled === true;
   const now = Date.now(), age = now - Number(status.at || 0);
   const recent = status.runtime === "node" && age >= 0 && age < 120000;

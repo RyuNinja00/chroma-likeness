@@ -235,16 +235,17 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   const raw=String(data.choices?.[0]?.message?.content||"").trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g,"");
   let p;try{p=JSON.parse(raw)}catch{throw new Error("Invalid writer response")}
   const updates=options.capture&&p?Object.fromEntries(["outfits","outfitKeys","mood","location","time","date","weather","activity","newPeople","looks"].filter(k=>p[k]!=null).map(k=>[k,p[k]])):null;
-  if(p?.picture===false||options.stateOnly)return updates?{picture:false,updates}:null;
+  const skip=(reason,result=null)=>{options.onSkip?.(reason);return result;};
+  if(p?.picture===false||options.stateOnly)return skip(options.stateOnly?"state update only":"writer declined photo",updates?{picture:false,updates}:null);
   if(p?.picture!==true)throw new Error("Writer did not return a boolean picture decision");
   if(!people.some(c=>c.id===p.characterId)||typeof p.prompt!=="string"||!p.prompt.trim()||p.prompt.length>1400)throw new Error("Invalid photo plan");
-  if(/\b(?:nude|naked|sexual|erotic|lingerie|underwear|topless|minor|teen|child|schoolgirl|schoolboy|violence|gore)\b/i.test(p.prompt)) return null;
+  if(/\b(?:nude|naked|sexual|erotic|lingerie|underwear|topless|minor|teen|child|schoolgirl|schoolboy|violence|gore)\b/i.test(p.prompt)) return skip("prompt rejected by validation");
   const requested=Array.isArray(p.characterIds)&&p.characterIds.length?p.characterIds:[p.characterId];
   const ids=[...new Set(requested)];
   if(ids.length>2||ids.some(id=>!people.some(c=>c.id===id&&!c.group))||!ids.includes(p.characterId))throw new Error("Invalid pictured cast");
   if(direct&&(ids.length!==direct.characterIds.length||direct.characterIds.some(id=>!ids.includes(id))))throw new Error("Planned cast differs from requested cast");
   if(editor&&ids.length>1&&ids.some(id=>people.find(x=>x.id===id).refs?.length)&&
-     (editor.refs===1||ids.some(id=>!people.find(x=>x.id===id).refs?.length)))return null;
+     (editor.refs===1||ids.some(id=>!people.find(x=>x.id===id).refs?.length)))return skip("pair needs two hearts and a multi-image editor");
   const outfits={},outfitKeys={};
   for(const id of ids){
     const item=people.find(x=>x.id===id)?.closet?.find(x=>x.key===p.outfitKeys?.[id]);
