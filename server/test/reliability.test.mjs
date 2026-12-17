@@ -81,12 +81,12 @@ test("planner validates two-person cast, framing and ordinary outfit state",asyn
  response.characterIds=["a","unknown"];
  await assert.rejects(plan(cfg,[],people,"roleplay",null,mock),/Invalid pictured cast/);
 });
-test("two-person edit reserves one reference per character and preserves safe mode",async()=>{
+test("two-person edit reserves one reference per character with safe mode off as on main",async()=>{
  const a={refs:["data:image/png;base64,YQ==","extra"]},b={refs:["data:image/png;base64,Yg=="]};
  let body;
  const r=await image({edit:"test",imageKey:"test"},{prompt:"Two friends in a garden",ratio:"4:3"},[a,b],async(_url,opts)=>{
   body=JSON.parse(opts.body);
   return new Response(new Uint8Array([137,80,78,71,13,10,26,10,0]),{headers:{"content-type":"image/png"}});
  });
- assert.equal(r.model,"test");assert.deepEqual(body.images,[a.refs[0],b.refs[0]]);assert.equal(body.aspect_ratio,"4:3");assert.equal(body.safe_mode,true);
+ assert.equal(r.model,"test");assert.deepEqual(body.images,[a.refs[0],b.refs[0]]);assert.equal(body.aspect_ratio,"4:3");assert.equal(body.safe_mode,false);
 });

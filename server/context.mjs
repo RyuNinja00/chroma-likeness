@@ -1,10 +1,12 @@
 import {parse,enc} from "./api.mjs";
 import {jobKey} from "./ledger.mjs";
+import {mentionsMinor} from "./adult-rules.mjs";
 
 
 const clip=(x,n=160)=>typeof x==="string"?x.trim().slice(0,n):"";
-const ordinary=x=>typeof x==="string"&&x.trim().length>=4&&x.length<=600&&
-  !/\b(?:nude|naked|lingerie|underwear|topless|undressed|minor|child|teen|sexual|erotic)\b/i.test(x);
+// Outfits, tracker state and appearances are kept as the chat states them (as on main);
+// only text that mentions a minor is dropped.
+const ordinary=x=>typeof x==="string"&&x.trim().length>=4&&x.length<=600&&!mentionsMinor(x);
 const normalize=x=>clip(x,600).toLowerCase().replace(/\s+/g," ");
 const extensions=card=>{const raw=parse(card.data)||{};return (raw.data??raw).extensions||{}};
 export function visible(turns){

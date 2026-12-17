@@ -1,6 +1,12 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.28** · Native worker **0.6.0**
+Updated December 16, 2026 · Client **4.5.1-server.28** · Native worker **0.6.1**
+
+## Writer refusals (0.6.1)
+
+The owner reported that the Docker writer refused picture requests far more often than the browser release on `main`. The worker planner was scoped to safe-for-work photos, declined sexual, violent or ambiguous moments and filtered words such as lingerie. It now follows main's rules through `server/adult-rules.mjs`: photo cues and camera viewpoint, the saved Heat level and mood, main's adult anchor and one insisting retry for requested or taken photos. Venice safe mode is off. Only prompts or outfits that mention a minor are rejected. Tracker and wardrobe clothing is retained as stated. Learning, garment analysis and portrait retries were left unchanged. The client was also unchanged.
+
+Offline coverage is in `server/test/writer-parity.test.mjs`. All nine tests fail against the 0.6.0 planner. Live check on Unraid after upgrading the worker: ask for a photo in a Conversation at your usual Heat level and confirm the Activity log shows a decision instead of "writer declined photo". Rebuild the shared Engine image if shared mode is used.
 
 ## Manual picture controls and chat progress
 
@@ -44,7 +50,7 @@ The 0.4.0 worker implements the first five intelligence tracks. Read [the settin
 - Develop on [server-side](https://github.com/RyuNinja00/chroma-likeness/tree/server-side). Verify the [workflow](https://github.com/RyuNinja00/chroma-likeness/actions/workflows/server-worker-check.yml) for the latest push before fast-forwarding [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test). Leave `main` at `3050c63` unless the owner approves a change.
 - [Scheduling and ComfyUI](https://github.com/RyuNinja00/chroma-likeness/commit/3f31de49ab2c1dc7cd24e29472dce92b99c0c12d) release the lane and permit during a background admission refusal. Only a typed Engine busy error before the attempt starts can re-enter the queue. The original deadline and single job claim still apply. Graph validation checks input values and rejects duplicate references that would shift slots.
 - [Character and clothing feedback](https://github.com/RyuNinja00/chroma-likeness/commit/cb4eb6b9dcae0e5c7ac10c2fd51b31c23a8e1f0a) checks gallery bytes again after vision and binds new wardrobe approvals to the contributing evidence. A refusal invalidates the affected observations. Existing proposals only have a primary photo hash. Earlier approvals and ratings remain readable. Reviews and subsequent prompts can emphasize specific colors, fabrics and patterns.
-- Paired prompts map each reference to its actual owner, including a lone second-person heart on compatible providers. Seedream and Qwen preserve local edit intent across writer paraphrases. Explicit wardrobe changes suppress stale outfit guidance. The native path remains scoped to ordinary non-sexual photos.
+- Paired prompts map each reference to its actual owner, including a lone second-person heart on compatible providers. Seedream and Qwen preserve local edit intent across writer paraphrases. Explicit wardrobe changes suppress stale outfit guidance. Picture requests follow main's Heat setting since 0.6.1.
 
 **Verified offline** on Node 24 with 229 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
 

@@ -42,7 +42,7 @@ test("shared media config requires opt-in and omits secrets and browser URLs fro
   const cfg=validate(config,{CHROMA_SHARED_MEDIA:"1"});
   assert.doesNotMatch(JSON.stringify(imageRequest(cfg,job,{refs:[ref]})),/secret|untrusted/);
 });
-test("Venice edit takes Engine lane then background permit and admission before one safe submission",async()=>{
+test("Venice edit takes Engine lane then background permit and admission before one submission",async()=>{
   const calls=[];
   const engine={storage:{getWithKey:async()=>({provider:"image_generation",baseUrl:"https://api.venice.ai/api/v1",apiKey:"test"})},
     resolveImageBackend:()=>"venice",normalizeLoopbackUrl:x=>x,imageAdmissionKey:x=>x,
@@ -51,7 +51,7 @@ test("Venice edit takes Engine lane then background permit and admission before 
       runMediaGenerationRequest:async args=>{calls.push(args.priority);assert.equal(args.queue,false);return args.task();}},
     withConnectionAdmission:async(k,mode,task)=>{calls.push(mode.kind);return task();}};
   const render=mediaRenderer(engine,{CHROMA_VENICE_CONNECTION:"p"},async(url,init)=>{
-    const body=JSON.parse(init.body);assert.equal(body.safe_mode,true);assert.deepEqual(body.images,[ref]);
+    const body=JSON.parse(init.body);assert.equal(body.safe_mode,false);assert.deepEqual(body.images,[ref]);
     calls.push(url);return new Response(png,{headers:{"content-type":"image/png"}});
   });
   await render({...job,provider:"venice",model:"edit",references:[ref]},signal);
