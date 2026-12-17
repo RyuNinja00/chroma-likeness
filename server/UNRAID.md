@@ -62,7 +62,7 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 | Prompt | What to supply |
 | --- | --- |
 | Marinara admin secret | Only if your Engine requires its admin secret |
-| HTTP Basic username and password | Only for HTTP Basic authentication. Provide both or leave both blank |
+| HTTP Basic username and password | Use the username and password from the Marinara sign-in page when login is enabled. Leave both blank only when the API permits access without a login. |
 | NanoGPT | Your NanoGPT API key if NanoGPT writes the prompts |
 | Venice | Your Venice key for Venice writing, pictures or optional server vision |
 | SpicyAPI | Required for direct SpicyAPI pictures even if saved in the extension. The native worker does not support SpicyAPI as a writer |
@@ -76,6 +76,8 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. For optional server learning, enter a Venice or RedPill key and select the vision provider and model in the extension. For **Venice writing + Venice pictures**, one Venice key covers both.
 
 The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank RedPill, NanoGPT, Venice or Runware keys allow the original extension fallback. Clearing a worker key leaves any extension copy intact.
+
+**If preflight reports HTTP 401**, open your Marinara URL in a private browser window on the LAN to verify your login. The worker has its own connection and cannot use a browser session. If necessary, check **Settings → Advanced → Access** in Marinara or the Engine's `BASIC_AUTH_USER` and `BASIC_AUTH_PASS` configuration. The admin secret is separate from this login. Keep credentials out of commands and logs. The installer offers one login-only retry using the existing build. After a failed first setup, rerun the entire Git clone block in step 2. Press Enter to retain each saved provider key. The installed key manager is intended for a running worker.
 
 The preflight checks the Marinara API, approved extension, model selection, key presence and storage. It makes no provider requests and cannot confirm a provider accepts a key. If the first preflight fails, settings are saved for correction. Fix the reported issue and repeat the installation command. On updates a failed preflight keeps the previous settings and container. If changing the server URL or network, reenter any Marinara login details.
 

@@ -16,6 +16,8 @@ Worker 0.4.1 and client server.25 introduced [RedPill writing and optional visio
 
 ## Unraid installation
 
+The doctor stops at the first HTTP 401 and exits with code 41. The installer offers one explicit retry with just the Marinara login and the same image. A first-install failure saves settings for a rerun of the original clone command. The hosted Docker fixture now requires Basic authentication and checks that the corrected login survives key rotation. An HTTP 403 requires reviewing route permissions separately.
+
 See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.26 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
 
 ## Context and continuity milestone

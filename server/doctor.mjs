@@ -11,16 +11,27 @@ import { pathToFileURL } from "node:url";
 export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
  const checks=[];
  const add=(name,ok,detail)=>checks.push({name,ok,detail});
+ const apiFailure=(name,e,fallback)=>{
+   if(e.status===401){
+     const hint=env.MARINARA_BASIC_USER?"Marinara rejected the saved login.":"Marinara requires a login.";
+     add(name,false,"HTTP 401. "+hint+" Enter your Marinara sign-in username and password at the HTTP Basic prompts. The admin secret is separate.");
+   }else if(e.status===403)add(name,false,"HTTP 403. Check Marinara access policy and any admin secret required for this route.");
+   else add(name,false,e.status?"HTTP "+e.status:fallback);
+ };
  let ext,shared,chats;
  try{ext=await api.extension();add("approved extension",true,"Exactly one approved full-page extension");}
- catch(e){add("approved extension",false,e.status?"HTTP "+e.status:"Import and approve one Chroma Likeness extension; check authentication");}
+ catch(e){apiFailure("approved extension",e,"Import and approve one Chroma Likeness extension; check authentication");
+   if(e.status===401)return {ok:false,loginRequired:true,checks};
+ }
  if(ext){
   try{
    shared=await api.storage(ext);
    add("shared storage",true,"Readable");
    const bytes=Buffer.byteLength(JSON.stringify(shared));
    add("storage headroom",bytes<850000,bytes+" bytes of upstream 1000000-byte limit");
-  }catch(e){add("shared storage",false,e.status?"HTTP "+e.status:"Storage unreadable");}
+  }catch(e){apiFailure("shared storage",e,"Storage unreadable");
+    if(e.status===401)return {ok:false,loginRequired:true,checks};
+  }
  }
  if(shared){
   try{const cfg=validate(shared.config||{},env);add("provider configuration",true,cfg.provider+" text / "+cfg.imageProvider+" images (credentials present, not authenticated)");}
@@ -42,7 +53,9 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
     if(api.generationStatus){await api.generationStatus(first.id);add("native generation status",true,"Coordination endpoint readable");}
    }
   }
- }catch(e){add("chat / message API",false,e.status?"HTTP "+e.status:"Unexpected API response");}
+ }catch(e){apiFailure("chat / message API",e,"Unexpected API response");
+   if(e.status===401)return {ok:false,loginRequired:true,checks};
+ }
  const policy=resolveCompanion(shared?.config,env);
  add("job allowance",!policy.error,policy.error||policy.limit+" claims / "+policy.providerLimits.text+" text / "+policy.providerLimits.image+" image attempts per rolling 24 hours");
  if(!policy.error){
@@ -64,6 +77,6 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
  return {ok:checks.every(c=>c.ok),checks};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- try{const result=await doctor(new Marinara(settings()));console.log(JSON.stringify(result,null,2));if(!result.ok)process.exitCode=1;}
+ try{const result=await doctor(new Marinara(settings()));console.log(JSON.stringify(result,null,2));if(!result.ok)process.exitCode=result.loginRequired?41:1;}
  catch{console.error("Preflight failed: check MARINARA_URL and authentication settings");process.exitCode=1;}
 }

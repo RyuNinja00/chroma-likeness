@@ -43,7 +43,9 @@ case "$1" in
     [[ -f "$6/unraid-config.mjs" && ! -e "$6/.env" && ! -e "$6/settings" ]] || exit 8
     echo mock-image > "$3" ;;
   create) echo new-container ;;
-  run) if [[ "$BAD" == 1 ]]; then exit 1; fi ;;
+  run)
+    if [[ "$AUTH" == always || "$AUTH" == once && ! -e "$TRACE.once" ]]; then touch "$TRACE.once"; exit 41; fi
+    if [[ "$BAD" == 1 ]]; then exit 1; fi ;;
   start) if [[ $2 == new-container && "$FAIL_START" == 1 ]]; then exit 1; fi ;;
 esac
 `,{mode:0o700});
@@ -51,7 +53,7 @@ esac
     const result=spawnSync("bash",[file,action],{cwd:root,encoding:"utf8",input:answers,
       env:{...process.env,PATH:dir+":"+process.env.PATH,TRACE:log,CHROMA_HOME:home,...env}});
     const trace=read(log);
-    for(const secret of [token,"redpill-test","redpill-new","admin-test","image-test","replaced-test"])
+    for(const secret of ["login-test","pass-test",token,"redpill-test","redpill-new","admin-test","image-test","replaced-test"])
       assert.equal((result.stdout+result.stderr+trace).includes(secret),false);
     assert.equal(result.status===0,ok,result.stderr);
     return trace;
@@ -172,6 +174,9 @@ if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github
         const config={imageProvider:"spicyapi",textProvider:"redpill",textModels:{redpill:{writer:"vendor/mock"}},
           models:{gen:"bytedance/seedream-5.5/text-to-image",edit:"bytedance/seedream-5.5/edit"}};
         require("node:http").createServer((req,res)=>{
+          if(req.headers.authorization!=="Basic "+Buffer.from("login-test:pass-test").toString("base64")){
+            res.writeHead(401,{"WWW-Authenticate":"Basic"});res.end();return;
+          }
           const routes={"/api/chats":[],"/api/personal-extensions/runtime/client":[{id:"test",name:"Chroma Likeness",executionMode:"full-page"}],
             "/api/personal-extensions/test/storage":{value:{config}}};
           res.writeHead(routes[req.url]?200:404,{"content-type":"application/json"});
@@ -185,13 +190,33 @@ if(process.env.GITHUB_ACTIONS==="true"&&process.env.RUNNER_ENVIRONMENT==="github
         env:{...process.env,CHROMA_HOME:home}});
       assert.equal(result.status,0,result.stdout+result.stderr);
     };
-    run(portable,"install",first.replace("localnet",network));
+    run(portable,"install",first.replace("localnet",network)+input("y","login-test","pass-test"));
     assert.equal(docker("inspect","-f","{{.State.Running}}",worker),"true");
     const helper=join(home,"manage.sh");
     run(helper,"keys",rotate);
     run(helper,"check","");
-    assert.doesNotMatch(docker("inspect",worker),/admin-test|image-test|replaced-test|fake-key|redpill-new|redpill-test/);
+    assert.doesNotMatch(docker("inspect",worker),/login-test|pass-test|admin-test|image-test|replaced-test|fake-key|redpill-new|redpill-test/);
     docker("exec",worker,"node","-e","process.exit(process.env.CHROMA_NANOGPT_KEY==='replaced-test'&&process.env.CHROMA_REDPILL_KEY==='redpill-new'&&process.env.CHROMA_REDPILL_VISION_MODEL==='vendor/vision'?0:1)");
     assert.match(docker("logs",worker),/Native Chroma worker started/);
   });
 }
+
+test("HTTP 401 retries with hidden login only, reuses the build and keeps provider keys",t=>{
+  const {config,run}=fixture(t);
+  const log=run(install,"install",first+input("y","login-test","pass-test"),{AUTH:"once"});
+  assert.equal(log.match(/^build /gm).length,1);
+  assert.equal(log.match(/^run /gm).length,2);
+  const settings={};loadSettings(read(config),settings);
+  assert.equal(settings.MARINARA_BASIC_USER,"login-test");
+  assert.equal(settings.MARINARA_BASIC_PASS,"pass-test");
+  assert.equal(settings.CHROMA_NANOGPT_KEY,token);
+});
+test("second HTTP 401 stops and leaves an existing worker and its settings intact",t=>{
+  const {config,run,helper}=fixture(t);
+  run(install,"install",first);
+  const old=read(config);
+  const log=run(helper,"keys",rotate+input("yes","login-test","pass-test","yes"),{OLD:"1",AUTH:"always"},false);
+  assert.equal(log.match(/^run /gm).length,3);
+  assert.doesNotMatch(log,/^stop /m);
+  assert.equal(read(config),old);
+});

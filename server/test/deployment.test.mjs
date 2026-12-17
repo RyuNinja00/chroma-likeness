@@ -56,3 +56,14 @@ test("Linux volume lock excludes another process and releases after SIGKILL",{sk
   assert.equal(spawnSync("flock",[...args,"true"]).status,0);
  }finally{if(child.exitCode===null&&child.signalCode===null)child.kill("SIGKILL");await rm(dir,{recursive:true,force:true});}
 });
+
+test("doctor distinguishes a missing or rejected Marinara login, stops after one 401 and never echoes secrets",async()=>{
+ for(const user of ["","private-user"]){
+  let attempts=0;
+  const denied=async()=>{attempts++;throw Object.assign(Error("private error"),{status:401})};
+  const r=await doctor({extension:denied,chats:denied},{MARINARA_BASIC_USER:user,MARINARA_BASIC_PASS:"private-pass"},fs);
+  assert.equal(attempts,1);assert.equal(r.ok,false);assert.equal(r.loginRequired,true);
+  assert.match(r.checks[0].detail,user?/rejected/:/requires a login/);
+  assert.doesNotMatch(JSON.stringify(r),/private/);
+ }
+});

@@ -92,9 +92,15 @@ fi
 network=${values[MARINARA_NETWORK]:-}
 [[ $network =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && $network != host && $network != none ]] || fail "Use bridge or a custom Docker network."
 docker network inspect "$network" >/dev/null || fail "Docker network not found."
-ask MARINARA_ADMIN_SECRET "Marinara admin secret (optional)"
-ask MARINARA_BASIC_USER "HTTP Basic username (optional)"
-ask MARINARA_BASIC_PASS "HTTP Basic password (optional)"
+ask_login(){
+  ask MARINARA_BASIC_USER "Marinara sign-in username (HTTP Basic, if login enabled)"
+  ask MARINARA_BASIC_PASS "Marinara sign-in password (HTTP Basic, if login enabled)"
+  local user=${values[MARINARA_BASIC_USER]:-} pass=${values[MARINARA_BASIC_PASS]:-}
+  [[ -z $user && -z $pass || -n $user && -n $pass ]] || fail "Enter both Marinara login fields or clear both. No changes applied."
+  [[ $user != *:* ]] || fail "The Marinara username cannot contain a colon."
+}
+ask MARINARA_ADMIN_SECRET "Separate Marinara admin secret (optional, leave blank unless configured)"
+ask_login
 ask CHROMA_NANOGPT_KEY "NanoGPT API key for writing"
 ask CHROMA_VENICE_KEY "Venice API key for writing, images or vision"
 ask CHROMA_SPICYAPI_KEY "SpicyAPI key for images"
@@ -102,9 +108,12 @@ ask CHROMA_RUNWARE_KEY "Runware key for images"
 ask CHROMA_GARMENT_VISION_MODEL "Venice vision model ID for optional learning" plain
 ask CHROMA_REDPILL_KEY "RedPill API key for writing or vision"
 ask CHROMA_REDPILL_VISION_MODEL "Optional RedPill multi-image model ID for learning (overrides Venice, - clears)" plain
-for key in "${fields[@]}"; do printf '%s=%s\n' "$key" "${values[$key]:-}"; done > "$tmp/private/settings"
-chmod 600 "$tmp/private/settings"
-worker_access "$tmp/private" "$tmp/private/settings"
+stage_settings(){
+  for key in "${fields[@]}"; do printf '%s=%s\n' "$key" "${values[$key]:-}"; done > "$tmp/private/settings"
+  chmod 600 "$tmp/private/settings"
+  worker_access "$tmp/private" "$tmp/private/settings"
+}
+stage_settings
 if [[ $action == keys && -n $existing ]]; then
   image=$(docker inspect -f '{{.Image}}' "$name")
 else
@@ -130,7 +139,22 @@ save_helper(){
   mv -f "$tmp/manage.sh" "$home/manage.sh"
 }
 printf '%s\n' "Checking Marinara, models and data access. No provider calls."
-if ! docker run --rm "${opts[@]}" --mount "type=bind,src=$tmp/private,dst=/run/chroma,readonly" "$image" node doctor.mjs; then
+preflight(){
+  docker run --rm "${opts[@]}" --mount "type=bind,src=$tmp/private,dst=/run/chroma,readonly" "$image" node doctor.mjs
+}
+result=0
+preflight || result=$?
+if [[ $result == 41 ]]; then
+  echo "HTTP 401 from the Marinara API. Use the login for the Marinara web page. Keep provider keys unchanged."
+  printf 'Correct the Marinara login and retry once without rebuilding? [y/N] ' >&2
+  if IFS= read -r answer && [[ $answer == [yY] || $answer == [yY][eE][sS] ]]; then
+    ask_login
+    stage_settings
+    result=0
+    preflight || result=$?
+  fi
+fi
+if [[ $result != 0 ]]; then
   if [[ ! -f $config && -z $existing ]]; then
     mv "$tmp/private/settings" "$config"
     save_helper
