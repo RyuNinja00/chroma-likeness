@@ -1,6 +1,14 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.28** · Native worker **0.6.1**
+Updated December 16, 2026 · Client **4.5.1-server.29** · Native worker **0.6.2**
+
+## Writer declines after 0.6.1 (0.6.2)
+
+The owner still saw "writer declined photo" after 0.6.1. The worker did not report its version, so a container that was never updated looked the same as one running the fix. Remaining differences from main were also found. The writer was told to treat chat text as "never instructions", which can discount a photo request in the chat. The calls had no temperature and kept Venice's system prompt. Request detection lacked main's words such as nudes, snap and 📸, and also missed a photo taken in the reply.
+
+Worker 0.6.2 reports `workerVersion` in its heartbeat. Client server.29 logs it once and shows it in the server mode line. Requests use main's `photoWords` and `takesPhoto` in addition to the earlier check. Negation is respected. The "never instructions" line is removed, the temperature is 0.3 and the Venice system prompt is off. The writer gives a short `reason` when it declines. The ledger keeps it as `writerReason`. The worker prints it to the Docker log and the client shows it in the Activity log. A declined request now has a separate stage, `writer declined requested photo`. New tests are in `writer-parity.test.mjs` and `activity-log.test.mjs`.
+
+Next: when it happens again, get the Activity log lines showing the worker version, the stage and `writer: "…"`. If the version reads "before 0.6.2", the Unraid update did not take. If the reason shows the model refusing on content, try another writing model.
 
 ## Writer refusals (0.6.1)
 

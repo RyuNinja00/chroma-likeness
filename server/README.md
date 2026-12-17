@@ -6,7 +6,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 ## Manual picture controls
 
-Use client **4.5.1-server.28** with worker **0.6.1**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.29** with worker **0.6.2**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -21,7 +21,7 @@ The original Gallery file is retained. The worker verifies the selected attachme
 
 The open chat uses the existing floating camera, spinner and status toast. The worker publishes the phase, short job ID, chat ID, revision, kind and time without photo bytes, text or credentials. A fast job may finish between UI checks. View the Activity log after reopening. See [comparison with main](MAIN-COMPARISON.md).
 
-## Writer picture requests (0.6.1)
+## Writer picture requests (0.6.1, 0.6.2)
 
 The Docker writer now answers picture requests with the same rules as the browser release on `main`. It previously selected only safe-for-work photos, declined sexual, violent or ambiguous moments, rejected prompts containing words such as lingerie, prefixed every prompt with "Fully clothed, non-sexual everyday portrait" and asked Venice for safe mode.
 
@@ -29,6 +29,8 @@ The Docker writer now answers picture requests with the same rules as the browse
 - If a photo was asked for or taken and the writer still declines, it is asked once more and told it must picture the moment, as `main` does. This can use a second text call. Manual actions insist on the first call.
 - Every prompt starts with main's anchor, "All people shown are adults.", and girl/boy wording becomes woman/man. Any prompt or outfit that mentions a minor is still rejected. Venice runs with safe mode off.
 - Outfits, tracker clothing and recurring friend appearances are kept as the chat states them. Only text that mentions a minor is dropped.
+- Since 0.6.2 a request counts with main's words (pic, snap, nudes, 📸 and others in your last message, or a photo taken in it or the reply), as well as any photo mentioned in the last two turns. "Don't send a photo" does not count. The writer runs at temperature 0.3 and, on Venice, without Venice's own system prompt, as on main.
+- When the writer declines, the Activity log shows **writer declined requested photo** if you asked (after the insisting retry) or **writer declined photo** for an ordinary reply, followed by the writer's own few words. The log and the server mode line show the worker version; "before 0.6.2" means the container was not updated.
 - Likeness and clothing learning, garment analysis and portrait retries keep their own ordinary-photo scope. Rebuild the shared Engine image after upgrading because it now includes `adult-rules.mjs`.
 
 ## Docker companion settings
@@ -77,7 +79,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.28 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.29 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
@@ -96,7 +98,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
 
    ```sh
    docker volume create chroma-media
-   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.6.1 server
+   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.6.2 server
    ```
 
 2. In the existing Marinara Compose project, use the derived image for the Engine service and merge the following entries into its existing configuration. Retain the current ports, storage, network, authentication and other settings. Use your actual service name. Run one Engine replica and one worker on the same Docker host, with matching node UID and write access to the private exchange volume. Only these two containers should have access.
@@ -104,7 +106,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
    ```yaml
    services:
      marinara:
-       image: marinara-chroma:0.6.1
+       image: marinara-chroma:0.6.2
        environment:
          CHROMA_SHARED_MEDIA: "1"
          CHROMA_COMFY_CONNECTION: "${CHROMA_COMFY_CONNECTION:-}"
@@ -413,7 +415,7 @@ If a command fails, inspect its exit code before using the output file. The comm
 
 Run `docker compose exec -T chroma-worker node volume-audit.mjs` to inspect persistent data without reading image contents or contacting Marinara/providers. The report includes ledger validity and size, maintenance counts, free space, recovery directory usage, missing files, size mismatches, orphaned files and temporary files. No file is deleted or repaired. It intentionally omits job identifiers, filenames, chat identifiers and notes. For a stable snapshot stop the worker and use `docker compose run --rm chroma-worker node volume-audit.mjs`; an active worker can change the ledger or files during the audit. A nonzero exit indicates an error finding, while warnings still require review. This checks file sizes only, not checksums or actual image content. Also corrected an escaped-dot filename matching error in the spool quota accounting: existing `.image` and `.image.tmp` files now count toward the quota. The standard status command now reports maintenance counts separately.
 
-## Native worker deployment bundle (0.6.1)
+## Native worker deployment bundle (0.6.2)
 
 The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.28. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
 

@@ -31,7 +31,7 @@ test("legacy skips, unknown fields and error handling",()=>{
 });
 test("planner reports bounded skip reasons without changing its decisions",async()=>{
  for(const [decision,stateOnly,expected] of [
-  [{picture:false},false,"writer declined photo"],
+  [{picture:false},false,"writer declined requested photo"],
   [{picture:false},true,"state update only"],
   [{picture:true,characterId:"p",prompt:"Pat with a teenager"},false,"prompt rejected by validation"]
  ]){
@@ -40,4 +40,16 @@ test("planner reports bounded skip reasons without changing its decisions",async
   const result=await plan({provider:"redpill",writer:"model",textKey:"x"},[],[{id:"p",name:"Pat"}],"conversation",null,fetcher,{},true,null,{stateOnly,onSkip:r=>reason=r});
   assert.equal(result,null);assert.equal(reason,expected);
  }
+});
+test("writer reasons and the worker version reach the Activity log as plain text",()=>{
+ const lines=[];
+ const body=source.slice(source.indexOf("const workerStates ="),source.indexOf("function logText()"));
+ const ctx={logLines:lines,logStep:(msg,level,t)=>lines.push({msg,level,t})};
+ const {record,version}=runInNewContext(body+"({record:recordWorkerJobs,version:logWorkerVersion})",ctx);
+ record({runtime:"node",recentJobs:[{id:"abcdefabcdef",at:5,status:"skipped",kind:"reply",stage:"writer declined requested photo",writerReason:"no one\nvisible"}]});
+ assert.match(lines[0].msg,/skipped \(writer declined requested photo\) · writer: “no one visible”/);
+ version({runtime:"node",workerVersion:"0.6.2"});version({runtime:"node",workerVersion:"0.6.2"});
+ assert.equal(lines.filter(l=>/Docker worker version 0\.6\.2/.test(l.msg)).length,1);
+ version({runtime:"node"});
+ assert.match(lines.at(-1).msg,/before 0\.6\.2 \(update the Docker worker/);
 });
