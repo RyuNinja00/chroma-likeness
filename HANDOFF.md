@@ -1,16 +1,22 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.25** · Native worker **0.4.1**
+Updated December 16, 2026 · Client **4.5.1-server.26** · Native worker **0.5.0**
 
 **Next step is staging on the installed Marinara revision.** Rebuild both the worker and the optional derived Engine image. The foreground cooldown fix runs inside the Engine. Preserve the existing Compose project name, volume, configuration and cards.
 
+## Docker companion settings
+
+Client server.26 and worker 0.5.0 add [central settings](server/README.md#docker-companion-settings). The client writes the writer, picture models and `config.companion` in one save, verifies storage and compares its revision with `serverWorkerStatus.companion`. The heartbeat reports the worker configuration in standby, paused and active modes. Never expose worker keys. The UI reports key location and presence only. Server comparisons confirm both provider and model. The runtime and preflight share validation in `server/companion.mjs`.
+
+Stage an upgrade with the existing data directory. Check the default writer, images, vision, time zone and 24-hour usage in the panel. Change an idle interval and vision selection, verify the acknowledgement, then restore defaults. Validate on a phone and confirm old tabs are reloaded. The offline tests use simulated storage and providers. No live server or paid requests were used.
+
 ## RedPill milestone
 
-Worker 0.4.1 and client server.25 support [RedPill writing and optional vision](server/README.md#redpill). Update both, including the standalone installer for the new hidden key prompt. The worker uses `CHROMA_REDPILL_KEY`. Only a configured `CHROMA_REDPILL_VISION_MODEL` selects RedPill for server photo analysis. Old consent records default to Venice. Image generation still uses the selected picture provider. The new tests cover the OpenAI-compatible payload, client catalogue, credential isolation, consent changes, model cache separation and key rotation. No live RedPill call was made. Stage with the actual account model ID and confirm JSON responses before testing vision.
+Worker 0.4.1 and client server.25 introduced [RedPill writing and optional vision](server/README.md#redpill). Update both, including the standalone installer for the new hidden key prompt. The worker uses `CHROMA_REDPILL_KEY`. With Docker defaults, `CHROMA_REDPILL_VISION_MODEL` selects RedPill for server photo analysis. Old consent records default to Venice. Image generation still uses the selected picture provider. The new tests cover the OpenAI-compatible payload, client catalogue, credential isolation, consent changes, model cache separation and key rotation. No live RedPill call was made. Stage with the actual account model ID and confirm JSON responses before testing vision.
 
 ## Unraid installation
 
-See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.25 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
+See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.26 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
 
 ## Context and continuity milestone
 
@@ -28,7 +34,7 @@ The 0.4.0 worker implements the first five intelligence tracks. Read [the settin
 - [Character and clothing feedback](https://github.com/RyuNinja00/chroma-likeness/commit/cb4eb6b9dcae0e5c7ac10c2fd51b31c23a8e1f0a) checks gallery bytes again after vision and binds new wardrobe approvals to the contributing evidence. A refusal invalidates the affected observations. Existing proposals only have a primary photo hash. Earlier approvals and ratings remain readable. Reviews and subsequent prompts can emphasize specific colors, fabrics and patterns.
 - Paired prompts map each reference to its actual owner, including a lone second-person heart on compatible providers. Seedream and Qwen preserve local edit intent across writer paraphrases. Explicit wardrobe changes suppress stale outfit guidance. The native path remains scoped to ordinary non-sexual photos.
 
-**Verified offline** on Node 24 with 222 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
+**Verified offline** on Node 24 with 229 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
 
 ## Runtime and data ownership
 

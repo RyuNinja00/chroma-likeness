@@ -6,12 +6,14 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.25.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.26.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
 2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. For a worker-only installation you can leave the extension key fields blank. Browser-only tools may need their own keys. Existing extension keys are preserved unless you edit the fields. Marinara connection credentials are separate.
 
 After setup, see [context and continuity](README.md#context-and-continuity) for the optional memory, multi-photo and scene sharing switches.
+
+**After upgrading** open **Chroma Likeness → Settings and diagnostics → Docker companion**. Check the reported writer and picture models, key locations and server vision model. Adjust the settings and click **Save settings**. Wait for **Docker applied the saved settings**. See [Docker companion settings](README.md#docker-companion-settings) for limits and scheduling. The terminal key manager remains available for rotating private keys.
 
 ## 2. Install from the Unraid terminal
 
@@ -69,9 +71,9 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 | RedPill API key | Paste the key at the hidden prompt for RedPill writing or server vision |
 | RedPill multi-image model ID | Optional. When set, sends confirmed server likeness and wardrobe comparisons to RedPill in place of Venice. Enter a single `-` to remove the override. |
 
-**RedPill writing + SpicyAPI pictures**. Import server.25, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
+**RedPill writing + SpicyAPI pictures**. Import server.26, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
 
-For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. Add a Venice key and vision model ID only if you want server visual learning. For **Venice writing + Venice pictures**, one Venice key covers both.
+For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. For optional server learning, enter a Venice or RedPill key and select the vision provider and model in the extension. For **Venice writing + Venice pictures**, one Venice key covers both.
 
 The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank RedPill, NanoGPT, Venice or Runware keys allow the original extension fallback. Clearing a worker key leaves any extension copy intact.
 
