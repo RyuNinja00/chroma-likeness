@@ -163,7 +163,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.25";
+const manifestVersion = "4.5.1-server.26";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3669,8 +3669,11 @@ async function queueWardrobe(actionName){
       const examples=good===rated?[good]:[good,rated];
       if(actionName==="learn-batch")examples.push(...local.filter(r=>r.rating!=="unrated"&&!examples.includes(r)).slice(0,4-examples.length));
       const requestText=actionName==="refresh-learning"?"Reanalyze both the target and any comparison photo.":"Reuse saved observations and analyze new or changed photos.";
+      const target=shared.serverWorkerStatus?.companion;
+      if(target&&(!target.vision||target.revision!==(shared.config?.companion?.revision||null)))throw Error("Wait for Docker to confirm a server vision model.");
+      if(target)extra.visionModel=target.vision.model;
       extra.visionProvider=shared.serverWorkerStatus?.visionProvider==="redpill"?"redpill":"venice";
-      if(!window.confirm(requestText+" Confirm the rating and any new link. Each image must show one fully clothed adult in an ordinary setting. Allow one paid "+(extra.visionProvider==="redpill"?"RedPill":"Venice")+" request with the full photos if needed? Review changes before applying them.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
+      if(!window.confirm(requestText+" Confirm the rating and any new link. Each image must show one fully clothed adult in an ordinary setting. Allow one paid "+(extra.visionProvider==="redpill"?"RedPill":"Venice")+(extra.visionModel?" ("+extra.visionModel+")":"")+" request with the full photos if needed? Review changes before applying them.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
       Object.assign(extra,{referenceId:refId,rating:rated.rating,evidence:examples.map(r=>[r.id,r.galleryId,r.rating])});
     }else if(actionName==="restore-description"){
       const prior=item.nativeOutfitHistory?.[0];
@@ -3764,8 +3767,8 @@ function comfyFormOptions() {
   return { speed: comfySpeedSelect.value, likeness: Number(comfyLikenessSelect.value), detail: comfyDetailSelect.value, klein: comfyKleinSelect.value };
 }
 function imageFormSettings() {
-  const prov = imageProviderSelect.value, pick = (r) => (config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
-  const models = prov !== "spicyapi" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, veniceModels = { ...config.veniceModels };
+  const prov = imageProviderSelect.value, pick = (r) => (r !== "video" || config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
+  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, veniceModels = { ...config.veniceModels };
   for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined && v !== "__custom") (prov === "venice" ? veniceModels : prov === "runware" ? runwareModels : prov === "openuncensored" ? ouModels : prov === "comfyui" ? comfyModels : models)[r] = v; }
   const video = pick("video");
   if (video !== undefined) models.video = video; else if (config.models?.video !== undefined) models.video = config.models.video;
@@ -3952,6 +3955,7 @@ async function refreshPickers(force = false) {
   catalogStatus.textContent = "Loading model lists…";
   await Promise.all([loadCatalog(force), textProvider() === "redpill" ? loadRedpillCatalog(force) : null, textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null, imageProvider() === "venice" ? loadVeniceCatalog(force) : null, textProvider() === "venice" ? loadVeniceTextCatalog(force) : null]);
   if (!alive) return;
+  showDockerVision();
   await adoptKlein();
   for (const p of Object.values(pickers)) p.fill(p.touched ? undefined : modelFor(p.role));
   const problems = [catalog.error, textProvider() === "redpill" && redpillCatalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error, imageProvider() === "venice" && veniceCatalog.error, textProvider() === "venice" && veniceTextCatalog.error].filter(Boolean);
@@ -4064,6 +4068,131 @@ const relayInput = label(settings, "Relay address · leave empty unless SpicyAPI
 relayInput.placeholder = "http://localhost:7861";
 relayInput.autocomplete = "off";
 settings.append(node("small", "Every request carries an adult-only anchor. A new heart sends its photo to the vision model once; a rating compares two pictures in one vision call. If a model does not offer the chosen framing, the nearest one is used."));
+// Docker companion preferences share the same config write as the writer and picture models.
+const dockerBox=node("div",undefined,"section");
+settings.append(dockerBox);
+dockerBox.append(node("strong","Docker companion"),node("small","Writing and picture models follow the selections above. Server vision is independent of browser vision. Save settings applies changes on the next worker check. Current jobs finish with their original settings."));
+const dockerStatus=node("small","Waiting for worker status…");
+dockerStatus.style.whiteSpace="pre-line";
+dockerStatus.style.overflowWrap="anywhere";
+dockerStatus.setAttribute("role","status");
+dockerBox.append(dockerStatus);
+const dockerVision=label(dockerBox,"Server vision for wardrobe and likeness learning",node("select"));
+options(dockerVision,[["inherit","Use Docker settings"],["off","Off"],["redpill","RedPill"],["venice","Venice"]]);
+const dockerModel=label(dockerBox,"Server vision model ID · must accept multiple images",node("input"));
+dockerModel.maxLength=256;
+dockerModel.autocomplete="off";
+const dockerChoices=node("datalist");
+dockerChoices.id="chroma-vision-"+uid();
+dockerModel.setAttribute("list",dockerChoices.id);
+dockerBox.append(dockerChoices);
+const dockerDrafts={};
+function showDockerVision(){
+  const provider=dockerVision.value;
+  dockerModel.parentElement.hidden=!["redpill","venice"].includes(provider);
+  dockerModel.value=dockerDrafts[provider]||"";
+  const catalog=provider==="redpill"?redpillCatalog:veniceTextCatalog;
+  dockerChoices.replaceChildren(...catalog.lists.vision.map(([id])=>new Option(id,id)));
+}
+dockerVision.onchange=showDockerVision;
+button(dockerBox,"Refresh server vision choices",async()=>{
+  const provider=dockerVision.value;
+  if(!["redpill","venice"].includes(provider))throw Error("Choose a server vision provider first.");
+  if(provider==="redpill")await loadRedpillCatalog(true);
+  else await loadVeniceTextCatalog(true);
+  showDockerVision();
+  note(dockerChoices.childElementCount?"Choose a suggested model or enter an exact ID. Check multi-image support with your provider.":"Enter the full model ID. Browser model lists may require a separate browser key.");
+});
+dockerModel.oninput=()=>{dockerDrafts[dockerVision.value]=dockerModel.value;};
+button(dockerBox,"Use selected browser vision model",()=>{
+  if(!["redpill","venice"].includes(textProviderSelect.value)||!pickers.vision.value)
+    throw Error("Choose a RedPill or Venice vision model above first.");
+  dockerVision.value=textProviderSelect.value;
+  dockerDrafts[dockerVision.value]=pickers.vision.value;
+  showDockerVision();
+});
+dockerBox.append(node("small","Server vision requires a Docker key. Each comparison still needs confirmation. Empty limits inherit the worker defaults. Explicit Docker ceilings and quiet hours always apply."));
+const dockerNumbers={};
+for(const [fieldName,title] of [["jobs","Total jobs per rolling 24 hours"],["text","Text and vision attempts per 24 hours"],["image","Image attempts per 24 hours"],["seconds","Seconds between checks when idle"]]){
+  const input=label(dockerBox,title,node("input"));
+  input.type="number";input.step="1";
+  input.min=fieldName==="seconds"?"6":"1";input.max=fieldName==="seconds"?"60":"1000";
+  input.placeholder=fieldName==="seconds"?"6":"Inherit";
+  dockerNumbers[fieldName]=input;
+}
+const dockerQuiet=label(dockerBox,"Additional quiet hours in worker time, separated by commas",node("input"));
+dockerQuiet.placeholder="08:00-09:00,22:00-06:00";
+dockerQuiet.maxLength=256;
+function fillDocker(p={}){
+  dockerVision.value=p.vision||"inherit";
+  for(const name of ["redpill","venice"])dockerDrafts[name]=p.vision===name?p.model||"":"";
+  showDockerVision();
+  for(const [name,input] of Object.entries(dockerNumbers))input.value=p[name]??"";
+  dockerQuiet.value=p.quiet||"";
+}
+button(dockerBox,"Restore Docker defaults in this form",()=>fillDocker());
+button(dockerBox,"Refresh worker status",async()=>{
+  if(!serverStore)throw Error("Shared Marinara storage is unavailable.");
+  showDockerStatus(await serverStore.get());
+});
+function readDockerForm(){
+  const value={version:1,revision:uid(),vision:dockerVision.value,quiet:dockerQuiet.value.trim()};
+  if(["venice","redpill"].includes(value.vision)){
+    value.model=dockerModel.value.trim();
+    if(!value.model||value.model.length>256||/[\u0000-\u001f\u007f]/.test(value.model))throw Error("Enter the server vision model ID.");
+  }
+  for(const [name,input] of Object.entries(dockerNumbers)){
+    if(input.validity?.badInput)throw Error("Enter a whole number for "+name+".");
+    if(input.value==="")continue;
+    const n=Number(input.value);
+    if(!Number.isInteger(n)||n<Number(input.min)||n>Number(input.max))throw Error("Enter "+name+" between "+input.min+" and "+input.max+".");
+    value[name]=n;
+  }
+  if(value.quiet)for(const part of value.quiet.split(",")){
+    const times=part.trim().split("-");
+    if(times.length!==2||times[0]===times[1]||times.some(t=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)))
+      throw Error("Enter quiet hours like 22:00-06:00 with distinct start and end times.");
+  }
+  return value;
+}
+function verifyDockerRevision(shared,local){
+  if((shared?.config?.companion?.revision??null)!==(local?.companion?.revision??null))
+    throw Error("Settings changed on another device. Reload settings from Marinara before saving.");
+}
+function dockerStatusText(shared,now=Date.now()){
+  const status=shared?.serverWorkerStatus, report=status?.companion;
+  const age=now-Number(status?.at||0);
+  if(!Number.isFinite(age)||age<0||age>=120000)return "Worker offline or last update stale. No current confirmation.";
+  if(report?.version!==1)return "Update the Docker worker to 0.5.0 or later to see settings confirmation.";
+  const requested=shared.config?.companion?.revision||null;
+  const pending=requested!==report.revision;
+  const lines=[pending?"Saved in Marinara. Waiting for Docker. Showing the last worker report.":
+    report.error?"Docker rejected these settings. New jobs are blocked.":
+    report.warning?"Docker read the settings. Check the provider warning below.":
+    requested?"Docker applied the saved settings.":"Using Docker defaults."];
+  lines.push("Worker checked in at "+new Date(status.at).toLocaleTimeString()+" · "+status.mode);
+  if(report.error)lines.push(report.error);
+  if(report.warning)lines.push(report.warning);
+  if(report.writer)lines.push("Writer · "+report.writer.provider+" / "+report.writer.model);
+  if(report.image){
+    const image=report.image;
+    lines.push("Pictures · "+image.provider+(report.shared?" via Marinara":" direct"));
+    if(image.provider==="comfyui")lines.push("Model and workflow come from the Engine connection.");
+    else lines.push("New · "+image.gen,"Hearted · "+(image.edit||"missing"));
+  }
+  if(!report.error){
+    lines.push("Server vision · "+(report.vision?report.vision.provider+" / "+report.vision.model:"off"));
+    const b=status.budget;
+    if(b?.text&&b.image)lines.push("24h used / limit · jobs "+b.used+"/"+b.limit+" · text "+b.text.used+"/"+b.text.limit+" · images "+b.image.used+"/"+b.image.limit);
+    lines.push("Checks every "+report.seconds+"s · quiet hours ("+report.zone+") "+(report.quiet||"none"));
+  }
+  lines.push("Key location (presence only) · "+Object.entries(report.keys).map(([k,v])=>k+" · "+v).join("  |  "));
+  if(report.shared)lines.push("Shared picture credentials are managed by the Engine.");
+  return lines.join("\n");
+}
+function showDockerStatus(shared){
+  dockerStatus.textContent=dockerStatusText(shared);
+}
 const controls = node("div", undefined, "actions");
 settings.append(controls);
 const testShelf = node("div", undefined, "pictures");
@@ -4107,6 +4236,8 @@ button(controls, "Auto-configure from Marinara", async () => {
 });
 // The settings form, filled from the saved settings (at start and after Reload from Marinara).
 function fillForm() {
+  fillDocker(config.companion||{});
+  showDockerStatus(serverData);
   imageProviderOverride = null;
   imageProviderSelect.value = config.imageProvider || "venice";
   draftKeys.spicyapi = config.spicyKey || "";
@@ -4166,8 +4297,14 @@ button(controls, "Refresh model lists", async () => {
   note("Model lists refreshed from Marinara, SpicyAPI" + (textProvider() === "nanogpt" ? " and NanoGPT." : "."));
 });
 button(controls, "Save settings", async () => {
+  const companion=readDockerForm();
+  if(serverStore){
+    if(!serverData)throw Error("Reload settings from Marinara before saving. Shared storage is unavailable.");
+    const latest=await serverStore.get();
+    if(!serverPending.config)verifyDockerRevision(latest,config);
+  }
   config = {
-    ...config,
+    ...config,companion,
     version: 2,
     ...imageFormSettings(),
     nanoKey: nanoKeyInput.value.trim(), redpillKey: redpillKeyInput.value.trim(),
@@ -4198,20 +4335,27 @@ button(controls, "Save settings", async () => {
     share: shareSelect.value === "on",
     photoText: photoTextSelect.value,
     charGallery: charGallerySelect.value,
-    // Before the first automatic setup, only choices you actually made are saved; setup fills the rest.
-    textModels: { ...config.textModels, [textProviderSelect.value]: Object.fromEntries(["writer", "vision"].filter((r) => config.autoConfigured || pickers[r].touched).map((r) => [r, pickers[r].value])) },
+    // Persist the displayed writer even when it was preselected by the catalogue.
+    textModels: { ...config.textModels, [textProviderSelect.value]: Object.fromEntries(["writer", "vision"].filter((r) => r === "writer" || config.autoConfigured || pickers[r].touched).map((r) => [r, pickers[r].value])) },
   };
   textProviderOverride = null;
   imageProviderOverride = null;
-  if (!config.autoConfigured) refreshPickers(true).then(maybeAutoConfigure).catch(() => {});
   await store("settings", "put", "config", config);
+  if(serverStore){
+    await flushServer();
+    if(serverError){dockerStatus.textContent="Save failed. Docker has not confirmed these settings.";throw Error("Marinara could not save the settings. Retry Save settings.");}
+    const saved=await serverStore.get();
+    if(saved.config?.companion?.revision!==companion.revision)throw Error("Marinara did not confirm this save. Reload settings before retrying.");
+    showDockerStatus(saved);
+  }else dockerStatus.textContent="Saved locally only. Docker requires Marinara shared storage.";
+  if (!config.autoConfigured) refreshPickers(true).then(maybeAutoConfigure).catch(() => {});
   await autoWatch();
   updateConnections();
   paintArena().catch(() => {});
   if (panel.open) paint().catch(() => {});
   const missing = ["gen", "edit", "writer"].filter((r) => !modelFor(r));
   note(
-    "Settings saved. Pictures from " + imageProviderNames[imageProvider()] + ". New pictures: " + savedModel(false) + ". Hearted pictures: " + savedModel(true) +
+    (serverStore?"Saved to Marinara. Check Docker companion for confirmation. ":"Saved in this browser only. ")+"Pictures from " + imageProviderNames[config.imageProvider] + ". New pictures: " + savedModel(false) + ". Hearted pictures: " + savedModel(true) +
       ". Writer (" + textProviderNames[textProvider()] + "): " + (modelFor("writer") || "none") + ". Vision: " + (modelFor("vision") || "none") + "." +
       (missing.length ? " Choose a model for: " + missing.map((r) => roleNames[r]).join(", ") + "." : ""),
   );
@@ -6893,10 +7037,12 @@ async function queueLikeness(person,ref,path,direction){
   const chat=entry.chat,key="serverLikeness/"+chat,pending=shared[key];
   if(control.scope!=="all"&&!control.chatIds?.includes(chat))throw Error("Chat outside worker scope.");
   if(pending?.revision===control.revision&&pending.id!==shared["serverLikenessResult/"+chat]?.id)throw Error("Wait for the previous comparison to finish.");
+  const target=shared.serverWorkerStatus?.companion;
+  if(target&&(!target.vision||target.revision!==(shared.config?.companion?.revision||null)))throw Error("Wait for Docker to confirm a server vision model.");
   const visionProvider=shared.serverWorkerStatus?.visionProvider==="redpill"?"redpill":"venice";
-  if(!window.confirm("Send the full heart and solo photo to "+(visionProvider==="redpill"?"RedPill":"Venice")+" for up to one paid vision call? Both must show a fully clothed fictional adult in an ordinary setting. The rating will reinforce "+(direction==="up"?"matching":"differing")+" features in future photos."))return;
+  if(!window.confirm("Send the full heart and solo photo to "+(visionProvider==="redpill"?"RedPill":"Venice")+(target?" ("+target.vision.model+")":"")+" for up to one paid vision call? Both must show a fully clothed fictional adult in an ordinary setting. The rating will reinforce "+(direction==="up"?"matching":"differing")+" features in future photos."))return;
   await serverStore.patch({[key]:{id:uid(),at:Date.now(),revision:control.revision,person,jobId:entry.learnId,
-    visionProvider,galleryId:entry.id,anchorRevision:ref.revision,previous:ref.votes[path]?.direction||null,direction,confirm:true}});
+    visionProvider,...(target?{visionModel:target.vision.model}:{}),galleryId:entry.id,anchorRevision:ref.revision,previous:ref.votes[path]?.direction||null,direction,confirm:true}});
   note("Likeness feedback queued. Check Server-side automatic photos for the result.");
 }
 async function rate(row,direction,id=characterSelect.value) {
@@ -7222,14 +7368,16 @@ async function checkReturns(chat, info) {
 // fall back to the browser when shared storage cannot be reached.
 async function serverModeGate() {
   if (!serverStore) {
+    dockerStatus.textContent="Docker needs shared Marinara storage.";
     serverModeLine.textContent = "Shared storage unavailable. Automatic polling paused in this build.";
     return false;
   }
   let fresh;
   try { fresh = await serverStore.get(); }
-  catch { serverModeLine.textContent = "Could not verify server mode; automatic polling paused."; return false; }
+  catch { dockerStatus.textContent="Worker status unavailable. Check Marinara connectivity."; serverModeLine.textContent = "Could not verify server mode; automatic polling paused."; return false; }
   if (!fresh || typeof fresh !== "object") return false;
   serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
+  showDockerStatus(fresh);
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   const active = control.enabled === true;

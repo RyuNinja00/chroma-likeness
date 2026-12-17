@@ -1,3 +1,4 @@
+import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
 import {request as photoIntent,continuation,syncScene} from "./continuity.mjs";
 import {visible,tracker,sceneState,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
@@ -115,34 +116,8 @@ export function dailyKey(date) {
   const d=new Date(date);if(h<1)d.setDate(d.getDate()-1);
   return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")+"/"+slot;
 }
-export function budgetLimit(value) {
-  const n=Number(value ?? 24);
-  if(!Number.isInteger(n)||n<1||n>1000)throw new Error("MAX_JOBS_PER_24H must be an integer from 1 to 1000");
-  return n;
-}
-export function providerLimits(env=process.env,limit=budgetLimit(env.MAX_JOBS_PER_24H)){
-  const inherit=value=>value===undefined||value===""?limit:value;
-  return {text:budgetLimit(inherit(env.MAX_TEXT_CALLS_PER_24H)),image:budgetLimit(inherit(env.MAX_IMAGE_CALLS_PER_24H))};
-}
-// An unavailable Engine must not be polled aggressively for hours.
-export function pollDelay(failures){
-  return failures>0?Math.min(120000,6000*2**Math.min(failures,5)):6000;
-}
-// Local-time reservation windows for independent services sharing an account.
-export function quietHours(value=""){
-  if(!value)return [];
-  return value.split(",").map(part=>{
-    const m=/^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(part.trim());
-    if(!m||Number(m[1])>23||Number(m[3])>23||Number(m[2])>59||Number(m[4])>59)throw Error("CHROMA_QUIET_HOURS must use HH:MM-HH:MM ranges");
-    const start=Number(m[1])*60+Number(m[2]),end=Number(m[3])*60+Number(m[4]);
-    if(start===end)throw Error("Quiet hours cannot have identical endpoints");
-    return {start,end};
-  });
-}
-export function reservedTime(ranges,date=new Date()){
-  const minute=date.getHours()*60+date.getMinutes();
-  return ranges.some(({start,end})=>start<end?minute>=start&&minute<end:minute>=start||minute<end);
-}
+export {budgetLimit,providerLimits,quietHours,reservedTime};
+export const pollDelay=failures=>scheduledDelay(failures);
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
     this.mediaDir=MEDIA_DIR;
@@ -228,13 +203,30 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
+    // Snapshot once per tick so an in-flight job retains its original settings.
+    const config=s.config||{};
+    const settings=resolveCompanion(config);
+    this.companion=companionReport(config,settings);
+    if(config.companion||this.beforeCompanion){
+      this.beforeCompanion??={limit:this.limit,providerLimits:this.providerLimits,quiet:this.quiet,vision:this.vision};
+      if(!settings.error){
+        const {limit,providerLimits,quiet,vision}=config.companion?settings:this.beforeCompanion;
+        Object.assign(this,{limit,providerLimits,quiet,vision});
+        if(!config.companion)this.beforeCompanion=null;
+      }
+    }
+    this.pollSeconds=settings.seconds;
     if(Date.now()-(this.mediaReviewAt||0)>=30000){this.mediaReviewAt=Date.now();await this.recoverMedia();}
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
+    if(settings.error){
+      await this.heartbeat(ext,"Docker settings rejected",c.paused?{drainedRevision:c.revision,drainedToken:c.pauseToken||null,drainedAt:Date.now()}:{});
+      return;
+    }
     if(c.paused===true){await this.resetBacklog(ext,s,c);const {processWardrobeRequest}=await import("./maintenance.mjs");await processWardrobeRequest(this.api,this.ledger,ext,s,c,undefined,{
       config:this.vision,
       limits:{jobs:this.limit,...this.providerLimits},quiet:this.quiet
@@ -590,8 +582,8 @@ async function main(){
     worker.spool=new PhotoSpool(dir);
     console.log("Native Chroma worker started (Node.js, no browser)");
     while(!stopping){
-      try{await worker.tick();failures=0;}catch(e){if(e instanceof LedgerWriteError)throw e;failures++;console.warn("Worker check failed:",e.status||e.name,"next check in",pollDelay(failures)/1000,"seconds");}
-      if(!stopping)await sleep(pollDelay(failures),undefined,{signal:idle.signal}).catch(e=>{if(e.name!=="AbortError")throw e;});
+      try{await worker.tick();failures=0;}catch(e){if(e instanceof LedgerWriteError)throw e;failures++;console.warn("Worker check failed:",e.status||e.name,"next check in",scheduledDelay(failures,worker.pollSeconds)/1000,"seconds");}
+      if(!stopping)await sleep(scheduledDelay(failures,worker.pollSeconds),undefined,{signal:idle.signal}).catch(e=>{if(e.name!=="AbortError")throw e;});
     }
   }finally{console.log("Native worker stopped");}
 }

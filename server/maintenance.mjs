@@ -19,7 +19,8 @@ export async function processWardrobeRequest(api,ledger,ext,shared,control,opera
  else if(!prior){
   const analyzing=["learn","learn-batch","rate-learn","refresh-learning"].includes(req.action);
   const sameProvider=(req.visionProvider??"venice")===(learning?.config?.provider??"venice");
-  const valid=(!analyzing||sameProvider)&&actions.has(req.action)&&typeof req.person==="string"&&req.person.length>0&&req.person.length<=512&&Number.isFinite(req.at)&&req.at<=Date.now()+60000&&Date.now()-req.at<=1800000;
+  const sameModel=req.visionModel===undefined||req.visionModel===learning?.config?.vision;
+  const valid=(!analyzing||(sameProvider&&sameModel))&&actions.has(req.action)&&typeof req.person==="string"&&req.person.length>0&&req.person.length<=512&&Number.isFinite(req.at)&&req.at<=Date.now()+60000&&Date.now()-req.at<=1800000;
   if(!valid)record=await ledger.maintenanceReceipt(hash,{...base,status:"rejected",detail:"Invalid or expired request"});
   else{
    await ledger.maintenanceReceipt(hash,{...base,status:"claimed"});

@@ -53,6 +53,7 @@ export async function processLikeness(worker,ext,shared,control,chats,config,fet
   if(prior)return finish(prior.status==="done"?"saved":prior.status==="skipped"?"declined":prior.status==="cancelled"?"cancelled":"needs-review",prior.focus||[]);
   if(cancelled(shared))return finish("cancelled");
   if((req.visionProvider??"venice")!==(config.provider??"venice"))return finish("vision provider changed");
+  if(req.visionModel!==undefined&&req.visionModel!==config.vision)return finish("vision model changed");
   if(req.confirm!==true||!["up","down"].includes(req.direction)||!Number.isFinite(req.at)||
     req.at>Date.now()+60000||Date.now()-req.at>1800000||typeof req.person!=="string"||
     source?.status!=="done"||source.chat!==chat.id||source.solo!==req.person||!source.imageHash||

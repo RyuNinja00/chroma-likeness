@@ -1,7 +1,8 @@
 import { Marinara } from "./api.mjs";
 import { settings } from "./probe.mjs";
 import { validate } from "./providers.mjs";
-import { budgetLimit,providerLimits,quietHours,scopeChats } from "./worker.mjs";
+import {resolveCompanion} from "./companion.mjs";
+import { scopeChats } from "./worker.mjs";
 import { access,readFile,statfs } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
@@ -22,7 +23,6 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
   }catch(e){add("shared storage",false,e.status?"HTTP "+e.status:"Storage unreadable");}
  }
  if(shared){
-  if(env.CHROMA_REDPILL_VISION_MODEL?.trim())add("RedPill vision",!!env.CHROMA_REDPILL_KEY?.trim(),env.CHROMA_REDPILL_KEY?.trim()?"configured, not authenticated":"RedPill vision requires CHROMA_REDPILL_KEY");
   try{const cfg=validate(shared.config||{},env);add("provider configuration",true,cfg.provider+" text / "+cfg.imageProvider+" images (credentials present, not authenticated)");}
   catch(e){add("provider configuration",false,e.message);}
   const c=shared.serverRuntime;
@@ -43,9 +43,12 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
    }
   }
  }catch(e){add("chat / message API",false,e.status?"HTTP "+e.status:"Unexpected API response");}
- try{const jobs=budgetLimit(env.MAX_JOBS_PER_24H),limits=providerLimits(env,jobs);add("job allowance",true,jobs+" claims / "+limits.text+" text / "+limits.image+" image attempts per rolling 24 hours");}
- catch(e){add("job allowance",false,e.message);}
- try{add("provider reservations",true,quietHours(env.CHROMA_QUIET_HOURS).length+" local-time windows");}catch(e){add("provider reservations",false,e.message);}
+ const policy=resolveCompanion(shared?.config,env);
+ add("job allowance",!policy.error,policy.error||policy.limit+" claims / "+policy.providerLimits.text+" text / "+policy.providerLimits.image+" image attempts per rolling 24 hours");
+ if(!policy.error){
+  add("provider reservations",true,policy.quiet.length+" local-time windows");
+  add("server vision",true,policy.vision.vision?policy.vision.provider+" configured, not authenticated":"off");
+ }
  const dir=env.DATA_DIR||"/data";
  try{
   await fs.access(dir,constants.R_OK|constants.W_OK);
