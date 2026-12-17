@@ -447,6 +447,13 @@ export class Worker {
       const capture=Boolean(!manual&&reply);
       let skipStage=stateOnly?"state update only":"no usable photo plan",writerReason="";
       const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&!direct?reply?.id:undefined,onSkip:(reason,why)=>{skipStage=reason;writerReason=why||"";},
+        onRetry:async()=>{
+          // Reserve the insisting retry against the same rolling text allowance.
+          if(this.usage().text>=this.providerLimits.text||reservedTime(this.quiet)||!await allowed())return false;
+          const job=this.ledger.state.jobs[id];
+          await this.ledger.mark(id,"planning",{textRetrySubmittedAt:[...(Array.isArray(job?.textRetrySubmittedAt)?job.textRetrySubmittedAt:[]),Date.now()]});
+          return true;
+        },
         frame:series?{index:frame,total:intent.total}:undefined,
         previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};

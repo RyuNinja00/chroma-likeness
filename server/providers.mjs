@@ -262,13 +262,16 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   let p=await read(await ask(false));
   // As on main: a photo was asked for or taken in the story, but the writer pictured
   // nobody. Ask once more, insisting. Manual requests already insist the first time.
+  // The retry is a separate provider attempt: the worker reserves and records it,
+  // and refuses it when the text allowance is spent or the jobs were paused.
+  let retryRefused=false;
   if(p?.picture===false&&options.asked&&!manual&&!options.stateOnly){
-    options.onRetry?.();
-    p=await read(await ask(true));
+    if(await options.onRetry?.()===false)retryRefused=true;
+    else p=await read(await ask(true));
   }
   const updates=options.capture&&p?Object.fromEntries(["outfits","outfitKeys","mood","location","time","date","weather","activity","newPeople","looks"].filter(k=>p[k]!=null).map(k=>[k,p[k]])):null;
   const skip=(reason,result=null,why="")=>{options.onSkip?.(reason,why);return result;};
-  const why=typeof p?.reason==="string"?p.reason.replace(/[\u0000-\u001f\u007f]+/g," ").replace(/\s+/g," ").trim().slice(0,120):"";
+  const why=retryRefused?"no second attempt: text allowance reached or jobs paused":typeof p?.reason==="string"?p.reason.replace(/[\u0000-\u001f\u007f]+/g," ").replace(/\s+/g," ").trim().slice(0,120):"";
   if(options.stateOnly)return skip("state update only",updates?{picture:false,updates}:null);
   if(p?.picture===false)return skip(options.asked||manual?"writer declined requested photo":"writer declined photo",updates?{picture:false,updates}:null,why);
   if(p?.picture!==true)throw new Error("Writer did not return a boolean picture decision");
