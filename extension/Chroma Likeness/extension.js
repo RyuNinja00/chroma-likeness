@@ -1983,7 +1983,29 @@ async function chatCompletion(body, key = textKey(), provider = textProvider()) 
     throw e;
   }
 }
+// While server mode is on, the Docker worker owns spending: its pause switch and
+// usage limits don’t reach buttons that still call providers from this browser.
+// Every browser-side paid call goes through this gate: refused while server jobs
+// are paused, and confirmed once per button press (or two minutes) otherwise.
+let browserSpendUntil = 0;
+async function browserSpendGate(kind) {
+  if (!serverStore) return;
+  let control;
+  try { control = (await serverStore.get())?.serverRuntime; } catch { control = serverData?.serverRuntime; }
+  if (!control?.enabled) return;
+  if (control.paused) {
+    logStep("Not sent: server jobs are paused, so browser-side " + kind + " calls are paused too", "warn");
+    throw Error("Server jobs are paused, so buttons that call a paid provider from this browser are paused too. Resume server jobs first.");
+  }
+  if (Date.now() < browserSpendUntil) return;
+  if (!window.confirm("This " + kind + " runs in this browser, not on your server. It uses the keys saved in this browser and isn’t counted in the Docker usage limits. Continue?")) {
+    throw Error("Cancelled: nothing was sent to the provider.");
+  }
+  browserSpendUntil = Date.now() + 120000;
+  logStep("Browser-side " + kind + " approved while server mode is on (not counted in Docker limits)", "warn");
+}
 async function sendChat(body, key, provider) {
+  await browserSpendGate(Array.isArray(body.messages?.at(-1)?.content) ? "vision call" : "writing call");
   const name = textProviderNames[provider];
   if (!key) throw Error("Enter your " + name + " key in Settings and save it.");
   if (!body.model) throw Error("Choose a " + name + " " + (Array.isArray(body.messages?.at(-1)?.content) ? "vision" : "writing") + " model in Settings and save it.");
@@ -2527,6 +2549,7 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
 }
 async function renderPictureOnce(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras, who = "") {
   if (!model) throw Error("Choose a " + imageProviderNames[imageProvider()] + " image model in Settings and save it.");
+  if (imageProvider() !== "comfyui") await browserSpendGate("picture");
   const clean = prompt.trim();
   if (!clean) throw Error("Enter an image prompt.");
   // ComfyUI started after Marinara (or a model was added): its list is out of date, so read it again first.
@@ -3042,6 +3065,7 @@ async function animatePicture(row, character) {
 async function animatePictureNow(row, character) {
   const model = modelFor("video");
   if (!videoEnabled()) throw Error("Moving photos are switched off in Settings.");
+  await browserSpendGate("moving photo (1 text call + 1 video)");
   const path = imgPath(row.url);
   if (!path) throw Error("Unsupported image address.");
   const chat = row.chatId || decodeURIComponent(path.split("/")[4]);
@@ -3458,6 +3482,7 @@ function fail(e) {
 async function action(fn) {
   if (busy || initializing) return;
   busy = true;
+  browserSpendUntil = 0;
   form.querySelector("fieldset").disabled = true;
   try {
     await fn();
@@ -3465,6 +3490,7 @@ async function action(fn) {
     fail(e);
   } finally {
     busy = false;
+    browserSpendUntil = 0;
     form.querySelector("fieldset").disabled = false;
   }
 }
@@ -3553,8 +3579,18 @@ button(serverSection,"Skip selected chat's automatic backlog (paused worker only
 });
 const serverScopeSelect = label(serverSection, "Server monitoring scope", node("select"));
 options(serverScopeSelect, [["selected","Selected target chat only"],["list","Selected chat IDs"],["all","All eligible chats (including new chats)"]]);
-serverScopeSelect.value = "all";
+// Start on the narrowest scope. serverModeGate() puts the saved scope back into
+// the form as soon as it reads shared storage, unless the user has changed it.
+serverScopeSelect.value = "selected";
+let serverScopeTouched = false;
 const serverIdsInput = label(serverSection, "Chat IDs for list mode (comma separated)", node("textarea"));
+serverScopeSelect.addEventListener("change", () => { serverScopeTouched = true; });
+serverIdsInput.addEventListener("input", () => { serverScopeTouched = true; });
+function showSavedScope(control) {
+  if (serverScopeTouched || !control?.enabled) return;
+  if (["selected", "list", "all"].includes(control.scope)) serverScopeSelect.value = control.scope === "selected" ? "list" : control.scope;
+  if (control.scope !== "all" && Array.isArray(control.chatIds)) serverIdsInput.value = control.chatIds.join(", ");
+}
 serverSection.append(node("small", "All mode checks Conversation, Roleplay and Game chats; each new reply may use your configured text model. Existing replies are baselined, not replayed. Choose list mode to limit usage."));
 function pendingWardrobe(shared){
   const c=shared?.serverRuntime;
@@ -3577,6 +3613,9 @@ button(serverSection, "Enable / update server monitoring", async () => {
   const saved = await serverStore.get();
   if (!saved?.config) throw Error("Save provider settings in Marinara before enabling server mode.");
   if(saved.serverRuntime?.enabled&&!serverDrained(saved))throw Error("Pause server jobs and wait for the drained confirmation before changing scope.");
+  const before=saved.serverRuntime?.enabled?saved.serverRuntime:null;
+  const widening=scope==="all"?before?.scope!=="all":before&&before.scope!=="all"&&ids.some(id=>!before.chatIds?.includes(id));
+  if(widening&&!window.confirm("Monitor "+ids.length+" chat"+(ids.length===1?"":"s")+(scope==="all"?" (all eligible chats, including new ones)":"")+" on the server? Each new reply in them may use your writing model. Currently monitored: "+(before?(before.scope==="all"?"all chats":(before.chatIds?.length||0)+" chats"):"none")+"."))return;
   if (!modelFor("writer")) throw Error("Save the writing model first. Provider keys can be configured in the native worker environment.");
   const baselines = {};
   // enabledAt is the baseline for all mode; do not read every chat during activation.
@@ -3585,6 +3624,7 @@ button(serverSection, "Enable / update server monitoring", async () => {
   const control = { enabled: true, protocol: "native-v1", scope, chatIds: scope==="all"?[]:ids, baselines, enabledAt: Date.now(), revision: uid() };
   await serverStore.patch({ serverRuntime: control });
   if (serverData) serverData.serverRuntime = control;
+  serverScopeTouched = false;
   serverModeLine.textContent = "Server mode enabled for " + ids.length + " chats; local automatic polling is paused.";
   note("Server monitoring enabled. Check the worker's heartbeat; no automatic browser fallback.");
 });
@@ -7568,6 +7608,7 @@ async function serverModeGate() {
   showDockerStatus(fresh);
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
+  showSavedScope(control);
   showPhotoActivity(fresh);
   logWorkerVersion(status);
   recordWorkerJobs(status);
