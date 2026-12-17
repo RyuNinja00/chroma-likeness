@@ -33,7 +33,7 @@ test("planner reports bounded skip reasons without changing its decisions",async
  for(const [decision,stateOnly,expected] of [
   [{picture:false},false,"writer declined photo"],
   [{picture:false},true,"state update only"],
-  [{picture:true,characterId:"p",prompt:"violence"},false,"prompt rejected by validation"]
+  [{picture:true,characterId:"p",prompt:"Pat with a teenager"},false,"prompt rejected by validation"]
  ]){
   const fetcher=async()=>Response.json({choices:[{message:{content:JSON.stringify(decision)}}]});
   let reason;

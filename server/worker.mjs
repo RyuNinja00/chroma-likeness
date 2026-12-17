@@ -439,7 +439,7 @@ export class Worker {
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
       let skipStage=stateOnly?"state update only":"no usable photo plan";
-      const options={capture,pov:s.config.pov===true,includeReply:edit?.action==="append"&&!direct?reply?.id:undefined,onSkip:reason=>{skipStage=reason;},
+      const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&!direct?reply?.id:undefined,onSkip:reason=>{skipStage=reason;},
         frame:series?{index:frame,total:intent.total}:undefined,
         previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};
