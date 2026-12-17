@@ -233,7 +233,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -251,6 +251,11 @@ export class Worker {
     }
     this.pollSeconds=settings.seconds;
     if(Date.now()-(this.mediaReviewAt||0)>=30000){this.mediaReviewAt=Date.now();await this.recoverMedia();}
+    // Server tests also run in standby, so the worker can be checked before monitoring is on.
+    if(s.serverDiagnostic){
+      const {processDiagnostic}=await import("./diagnostics.mjs");
+      if(await processDiagnostic(this,ext,s,c,{version:WORKER_VERSION,fetcher:this.diagnosticFetcher})){await this.heartbeat(ext,"server test finished");return;}
+    }
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
     if(settings.error){

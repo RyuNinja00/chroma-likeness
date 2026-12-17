@@ -195,6 +195,17 @@ export function visionPost(cfg,body,fetcher){
     return r;
   });
 }
+// Server diagnostics: one tiny request through the worker's own writer settings
+// and keys, so a passing test shows that Docker (not this browser) can write.
+export async function writerPing(cfg,fetcher=fetch){
+  const r=await send(roots[cfg.provider],cfg.textKey,{model:cfg.writer,stream:false,max_tokens:40,temperature:0,
+    ...(cfg.provider==="venice"?{venice_parameters:{include_venice_system_prompt:false}}:{}),
+    messages:[{role:"system",content:"Reply with JSON only: {\"ok\":true}"},{role:"user",content:"Connection test."}]},fetcher,60000);
+  const data=await boundedJson(r,256*1024);
+  const text=String(data.choices?.[0]?.message?.content||"").trim();
+  if(!text)throw new Error("Writer returned an empty reply");
+  return {model:cfg.writer,reply:text.replace(/\s+/g," ").slice(0,60)};
+}
 export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},manual=false,direct=null,options={}) {
   const rows=turns.filter(t=>{
     const extra=parse(t.extra)||{};

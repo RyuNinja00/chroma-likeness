@@ -4211,6 +4211,36 @@ dockerStatus.style.whiteSpace="pre-line";
 dockerStatus.style.overflowWrap="anywhere";
 dockerStatus.setAttribute("role","status");
 dockerBox.append(dockerStatus);
+// Server tests: the browser test buttons below prove only this browser’s keys.
+// These ask the Docker worker to run one request with its own keys and models.
+const dockerTestLine=node("small");
+dockerTestLine.setAttribute("role","status");
+dockerBox.append(dockerTestLine);
+let shownDiagnostic="";
+async function queueDiagnostic(kind){
+  if(!serverStore)throw Error("Marinara shared extension storage is unavailable.");
+  const shared=await serverStore.get(),status=shared.serverWorkerStatus||{};
+  const age=Date.now()-Number(status.at||0);
+  if(status.runtime!=="node"||!(age>=0&&age<120000))throw Error("No recent heartbeat from the Docker worker. Check that the container is running.");
+  if(status.diagnostics!==1)throw Error("Update the Docker worker to 0.7.0 or later to test it from here.");
+  if(shared.serverRuntime?.enabled&&shared.serverRuntime.paused)throw Error("Resume server jobs first: a paused worker makes no provider calls.");
+  const old=shared.serverDiagnostic;
+  if(old&&shared.serverDiagnosticResult?.id!==old.id&&Date.now()-Number(old.at||0)<600000)throw Error("A server test is already waiting.");
+  const req={id:uid(),kind,revision:shared.serverRuntime?.revision||null,at:Date.now()};
+  await serverStore.patch({serverDiagnostic:req});
+  dockerTestLine.textContent="Server "+kind+" test queued; the result appears here within a minute or two.";
+  logStep("Docker · server "+kind+" test queued");
+}
+function showDiagnostic(shared){
+  const req=shared?.serverDiagnostic,result=shared?.serverDiagnosticResult;
+  if(!req||result?.id!==req.id||shownDiagnostic===result.id)return;
+  shownDiagnostic=result.id;
+  const text="Server "+result.kind+" test: "+result.status+(result.detail?" · "+result.detail:"")+(result.workerVersion?" (worker "+result.workerVersion+")":"");
+  dockerTestLine.textContent=text;
+  logStep(text,result.status==="ok"?"info":"warn");
+}
+button(dockerBox,"Test server writer (1 small text call on Docker)",()=>queueDiagnostic("writer"));
+button(dockerBox,"Test server picture (1 image call on Docker, not posted)",()=>queueDiagnostic("image"));
 const dockerVision=label(dockerBox,"Server vision for wardrobe and likeness learning",node("select"));
 options(dockerVision,[["inherit","Use Docker settings"],["off","Off"],["redpill","RedPill"],["venice","Venice"]]);
 const dockerModel=label(dockerBox,"Server vision model ID · must accept multiple images",node("input"));
@@ -4495,7 +4525,7 @@ button(controls, "Save settings", async () => {
   );
   if (!catalog.meta.size || !catFor("writer").lists.writer.length) refreshPickers(true).catch(() => {});
 });
-button(controls, "Check connection (free)", async () => {
+button(controls, "Check connection in this browser (free)", async () => {
   const lines = [];
   await withFormSettings(async () => {
     const relay = relayAddress();
@@ -4603,7 +4633,7 @@ button(controls, "Check connection (free)", async () => {
   for (const l of lines) logStep("Check connection: " + l, /^[✗⚠]/.test(l) ? "warn" : "info");
   note(lines.join("\n"));
 });
-button(controls, "Test generation + edit (2 image calls, free on ComfyUI)", async () => {
+button(controls, "Test generation + edit in this browser (2 image calls, free on ComfyUI)", async () => {
   const gen = pickers.gen.value, edit = pickers.edit.value;
   if (!keyInput.value.trim()) throw Error(imageProviderSelect.value === "comfyui" ? "Enter ComfyUI’s address first." : "Enter your " + imageProviderNames[imageProviderSelect.value] + " key first.");
   clearTests();
@@ -4644,7 +4674,7 @@ button(controls, "Test generation + edit (2 image calls, free on ComfyUI)", asyn
       ". Check the thumbnails below: the second should show the same apple on a blue plate. Nothing was posted to chat.");
   });
 });
-button(controls, "Test writer + vision (2 small text calls)", async () => {
+button(controls, "Test writer + vision in this browser (2 small text calls)", async () => {
   const writerModel = pickers.writer.value, visionModel = pickers.vision.value;
   await withFormSettings(async () => {
     note("Step 1 of 2 · asking " + writerModel + " for a JSON reply…");
@@ -4992,7 +5022,8 @@ button(smart,"Preview who would be pictured (1 text call)",async()=>{
   const mood = m && Number.isFinite(Number(m.level)) ? " Mood " + m.level + "/10" + (m.note ? " (" + m.note + ")" : "") + "." : "";
   note(plan?.people?.length
     ? (plan.unprompted ? (plan.ctx?.arena === "conversation" ? "She would send one on her own: " : "Would illustrate this beat on its own: ") : "") + plan.people.map(c=>c.name).join(" + ")+" — "+plan.scene + (plan.shot ? " · " + plan.shot : "") + "." + mood
-    : "No photo for the latest exchange." + mood);
+    : "No photo for the latest exchange." + mood + (serverData?.serverRuntime?.enabled ? " (Browser planner preview: the Docker worker plans separately and can decide differently.)" : ""));
+  if (serverData?.serverRuntime?.enabled && plan?.people?.length) note(output.textContent + " (Browser planner preview: the Docker worker plans separately and can decide differently.)");
 });
 let lastContextTurn;
 const lastTurns = new Map();
@@ -7627,6 +7658,7 @@ async function serverModeGate() {
   if (!fresh || typeof fresh !== "object") return false;
   serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
   showDockerStatus(fresh);
+  showDiagnostic(fresh);
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   showSavedScope(control);
