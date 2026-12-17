@@ -176,7 +176,7 @@ function recordWorkerJobs(status) {
       || !Number.isSafeInteger(j.at) || j.at<=0 || j.at>8640000000000000)continue;
     const key=j.id+"/"+j.status;
     if(workerEvents.has(key))continue;
-    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame"].includes(j.kind)?j.kind:"job";
+    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","append","regenerate","replace"].includes(j.kind)?j.kind:"job";
     const stage=workerStages.has(j.stage)?j.stage:j.status==="skipped"?"reason unavailable":"";
     const http=Number.isInteger(j.httpStatus)&&j.httpStatus>=100&&j.httpStatus<=599?" · HTTP "+j.httpStatus:"";
     const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http;
@@ -196,7 +196,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.27";
+const manifestVersion = "4.5.1-server.28";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2225,6 +2225,52 @@ function costText(result) {
 // ---------- In-chat marker while a picture is being made ----------
 // A small pill just above the message box: "📷 Taking a photo…", gone once the picture is posted.
 // A picture that is made but not posted clears it after a minute, so it never sticks.
+// Reuse main's chat marker and toast. Never show another chat's activity here.
+let dockerMarker=0,dockerMarkerChat="",dockerMarkerTimer=0;
+const photoSessionStart=Date.now(),photoNotices=new Set();
+function stopDockerMarker(){
+  if(dockerMarker)markerEnd(dockerMarker);
+  if(dockerMarkerTimer)marinara.clearTimeout(dockerMarkerTimer);
+  dockerMarkerTimer=0;dockerMarker=0;dockerMarkerChat="";
+}
+function dockerProgress(id,text,ttl){
+  if(!alive||!id||id!==currentChat()||ttl<=0)return stopDockerMarker();
+  if(dockerMarkerChat&&dockerMarkerChat!==id)stopDockerMarker();
+  if(dockerMarker)markerUpdate(dockerMarker,text);
+  else dockerMarker=markerStart(text);
+  dockerMarkerChat=id;
+  if(dockerMarkerTimer)marinara.clearTimeout(dockerMarkerTimer);
+  dockerMarkerTimer=marinara.setTimeout(stopDockerMarker,ttl);
+}
+function showPhotoActivity(shared){
+  const c=shared?.serverRuntime,status=shared?.serverWorkerStatus,id=currentChat();
+  if(!id||!c?.enabled||status?.runtime!=="node")return stopDockerMarker();
+  const now=Date.now(),a=status.photoActivity;
+  const here=a?.chat===id&&a.revision===c.revision&&Number.isFinite(a.at);
+  const request=shared["serverManual/"+id],result=shared["serverManualResult/"+id];
+  const queued=request?.revision===c.revision&&!request.receipt&&request.id!==result?.id&&now-request.at<30000;
+  if(here){
+    const phase=a.phase;
+    const text={planning:"📷 Planning the photo…",generating:"📷 Taking a photo…",posting:a.kind==="retry"?"📷 Saving the portrait…":"📷 Posting the photo…"}[phase];
+    const ttl=Math.max(Number(status.busyUntil)||0,a.at+60000)-now;
+    if(typeof text==="string"&&ttl>0)return dockerProgress(id,text,ttl);
+    const key=a.id+"/"+phase;
+    if(a.at>=photoSessionStart&&now-a.at<30000&&!photoNotices.has(key)){
+      const notice=phase==="done"?(a.kind==="retry"?"Portrait ready in Gallery.":a.kind==="replace"?"Picture replaced. Original saved in Gallery.":"📷 Photo posted."):
+        phase==="needs-review"?"Picture needs review. Check the Activity log.":
+        phase==="skipped"&&a.manual?"Picture skipped. Check the Activity log.":
+        phase==="gallery-only"?"Picture saved to Gallery only.":"";
+      if(notice){
+        photoNotices.add(key);
+        if(photoNotices.size>100)photoNotices.delete(photoNotices.values().next().value);
+        toastResult(notice);
+        if(panel.open&&chatId===id)note(notice);
+      }
+    }
+  }
+  if(queued&&!c.paused&&(!here||request.at>a.at))return dockerProgress(id,"📷 Photo queued…",30000-(now-request.at));
+  stopDockerMarker();
+}
 const markerJobs = new Map();
 let markerEl = null, markerTimer = 0, markerSeq = 0;
 function markerStart(text = "📷 Taking a photo…") {
@@ -2240,6 +2286,7 @@ function markerEnd(token) {
   if (markerJobs.delete(token)) paintMarker();
 }
 function placeMarker() {
+  if(dockerMarkerChat&&dockerMarkerChat!==currentChat())stopDockerMarker();
   if (!markerEl) return;
   const composer = document.querySelector("[data-chat-composer]");
   const r = composer?.getBoundingClientRect();
@@ -4694,14 +4741,17 @@ async function maybeAskTrackers(chat) {
 async function paintArena() {
   if (!chatId) { arenaLine.textContent = ""; return; }
   const arena = await chatArena(chatId), style = styleFor(arena);
-  const watching = watch?.mode === "context" ? (watch.chat === "*" ? "watching whichever chat is open" : watch.chat === chatId ? "watching this chat" : "watching another chat only") : "not watching (contextual photos are off)";
+  const control=serverData?.serverRuntime;
+  const watching = control?.enabled ? (control.paused?"Docker monitoring paused":
+    control.scope==="all"||control.chatIds?.includes(chatId)?"Docker monitoring this chat":"Manual requests only in this chat") :
+    watch?.mode === "context" ? (watch.chat === "*" ? "watching whichever chat is open" : watch.chat === chatId ? "watching this chat" : "watching another chat only") : "not watching (contextual photos are off)";
   const pictures = arena === "conversation"
     ? { off: "pictures when asked", sometimes: "pictures when asked, sometimes on her own", often: "pictures when asked, often on her own" }[config.initiative || "off"]
     : { moments: "key story moments", often: "most vivid story beats", photos: "only photos taken in the story", off: "no story pictures on its own" }[config.story || "moments"];
   const keys = imageProviderNames[imageProvider()] + " key " + (imageKey() ? "✓" : "missing") + " · " + textProviderNames[textProvider()] + " key " + (textKey() ? "✓" : "missing");
   const where = serverData ? "settings stored in Marinara" : "settings stored in this browser only" + (serverError ? " (" + serverError + ")" : serverStore ? "" : "; this Marinara offers extensions no storage");
   const link = await store("settings", "get", "link/" + chatId).catch(() => null);
-  const last = chatStatus.get(chatId);
+  const last = control?.enabled ? null : chatStatus.get(chatId);
   const trackers = arena === "conversation" ? "" : trackerSummary(await trackerStatus(chatId).catch(() => null));
   arenaLine.textContent = [
     "Detected: " + arenaNames[arena] + " chat · " + {
@@ -4709,7 +4759,7 @@ async function paintArena() {
       candid: "candid style", editorial: "photo-shoot style",
     }[style] + " · " + (config.ratio && config.ratio !== "auto" ? "framing fixed at " + config.ratio : (arena === "conversation" ? "portrait" : "landscape") + " unless the writer picks otherwise") + ".",
     "Status: " + watching + " · " + pictures + ".",
-    keys + " · " + where + ".",
+    (control?.enabled?"See Docker companion for worker keys":keys) + " · " + where + ".",
     link ? "Scene from a Chat: outfits and mood carried over; they go back when the scene ends." : "",
     trackers ? trackers + "." : "",
     charGalleryProblem ? "Character Gallery: Marinara refused the last upload (" + charGalleryProblem + ")." : "",
@@ -4785,7 +4835,7 @@ const smartButton = button(smart, "Enable contextual photos", async () => {
 scopeSelect.addEventListener("change", () => watchLabel(false));
 // Contextual photos run on their own in whichever chat is open, unless you switched them off.
 async function autoWatch() {
-  if (watch?.mode === "context" || config.contextOff || !imageKey() || !textKey()) return;
+  if (serverData?.serverRuntime?.enabled || watch?.mode === "context" || config.contextOff || !imageKey() || !textKey()) return;
   watch = { chat: "*", mode: "context", session: uid() };
   await store("settings", "put", "watch", watch);
   lastTurns.clear();
@@ -4793,30 +4843,92 @@ async function autoWatch() {
   note("Contextual photos are on in whichever chat is open. Switch them off under Contextual chat photos.");
 }
 smart.append(node("small","Checks each new character reply in one chat with your writing model. A selected scene costs one additional image call. This replaces automatic native follow-up edits for the watched chat."));
-button(smart,"📷 Picture the last reply (1 text call + 1 paid image)",async()=>{
-  if (!chatId) throw Error("Select a chat first.");
-  const shared = serverStore && await serverStore.get();
-  if (shared?.serverRuntime?.enabled) {
-    const control=shared.serverRuntime;
-    if(control.protocol!=="native-v1")throw Error("Update server monitoring to the native protocol first.");
-    if(control.paused)throw Error("Resume server jobs before queuing a request.");
-    if(control.scope!=="all" && !control.chatIds?.includes(chatId))throw Error("This chat is outside the worker's selected scope.");
-    const key="serverManual/"+chatId;
-    const old=shared[key], result=shared["serverManualResult/"+chatId];
-    if(old?.revision===control.revision && result?.id!==old.id && Date.now()-old.at<1800000)throw Error("A request for this chat is already queued.");
-    const latest=(await recentTurns(chatId)).at(-1);
-    if(!latest?.id||!["assistant","character","model","narrator"].includes(latest.role)||!latest.content?.trim())throw Error("Select a chat with a completed character reply.");
-    const extra=parse(latest.extra,{})||{};
-    if(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image"))throw Error("That reply already has a photo.");
-    const request={id:uid(),replyId:latest.id,revision:control.revision,at:Date.now()};
-    await serverStore.patch({[key]:request});
-    logStep("Docker · last reply request queued");
-    serverModeLine.textContent="Manual contextual request queued on the server.";
-    note("Queued on the server. You can close this browser; no additional browser generation will start.");
-    return;
+function picturePermission(shared,id){
+  const c=shared?.serverRuntime;
+  if(!c?.enabled||c.protocol!=="native-v1"||shared.serverWorkerStatus?.pictureActions!==1)
+    throw Error("Enable server monitoring and refresh the Docker worker (0.6.0 or later).");
+  if(c.paused)throw Error("Resume server jobs before requesting a picture.");
+  const old=shared["serverManual/"+id],result=shared["serverManualResult/"+id];
+  if(old?.revision===c.revision&&!old.receipt&&result?.id!==old.id&&Date.now()-old.at<1800000)
+    throw Error("A request for this chat is already queued.");
+  const once=c.scope!=="all"&&!c.chatIds?.includes(id);
+  if(once&&!window.confirm("This chat is outside automatic monitoring. Allow one paid picture request here without changing monitoring?"))return null;
+  return {once,revision:c.revision};
+}
+function checkPhotoReply(m){
+  const e=parse(m?.extra,{})||{};
+  if(!m?.id||!isReply(m)||e.hiddenFromAI||e.hiddenFromAICharacterIds?.length)
+    throw Error("Choose a completed, visible character reply.");
+  if(e.handyPicture?.state==="drawing")throw Error("Wait for the current picture to finish.");
+  if(e.likenessLocked)throw Error("Unlock this photo first.");
+  return e;
+}
+function isPictured(e){
+  return !!(e.chromaLikeness||e.attachments?.some(a=>a.type==="image")||e.handyPicture?.state==="done");
+}
+async function queueReplyAction(id,shared,fields){
+  const permission=picturePermission(shared,id);
+  if(!permission)return;
+  if(id!==chatId)throw Error("Chat changed. Select the picture again.");
+  const request={...fields,...permission,id:uid(),at:Date.now()};
+  await serverStore.patch({["serverManual/"+id]:request});
+  dockerProgress(id,"📷 Photo queued…",30000);
+  logStep("Docker · "+(fields.action||"last reply")+" request queued");
+  serverModeLine.textContent="Manual request queued on the server.";
+  note("Queued on the server. You can close this browser.");
+  return true;
+}
+button(smart,"📷 Picture the last reply (1 text call + up to 1 image)",async()=>{
+  const id=chatId;
+  if(!id)throw Error("Select a chat first.");
+  const shared=serverStore&&await serverStore.get();
+  if(!shared?.serverRuntime?.enabled)return pollContext(watch?.mode==="context"?watch:{chat:id,mode:"context"},id,true);
+  const turns=await recentTurns(id);
+  let latest=turns.at(-1);
+  const last=latest;
+  if(await chatArena(id)==="conversation"){
+    while(latest&&parse(latest.extra,{})?.chromaLikeness){turns.pop();latest=turns.at(-1);}
   }
-  await pollContext(watch?.mode==="context" ? watch : {chat:chatId,mode:"context"}, chatId, true);
+  const e=checkPhotoReply(latest);
+  if(!latest.content?.trim())throw Error("Use Regenerate or replace for a photo without reply text.");
+  const append=isPictured(e)||latest!==last;
+  await queueReplyAction(id,shared,{kind:"context",replyId:latest.id,...(append?{action:"append"}:{})});
 });
+const pictureTools=node("div");
+const choosePicture=button(smart,"Regenerate or replace a picture…",async()=>{
+  pictureTools.replaceChildren();
+  const id=chatId;
+  const reply=(await recentTurns(id)).at(-1);
+  const e=checkPhotoReply(reply);
+  const choices=[];
+  for(const [index,a] of (e.attachments||[]).entries()){
+    if(e.chromaLikeness&&a.type==="image"&&a.galleryId&&a.prompt&&a.url&&imgPath(a.url)===a.url&&
+       (a.chromaServerJob||a.name==="Character picture")&&(a.likenessCast||e.likenessCast)?.length)
+      choices.push({index,galleryId:a.galleryId,url:a.url});
+  }
+  if(!choices.length)throw Error("No matching Chroma picture on the latest reply. Try the pencil on an older Gallery picture.");
+  const select=label(pictureTools,"Picture on the latest reply",node("select"));
+  options(select,choices.map((a,i)=>[String(i),"Picture "+(i+1)+" of "+choices.length]));
+  const preview=node("img");
+  preview.alt="Selected picture";
+  preview.style.cssText="display:block;max-height:180px;max-width:100%;margin:8px auto";
+  select.onchange=()=>{preview.src=choices[Number(select.value)].url;};
+  select.value=String(choices.length-1);
+  select.onchange();
+  pictureTools.append(preview,node("small","Reuse the saved scene and cast. Each request uses one text call and up to one image call. The original stays in Gallery."));
+  async function submit(action){
+    const target=choices[Number(select.value)];
+    if(action==="replace"&&!window.confirm("Replace the selected picture in this message after generation succeeds? The original will stay in Gallery."))return;
+    if(chatId!==id||(await recentTurns(id)).at(-1)?.id!==reply.id)throw Error("The latest reply changed. Select the picture again.");
+    await queueReplyAction(id,await serverStore.get(),{kind:"variation",replyId:reply.id,action,target,confirm:action==="replace"});
+    pictureTools.replaceChildren();
+  }
+  button(pictureTools,"Regenerate picture · keep both",()=>submit("regenerate"));
+  button(pictureTools,"Replace picture…",()=>submit("replace"));
+  button(pictureTools,"Cancel",()=>pictureTools.replaceChildren());
+});
+choosePicture.hidden=true;
+smart.append(pictureTools);
 button(smart,"Preview who would be pictured (1 text call)",async()=>{
   if (!textKey() || !chatId) throw Error("Select a chat and save your text provider key first.");
   const turns = await recentTurns(chatId);
@@ -5833,23 +5945,22 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
   const other=cards.find(x=>x.id===companion.value);
   const shared=serverStore&&await serverStore.get();
   if(shared?.serverRuntime?.enabled){
-    const control=shared.serverRuntime;
-    if(control.protocol!=="native-v1")throw Error("Update native server monitoring first.");
-    if(control.paused)throw Error("Resume server jobs before requesting a picture.");
-    if(control.scope!=="all"&&!control.chatIds?.includes(id))throw Error("This chat is outside the worker's selected scope.");
+    const permission=picturePermission(shared,id);
+    if(!permission)return;
     if(scene.length>1800)throw Error("Keep the server scene request within 1800 characters.");
-    const key="serverManual/"+id, old=shared[key], result=shared["serverManualResult/"+id];
-    if(old?.revision===control.revision&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request for this chat is already queued.");
-    const arena=await chatArena(id);
-    let replyId;
-    if(arena!=="conversation"){
+    const key="serverManual/"+id;
+    let replyId,action;
+    if(await chatArena(id)!=="conversation"){
       const latest=(await recentTurns(id)).at(-1);
-      const extra=parse(latest?.extra,{})||{};
-      if(!latest?.id||!isReply(latest)||!latest.content?.trim()||extra.hiddenFromAI||extra.hiddenFromAICharacterIds?.length||extra.attachments?.some(a=>a.type==="image"))throw Error("Wait for an unpictured completed reply before queuing a roleplay or game scene.");
+      const extra=checkPhotoReply(latest);
+      if(!latest.content?.trim())throw Error("Wait for a completed reply.");
+      if(isPictured(extra))action="append";
       replyId=latest.id;
     }
-    const req={id:uid(),kind:"scene",scene,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now(),...(replyId?{replyId}:{})};
+    if(chatId!==id)throw Error("Chat changed. Select the scene again.");
+    const req={id:uid(),kind:"scene",scene,characterIds:[c.id,other?.id].filter(Boolean),...permission,at:Date.now(),...(action?{action}:{}),...(replyId?{replyId}:{})};
     await serverStore.patch({[key]:req});
+    dockerProgress(id,"📷 Photo queued…",30000);
     logStep("Docker · scene request queued");
     serverModeLine.textContent="Scene request queued on server.";
     note("Queued on the server (one text planning call and at most one image call). You can close this browser.");
@@ -6731,13 +6842,39 @@ async function openRedo(row, who = "") {
   text.rows = 6;
   text.value = cleanCaption((await picInfo(row)).fields?.prompt ?? row.prompt) || "";
   const actions = node("div", undefined, "actions");
-  outfitButton(actions, "↻ Redo (1 paid image)", async () => {
+  const nativeRedo=(await serverStore?.get())?.serverRuntime?.enabled;
+  if(nativeRedo){
+    const submit=async action=>{
+      const scene=text.value.trim(),id=current.chatId||chatId;
+      if(!scene||scene.length>1800)throw Error("Enter a scene of 1–1800 characters.");
+      if(id!==chatId)throw Error("Open this picture’s chat first.");
+      const path=imgPath(current.url);
+      const messages=await host("/chats/"+enc(id)+"/messages?limit=100");
+      for(const m of messages){
+        const e=parse(m.extra,{})||{};
+        const index=e.attachments?.findIndex(a=>a.type==="image"&&a.url===path);
+        if(!(index>=0))continue;
+        checkPhotoReply(m);
+        const a=e.attachments[index];
+        if(!e.chromaLikeness||!a.galleryId||!a.prompt||(!a.chromaServerJob&&a.name!=="Character picture"))continue;
+        if(action==="replace"&&!window.confirm("Replace this picture in the chat? The original stays in Gallery."))return "Cancelled.";
+        const target={index,url:a.url,galleryId:a.galleryId};
+        const ok=await queueReplyAction(id,await serverStore.get(),{kind:"variation",action,target,replyId:m.id,editedScene:scene,confirm:action==="replace"});
+        return ok?"Queued on the server. You may close this window.":"Cancelled.";
+      }
+      throw Error("No matching Chroma attachment in the last 100 messages. Use Generate a picture for a new scene.");
+    };
+    outfitButton(actions,"Regenerate · keep both",()=>submit("regenerate"));
+    outfitButton(actions,"Replace in chat…",()=>submit("replace"));
+  }
+  outfitButton(actions, nativeRedo?"Browser redo (1 paid image)":"↻ Redo (1 paid image)", async () => {
+    if(nativeRedo&&!window.confirm("Use the original browser tool with browser keys? This bypasses the Docker queue and its spending limits. It may replace the picture or post a new copy."))return "Cancelled.";
     const done = await redoPicture(current, text.value.trim(), who);
     current = done.row;
     img.src = done.path;
     return done.msg;
   });
-  body.append(actions, node("small", "Uses the hearted references and the outfit she is wearing. The new picture takes the old one’s place in the chat; the old one stays in the Gallery."));
+  body.append(actions, node("small", nativeRedo?"Uses the saved cast and your edited scene. One text call and up to one image call. Originals stay in Gallery.":"Uses the hearted references and the outfit she is wearing. The new picture takes the old one’s place in the chat; the old one stays in the Gallery."));
   mirrorOut = outfitOut;
   outfitOut.textContent = "";
   body.append(outfitOut);
@@ -7417,7 +7554,11 @@ async function serverModeGate() {
   showDockerStatus(fresh);
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
+  showPhotoActivity(fresh);
   recordWorkerJobs(status);
+  choosePicture.hidden=!control.enabled;
+  scopeSelect.parentElement.hidden=smartButton.hidden=!!control.enabled;
+  if(!control.enabled)pictureTools.replaceChildren();
   const active = control.enabled === true;
   const now = Date.now(), age = now - Number(status.at || 0);
   const recent = status.runtime === "node" && age >= 0 && age < 120000;
@@ -7650,6 +7791,7 @@ marinara.onCleanup(() => {
   document.getElementById("chroma-likeness-wardrobe")?.remove();
   launcher.remove();
   flushServer().catch(() => {});
+  stopDockerMarker();
   markerJobs.clear(); markerEl?.remove();
   dbPromise.then((db) => db.close()).catch(() => {});
 });
@@ -7706,4 +7848,8 @@ try {
 } finally {
   initializing = false;
 }
-if (alive) marinara.setInterval(poll, 6000);
+if (alive) {
+  if(serverData?.serverRuntime?.enabled)poll();
+  marinara.setInterval(poll, 6000);
+  marinara.setInterval(()=>{if(dockerMarker)poll();},2000);
+}

@@ -197,7 +197,7 @@ export function visionPost(cfg,body,fetcher){
 export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},manual=false,direct=null,options={}) {
   const rows=turns.filter(t=>{
     const extra=parse(t.extra)||{};
-    return ["assistant","character","model","narrator","user"].includes(t.role)&&!extra.hiddenFromAI&&!extra.hiddenFromAICharacterIds?.length&&!extra.chromaLikeness;
+    return ["assistant","character","model","narrator","user"].includes(t.role)&&!extra.hiddenFromAI&&!extra.hiddenFromAICharacterIds?.length&&(!extra.chromaLikeness||(manual&&options.includeReply&&options.includeReply===t.id));
   }).slice(-10);
   const recent=rows.map((t,i)=>{
     const speaker=people.find(x=>x.id===t.characterId);
@@ -206,7 +206,11 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     return {role:t.role,speaker:speaker?.name||t.role,characterId:speaker?.id,content};
   });
   const memory=Object.fromEntries(["mood","location","time","date","weather","activity"].map(k=>[k,state[k]]));
+  const styles={phone:"Use natural phone photography.",scene:"Use a cinematic story still.",candid:"Use a candid photograph.",editorial:"Use an editorial photo shoot."};
+  const style=Object.hasOwn(styles,cfg.style)?cfg.style:mode==="conversation"?"phone":"scene";
   const instructions=[
+    styles[style],
+    options.pov?"When the viewer is present, use their first-person eye level. Preserve the original viewpoint for a selfie or a photo sent from elsewhere.":"",
     "Read recent turns oldest to newest. The final correction overrides earlier descriptions, then current tracker, then remembered state. Low confidence scores mean pay extra attention to matching that trait to the heart. Match speaker IDs and quoted speaker labels. Never picture a group card itself.",
     "Even with picture false, optionally update mood {level:0-10,note}, location, time, date, weather, activity and outfits by ID only on clear evidence. Preserve unchanged garments when one changes. Use the complete resulting outfit.",
     "For lookMode extract, return looks by ID with only stable physical traits explicitly in that card. For imagine, fill in unspecified physical traits consistently. Omit clothes, dialogue and setting. Apply the look to the prompt.",

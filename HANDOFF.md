@@ -1,11 +1,18 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.27** · Native worker **0.5.1**
+Updated December 16, 2026 · Client **4.5.1-server.28** · Native worker **0.6.0**
+
+## Manual picture controls and chat progress
+
+The previous direct scene test posted successfully. The installed version rejected an intentional second picture. [Manual controls](server/README.md#manual-picture-controls) now support append, keep both, confirmed replacement, one-shot scope and edited Gallery scenes. The worker supplies progress to the original floating camera and toast. [Main comparison](server/MAIN-COMPARISON.md) identifies remaining browser-only tools.
+
+Next live checks on Unraid after upgrading both components: verify an already pictured Roleplay reply, one-shot confirmation outside scope, regenerated and replaced attachments, original Gallery history, visible progress and a closed-tab delivery. Check quota before testing. No customer-side deployment or paid request was made during development.
+
 
 ## Docker activity log
 The Unraid installation reached one-chat native mode. Two text attempts were skipped before image submission on 0.5.0. The precise cause was not recorded. Client server.27 imports recent job summaries into the local log. Worker 0.5.1 adds planning skip reasons to the ledger and Docker logs. Verify a new solo scene on Unraid after upgrading both components. A direct scene was posted successfully on 0.5.0. Chat-based generation, multi-image vision and the updated logs still need live checks.
 
-**Next step is staging on the installed Marinara revision.** Rebuild both the worker and the optional derived Engine image. The foreground cooldown fix runs inside the Engine. Preserve the existing Compose project name, volume, configuration and cards.
+**Optional shared scheduling staging.** Rebuild both the worker and the optional derived Engine image. The foreground cooldown fix runs inside the Engine. Preserve the existing Compose project name, volume, configuration and cards.
 
 ## Docker companion settings
 

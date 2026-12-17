@@ -2,7 +2,7 @@ import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolv
 import {request as photoIntent,continuation,syncScene} from "./continuity.mjs";
 import {visible,tracker,sceneState,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
-import { Marinara, parse } from "./api.mjs";
+import { Marinara, parse, variantSource } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -59,7 +59,7 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
        req.revision!==revision || result?.id===req.id)continue;
     if(req.receipt===true&&typeof req.status==="string"){requests.push({chat,req,receipt:true});continue;}
     const kind=req.kind||"context";
-    if(kind==="context"){
+    if(kind==="context"||kind==="variation"){
       if(typeof req.replyId!=="string"||!req.replyId||req.replyId.length>512)continue;
     }else if(kind==="retry"){
       if(req.confirm!==true||!Array.isArray(req.characterIds)||req.characterIds.length!==1||
@@ -78,11 +78,12 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
   const index=requests.findIndex(x=>x.req.id===lastId);
   return requests[(index+1)%requests.length]||null;
 }
-export function manualTarget(turns,id,now=Date.now()) {
+export function manualTarget(turns,id,now=Date.now(),edit=null) {
   const m=turns.find(x=>x.id===id), extra=parse(m?.extra)||{};
-  if(!m||!replyRoles.has(m.role)||!String(m.content||"").trim()||!Number.isFinite(msgTime(m)))return {reason:"reply missing or empty"};
+  if(!m||!replyRoles.has(m.role)||(!edit?.target&&!String(m.content||"").trim())||!Number.isFinite(msgTime(m)))return {reason:"reply missing or empty"};
   if(extra.hiddenFromAI===true||extra.hiddenFromAICharacterIds?.length)return {reason:"reply is hidden"};
-  if(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done")return {reason:"reply already pictured"};
+  if(edit&&extra.likenessLocked)return {reason:"unlock the photo first"};
+  if(!edit&&(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done"))return {reason:"reply already pictured"};
   if(now-msgTime(m)<15000||extra.handyPicture?.state==="drawing")return {pending:true};
   return {reply:m};
 }
@@ -203,7 +204,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",photoActivity:this.photoActivity||null,pictureActions:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -233,8 +234,14 @@ export class Worker {
     });await this.heartbeat(ext,"paused (server owns automatic jobs)",{drainedRevision:c.revision,drainedAt:Date.now(),drainedToken:c.pauseToken||null});return;}
     const storageBytes=Buffer.byteLength(JSON.stringify(s));
     if(storageBytes>=850000){await this.heartbeat(ext,"storage near limit; new jobs paused",{storageBytes});return;}
-    const chats=scopeChats(await this.api.chats(),c);
-    if(!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
+    const allChats=await this.api.chats(), chats=scopeChats(allChats,c);
+    // Explicit one-shot actions never expand automatic polling or learning scope.
+    const manualChats=allChats.filter(chat=>{
+      if(!eligible(chat))return false;
+      if(c.scope==="all"||c.chatIds?.includes(chat.id))return true;
+      const r=s["serverManual/"+chat.id];
+      return r?.once===true&&["context","scene","variation"].includes(r.kind);
+    });
     if(!this.lastWasLearning&&Object.keys(s).some(k=>k.startsWith("serverLikeness/"))){
       const {processLikeness}=await import("./likeness-learning.mjs");
       this.lastWasLearning=await processLikeness(this,ext,s,c,chats,this.vision,this.visionFetcher);
@@ -243,7 +250,8 @@ export class Worker {
     this.lastWasLearning=false;
     let cfg;
     try{cfg=this.providers.validate(s.config||{});}catch(e){await this.heartbeat(ext,e.message);return;}
-    const manual=this.manualLast?null:manualRequest(s,chats,c.revision,Date.now(),this.lastManualId);
+    const manual=this.manualLast&&chats.length?null:manualRequest(s,manualChats,c.revision,Date.now(),this.lastManualId);
+    if(!manual&&!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
     if(manual)this.lastManualId=manual.req.id;
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
     const chat=manual?.chat||nextChat(chats,this.lastChatId);
@@ -279,20 +287,35 @@ export class Worker {
     if(manual?.expired){await finishManual("expired");return;}
     if(isSet&&previousSetFailure){await finishManual("set stopped: "+this.ledger.state.jobs[previousSetFailure].status);return;}
     if(isSet&&setIndex<0){await finishManual("set complete");return;}
-    const direct=retry||manual?.req.kind==="scene"||isSet;
+    const variation=manual?.req.kind==="variation";
+    const action=manual?.req.action;
+    if(variation&&(!["replace","regenerate"].includes(action)||!manual.req.target||
+       (action==="replace"&&manual.req.confirm!==true))){await finishManual("invalid picture selection");return;}
+    const edit=variation?{action,target:manual.req.target}:action==="append"&&["context","scene"].includes(manual?.req.kind)?{action}:null;
+    const direct=retry||manual?.req.kind==="scene"||isSet||variation;
     const cursor=this.ledger.state.cursors[chat.id];
     const since=Math.max(Number(c.enabledAt||Infinity),Number.isFinite(msgTime(cursor))?msgTime(cursor):0);
-    const sceneReply=direct&&!retry&&chat.mode!=="conversation";
+    const sceneReply=variation||(direct&&!retry&&chat.mode!=="conversation");
     const history=manual?{messages:direct&&!sceneReply?[]:await this.api.turns(chat.id,128),complete:true}:this.api.recentHistory?await this.api.recentHistory(chat.id,since):{messages:await this.api.turns(chat.id),complete:true};
     if(!history.complete){this.setBlocked(chat.id,"history exceeds catch-up limit");await this.heartbeat(ext,"history catch-up exceeds page limit; review chat "+String(chat.id).slice(-6));return;}
     this.setBlocked(chat.id,null);
     const turns=history.messages;
     const more=!manual&&continuation(s,chat,turns,this.ledger.state.jobs);
-    const selected=more?{reply:more.reply}:sceneReply?manualTarget(turns,manual.req.replyId):direct?{}:manual?manualTarget(turns,manual.req.replyId):nextReply(turns,c,chat.id,cursor);
+    const selected=more?{reply:more.reply}:direct&&!sceneReply?{}:manual?manualTarget(turns,manual.req.replyId,Date.now(),edit):nextReply(turns,c,chat.id,cursor);
     if(manual && selected.reason){await finishManual(selected.reason);return;}
     if(manual && selected.pending){await this.heartbeat(ext,"manual request waiting for reply to settle");return;}
     if(!manual && selected.advance)await this.ledger.cursor(chat.id,selected.advance);
     const latest=selected.reply;
+    if(variation){
+      const source=variantSource(parse(latest.extra)||{},edit.target,chat.id);
+      if(!source){await finishManual("selected photo changed or unavailable");return;}
+      if(manual.req.editedScene!==undefined){
+        const scene=manual.req.editedScene;
+        if(typeof scene!=="string"||!scene.trim()||scene.length>1800){await finishManual("invalid edited scene");return;}
+        source.scene=scene;
+      }
+      manual.req={...manual.req,...source};
+    }
     const context=latest?turns.slice(0,turns.findIndex(m=>m.id===latest.id)+1):turns;
     const daily=s.config.daily==="on"&&chat.mode==="conversation"?dailyKey(new Date()):null;
     const dayKey=daily?"daily/"+chat.id+"/"+daily:null;
@@ -307,9 +330,16 @@ export class Worker {
     const series=intent.total>1;
     const continuing=more||intent.follow;
     const sourceCurrent=async()=>photoIntent(await this.api.turns(chat.id,32),previous,true).source===intent.source;
-    // An explicit request may re-plan a reply skipped before image generation,
-    // but never replay a completed or ambiguous paid image request.
-    const id=retry?retryId:isSet?setIds[setIndex]:direct?jobKey("scene",chat.id,manual.req.id):reply?(manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?jobKey("manual",chat.id,reply.id):automaticId):!manual&&dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending?dailyId:null;
+    // Explicit alternatives are idempotent per click. Ordinary first attempts
+    // still share the automatic claim so concurrent checks cannot double bill.
+    let id;
+    if(edit)id=jobKey("picture-action",chat.id,manual.req.id);
+    else if(retry)id=retryId;
+    else if(isSet)id=setIds[setIndex];
+    else if(direct)id=jobKey("scene",chat.id,manual.req.id);
+    else if(reply)id=manual&&this.ledger.state.jobs[automaticId]?.status==="skipped"?
+      jobKey("manual",chat.id,reply.id,manual.req.id):automaticId;
+    else if(!manual&&dailyId&&!Object.hasOwn(this.ledger.state.jobs,dailyId)&&!selected.pending)id=dailyId;
     if(!id){await finishManual("no eligible reply");await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;}
     const current=await this.control(ext,c.revision);
     if(!current || current.serverRuntime.paused===true)return;
@@ -317,9 +347,9 @@ export class Worker {
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     const stateKey="state/"+chat.id;
     const stateOnly=!!(!manual&&reply&&!continuing&&!automaticEligible(context,chat.mode,s.config));
-    const world=!manual&&reply?await tracker(this.api,chat,reply,s.config):undefined;
+    const world=reply&&!direct?await tracker(this.api,chat,reply,s.config):undefined;
     const command=!manual&&reply&&wardrobeCommand(context);
-    if(command||world){
+    if(command||(!manual&&world)){
       const details=await this.api.chat(chat.id),members=parse(details.characterIds,[]);
       const roster=[];
       if(Array.isArray(members))for(const cid of members.slice(0,8)){
@@ -359,10 +389,14 @@ export class Worker {
       return !!now&&!now.serverRuntime.paused&&(!series||now.config.serverSets==="on")&&(!manual||(now["serverManual/"+chat.id]?.id===manual.req.id&&
         now["serverManualCancel/"+chat.id]?.id!==manual.req.id));
     };
-    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:retry?"retry":series?"auto-frame":isSet?"set-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(series?{frame,total:intent.total}:{}),...(isSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{})})) {
+    if(!await this.ledger.claim(id,{chat:chat.id,reply:reply?.id||null,kind:edit?edit.action:retry?"retry":series?"auto-frame":isSet?"set-frame":direct?"scene":manual?"manual":reply?"reply":"daily",accountingVersion:1,...(series?{frame,total:intent.total}:{}),...(isSet?{setId:manual.req.id,frame:setIndex+1,total:setIds.length}:{})})) {
       if(reply&&!manual&&!more)await this.ledger.cursor(chat.id,messageCursor(reply));
       await finishManual(this.ledger.state.jobs[id]?.status||"needs-review");return;
     }
+    const reportPhoto=phase=>{
+      this.photoActivity={chat:chat.id,id:id.slice(0,12),phase,at:Date.now(),revision:c.revision,
+        manual:!!manual,kind:this.ledger.state.jobs[id]?.kind};
+    };
     try {
       if(reply&&!manual&&!more)await this.ledger.cursor(chat.id,messageCursor(reply));
       const details=await this.api.chat(chat.id);
@@ -393,6 +427,7 @@ export class Worker {
           (spicy.refs===1||people.some(person=>!person.refs?.length))){
         await this.ledger.mark(id,"skipped",{stage:"pair needs two hearts and a multi-image editor"});return;
       }
+      if(!stateOnly)reportPhoto("planning");
       await this.heartbeat(ext,"planning ("+chats.length+" chats)");
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
@@ -404,7 +439,7 @@ export class Worker {
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
       let skipStage=stateOnly?"state update only":"no usable photo plan";
-      const options={capture,onSkip:reason=>{skipStage=reason;},
+      const options={capture,pov:s.config.pov===true,includeReply:edit?.action==="append"&&!direct?reply?.id:undefined,onSkip:reason=>{skipStage=reason;},
         frame:series?{index:frame,total:intent.total}:undefined,
         previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};
@@ -437,6 +472,7 @@ export class Worker {
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();
+      reportPhoto("generating");
       await this.heartbeat(ext,"generating image");
       const pictured=p.characterIds||[p.characterId];
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
@@ -486,6 +522,8 @@ export class Worker {
       }
       if(!await allowed()){await this.ledger.mark(id,"cancelled-after-generation");return;}
       await this.ledger.mark(id,"uploading");
+      reportPhoto("posting");
+      await this.heartbeat(ext,"posting photo").catch(()=>{});
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
       const solo=cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
       const feedback=solo?{solo:cast[0].id,editor:editorId(cfg),
@@ -497,14 +535,16 @@ export class Worker {
         // Gallery only. Never advance a cursor, update a wardrobe or post to chat.
         await this.ledger.mark(id,"done");
         await this.cleanupSpool(id);
+        reportPhoto("done");
         await this.heartbeat(ext,"portrait ready for review");
         return;
       }
       await this.ledger.mark(id,"delivering");
       const speaker=people.find(x=>x.id===p.characterId);
       if(!speaker)throw new Error("Unknown speaking character");
-      await this.api.deliver(chat,reply,speaker.owner||speaker.id,row,p.prompt,id,pictured,options.caption?p.text:"");
+      await this.api.deliver(chat,reply,speaker.owner||speaker.id,row,p.prompt,id,pictured,options.caption?p.text:"",edit);
       await this.ledger.mark(id,"done");
+      reportPhoto("done");
       this.resultAt=Date.now();this.resultChat=chat.id;
       this.results.delete(chat.id);this.results.set(chat.id,this.resultAt);
       while(this.results.size>64)this.results.delete(this.results.keys().next().value);
@@ -555,10 +595,15 @@ export class Worker {
       if(previous!=="done")await this.ledger.mark(id,"needs-review",{stage:previous||"unknown",httpStatus:e.status||null});
       else await this.ledger.mark(id,"done",{postDeliveryWarning:true,httpStatus:e.status||null});
       console.warn("Job needs review:",id.slice(0,12),previous||"unknown",e.status||e.name);
+      reportPhoto(previous==="done"?"done":"needs-review");
       await this.heartbeat(ext,"job needs review").catch(()=>{});
       // Back off on rate limiting / overload without replaying an ambiguous paid job.
       if(e.status===429||e.status===503)await sleep(60000);
     } finally {
+      if(!this.ledger.failed&&!stateOnly&&this.ledger.state.jobs[id]?.status!=="done"){
+        reportPhoto(this.ledger.state.jobs[id]?.status||"needs-review");
+        await this.heartbeat(ext,"monitoring "+chats.length+" chats").catch(()=>{});
+      }
       if(manual&&!this.ledger.failed){
         const status=this.ledger.state.jobs[id]?.status||"needs-review";
         if(isSet&&status==="done"){

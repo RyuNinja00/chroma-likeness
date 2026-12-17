@@ -4,6 +4,23 @@ export const parse = (x, fallback = {}) => {
   try { return JSON.parse(x); } catch { return fallback; }
 };
 export const enc = encodeURIComponent;
+// Keep the job marker with each attachment as well as the legacy message marker.
+function delivered(message,id,url) {
+  const e=parse(message.extra)||{};
+  return e.attachments?.some(a=>a.url===url&&(a.chromaServerJob||e.chromaServerJob)===id);
+}
+export function variantSource(extra,target,chatId){
+  const a=extra.attachments?.[target?.index];
+  if(!Number.isSafeInteger(target?.index)||target.index<0||!extra.chromaLikeness||extra.likenessLocked||
+     a?.type!=="image"||(!a.chromaServerJob&&a.name!=="Character picture")||!a.galleryId||a.galleryId!==target.galleryId||a.url!==target.url||
+     typeof a.url!=="string"||!a.url.startsWith("/api/gallery/file/"+enc(chatId)+"/")||
+     !/^[^/?#]+$/.test(a.url.split("/").at(-1))||a.url.split("/").length!==6||
+     typeof a.prompt!=="string"||!a.prompt.trim()||a.prompt.length>1800)return null;
+  const cast=a.likenessCast||extra.likenessCast;
+  if(!Array.isArray(cast)||!cast.length||cast.length>2||new Set(cast).size!==cast.length||
+      cast.some(id=>typeof id!=="string"||!id||id.length>512))return null;
+  return {scene:a.prompt,characterIds:cast};
+}
 export class HttpError extends Error {
   constructor(status, action) { super(action + " HTTP " + status); this.status = status; }
 }
@@ -111,25 +128,44 @@ export class Marinara {
     return this.request("/api/characters/"+enc(id)+"/gallery/upload","POST",form);
   }
   async deliveryConfirmed(chatId,jobId,url){
-    return Boolean(await this.findMessage(chatId,m=>parse(m.extra)?.chromaServerJob===jobId&&parse(m.extra)?.attachments?.some(a=>a.url===url)));
+    return Boolean(await this.findMessage(chatId,m=>delivered(m,jobId,url)));
   }
-  async deliver(chat, reply, person, row, prompt, jobId, pictured=[person], text="") {
-    const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt};
+  async deliver(chat, reply, person, row, prompt, jobId, pictured=[person], text="", edit=null) {
+    const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt,chromaServerJob:jobId,likenessCast:pictured};
     const extra = {chromaLikeness:true,likenessCast:pictured,chromaServerJob:jobId};
     const path = "/api/chats/" + enc(chat.id) + "/messages";
     const turns = await this.turns(chat.id,60);
-    if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId && parse(m.extra)?.attachments?.some(a=>a.url===row.url))) return;
-    if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId)) throw new Error("Conflicting delivery marker");
+    if (turns.some(m => delivered(m,jobId,row.url))) return;
+    if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId || parse(m.extra)?.attachments?.some(a=>a.chromaServerJob===jobId))) throw new Error("Conflicting delivery marker");
     if(await this.deliveryConfirmed(chat.id,jobId,row.url))return;
-    if (chat.mode !== "conversation" && reply) {
+    let post=true;
+    if ((chat.mode !== "conversation" || edit) && reply) {
       const target = turns.find(m => m.id === reply.id) || await this.findMessage(chat.id,m=>m.id===reply.id);
       if (!target) throw new Error("Target reply missing; picture retained in gallery");
       if(target.content!==reply.content||target.createdAt!==reply.createdAt||target.role!==reply.role||target.characterId!==reply.characterId)throw new Error("Target reply changed; picture retained in gallery");
       const old = parse(target.extra) || {};
       if (old.hiddenFromAI===true||old.hiddenFromAICharacterIds?.length)throw new Error("Target reply became hidden; picture retained in gallery");
-      if (old.attachments?.some(a=>a.type==="image")||["drawing","done"].includes(old.handyPicture?.state)) throw new Error("Reply already has an image or pending native image; picture retained in gallery");
-      await this.request(path + "/" + enc(target.id) + "/extra","PATCH",{...extra,attachments:[...(old.attachments || []),attachment]});
-    } else {
+      const before=parse(reply.extra)||{};
+      if(old.handyPicture?.state==="drawing"||(!edit&&(old.attachments?.some(a=>a.type==="image")||old.handyPicture?.state==="done")))
+        throw new Error("Reply already has an image or pending native image; picture retained in gallery");
+      if(edit){
+        if(!["append","regenerate","replace"].includes(edit.action)||old.likenessLocked||
+           JSON.stringify(old.attachments||[])!==JSON.stringify(before.attachments||[])||
+           (edit.action!=="append"&&(!variantSource(old,edit.target,chat.id)||
+            JSON.stringify(old.likenessCast)!==JSON.stringify(before.likenessCast))))
+          throw new Error("Picture changed during generation; new picture retained in gallery");
+      }
+      // Migrate the legacy single-image marker before overwriting message-level defaults.
+      const attachments=(old.attachments||[]).map(a=>a.type==="image"&&a.name==="Character picture"&&old.chromaLikeness&&!a.likenessCast?
+        {...a,likenessCast:old.likenessCast,chromaServerJob:old.chromaServerJob}:a);
+      if(edit?.action==="replace")attachments[edit.target.index]=attachment;
+      else attachments.push(attachment);
+      if(chat.mode!=="conversation"||edit?.action==="replace"){
+        post=false;
+        await this.request(path + "/" + enc(target.id) + "/extra","PATCH",{...extra,attachments});
+      }
+    }
+    if(post){
       await this.request(path,"POST",{role:"assistant",characterId:person,content:chat.mode==="conversation"&&typeof text==="string"?text.replace(/[\u0000-\u001f]/g," ").trim().slice(0,300):"",extra:{...extra,attachments:[attachment]}});
     }
     const confirmed = await this.deliveryConfirmed(chat.id,jobId,row.url);

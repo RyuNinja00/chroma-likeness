@@ -4,9 +4,26 @@
 
 The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling and ComfyUI](#shared-marinara-media-scheduling-and-comfyui) require a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
+## Manual picture controls
+
+Use client **4.5.1-server.28** with worker **0.6.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+
+| Action | Behavior |
+| --- | --- |
+| Picture the last reply | Plan from the reply even if it already has an image. Roleplay and Game append to that reply. Conversation posts separately. |
+| Regenerate or replace a picture | Choose a Chroma image from the latest reply by preview. Regenerate keeps both. Replace requires confirmation and updates just the selected attachment. Both reuse the saved scene and cast. |
+| Gallery pencil or inline pencil | Edit the scene and choose either Docker action on a matching Chroma picture within the latest 100 messages. The original browser redo remains a separate paid option requiring browser credentials. |
+| Queue scene on server | Submit a new scene with a chosen cast. An existing image no longer blocks another picture on a completed story reply. |
+
+Each Docker action can spend one text call and one image call. A request outside the automatic scope needs separate one-time confirmation. It never changes monitoring, and still respects pause, limits, quiet hours and native generation. Sets, portrait retries and learning retain their previous scope. Automatic processing still skips pictured replies.
+
+The original Gallery file is retained. The worker verifies the selected attachment, permissions, visibility, message and attachments before patching. Concurrent changes detected before the write stop delivery. Upstream read and PATCH are separate operations, so avoid simultaneous edits. Ambiguous writes require review. Never retry solely because the UI is slow.
+
+The open chat uses the existing floating camera, spinner and status toast. The worker publishes the phase, short job ID, chat ID, revision, kind and time without photo bytes, text or credentials. A fast job may finish between UI checks. View the Activity log after reopening. See [comparison with main](MAIN-COMPARISON.md).
+
 ## Docker companion settings
 
-Upgrade the worker and import client server.27. In **Chroma Likeness → Settings and diagnostics**, choose your writer and picture models as usual. The **Docker companion** controls appear above **Save settings**. They apply to all chats managed by this worker. The existing **Server-side automatic photos** section still controls monitoring, pause, resume and chat scope.
+Upgrade the worker and import client server.28. In **Chroma Likeness → Settings and diagnostics**, choose your writer and picture models as usual. The **Docker companion** controls appear above **Save settings**. They apply to all chats managed by this worker. The existing **Server-side automatic photos** section still controls monitoring, pause, resume and chat scope.
 
 | Setting | Behavior |
 | --- | --- |
@@ -29,7 +46,7 @@ The panel shows key locations without credentials. A reported key has not been a
 
 ## Context and continuity
 
-Import server.27, open **Chroma Likeness → Settings** and click **Save settings** after changing the options below. All three new switches default off. Each extra writer call uses the worker's job and text allowance. Each generated image also uses image allowance.
+Import server.28, open **Chroma Likeness → Settings** and click **Save settings** after changing the options below. All three new switches default off. Each extra writer call uses the worker's job and text allowance. Each generated image also uses image allowance.
 
 | Setting | When enabled |
 | --- | --- |
@@ -50,7 +67,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.27 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.28 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and ordinary non-sexual photos. Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
@@ -59,7 +76,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 
 ## Shared Marinara media scheduling and ComfyUI
 
-Version 0.5.1 supports **optional shared image execution**. The standard worker calls Venice, Runware or an explicitly enabled SpicyAPI image account directly. To share lanes, build a derived Marinara image and enable the worker overlay below. Stock Marinara exposes its queue inside the Node process. Its Gallery routes have chat, prompt and reference constraints. The small build-time change registers a consumer in the existing connections plugin. It opens no HTTP route and adds no service to the network.
+Version 0.6.0 supports **optional shared image execution**. The standard worker calls Venice, Runware or an explicitly enabled SpicyAPI image account directly. To share lanes, build a derived Marinara image and enable the worker overlay below. Stock Marinara exposes its queue inside the Node process. Its Gallery routes have chat, prompt and reference constraints. The small build-time change registers a consumer in the existing connections plugin. It opens no HTTP route and adds no service to the network.
 
 The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5). It uses internal APIs and needs a compatibility check when Engine changes. The build refuses an unrecognized plugin layout. Test on a staging copy first. Never mount the worker ledger or Docker socket into the Engine.
 
@@ -69,7 +86,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
 
    ```sh
    docker volume create chroma-media
-   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.5.1 server
+   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.6.0 server
    ```
 
 2. In the existing Marinara Compose project, use the derived image for the Engine service and merge the following entries into its existing configuration. Retain the current ports, storage, network, authentication and other settings. Use your actual service name. Run one Engine replica and one worker on the same Docker host, with matching node UID and write access to the private exchange volume. Only these two containers should have access.
@@ -77,7 +94,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
    ```yaml
    services:
      marinara:
-       image: marinara-chroma:0.5.1
+       image: marinara-chroma:0.6.0
        environment:
          CHROMA_SHARED_MEDIA: "1"
          CHROMA_COMFY_CONNECTION: "${CHROMA_COMFY_CONNECTION:-}"
@@ -221,7 +238,7 @@ Run from repo root: `node --test server/test/*.test.mjs`. The GitHub workflow ch
 
 ## Revision .4: manual contextual jobs and Runware
 
-- With native monitoring enabled, **Picture the last reply** submits a request through shared extension storage for the current completed reply. It remains queued after the browser is closed, expires after 30 minutes, and is restricted to the worker's chat scope. Request status is displayed in the server section. Every other scheduling tick is reserved for automatic work. The manual button may re-plan once if the automatic job was safely skipped, but does not retry an ambiguous paid job or add another image to an already pictured reply.
+- With native monitoring enabled, a manual request survives closing the browser and expires after 30 minutes. Every other scheduling tick is reserved for automatic work when a monitored chat is available. See [manual picture controls](#manual-picture-controls) for current scope and replacement behavior.
 - Runware is available using the existing provider/model settings or CHROMA_RUNWARE_KEY. The adapter matches the response task UUID, accepts only bounded inline image data and validates the image format. It does not fall back to alternate providers when a request is declined. Test the selected model's dimensions and reference-image capability before unattended use.
 - During long provider calls, the panel distinguishes an in-flight window from a confirmed recent heartbeat. This does not prove a stalled request is alive.
 - Shared storage uses upstream shallow read/merge/write patches, not a transactional compare-and-swap. One native worker per installation, one pending manual request per chat, and no simultaneous config changes during switching are recommended. Keep older client revisions closed. No full-feature parity claim: direct manual prompt generation, other providers, complete wardrobe workflows, animation and shared scheduling with Marinara remain to be implemented or verified.
@@ -386,9 +403,9 @@ If a command fails, inspect its exit code before using the output file. The comm
 
 Run `docker compose exec -T chroma-worker node volume-audit.mjs` to inspect persistent data without reading image contents or contacting Marinara/providers. The report includes ledger validity and size, maintenance counts, free space, recovery directory usage, missing files, size mismatches, orphaned files and temporary files. No file is deleted or repaired. It intentionally omits job identifiers, filenames, chat identifiers and notes. For a stable snapshot stop the worker and use `docker compose run --rm chroma-worker node volume-audit.mjs`; an active worker can change the ledger or files during the audit. A nonzero exit indicates an error finding, while warnings still require review. This checks file sizes only, not checksums or actual image content. Also corrected an escaped-dot filename matching error in the spool quota accounting: existing `.image` and `.image.tmp` files now count toward the quota. The standard status command now reports maintenance counts separately.
 
-## Native worker deployment bundle (0.5.1)
+## Native worker deployment bundle (0.6.0)
 
-The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.27. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
+The CI workflow produces and verifies a reproducible, checksummed **native-worker source bundle** on every push, then builds Docker from the extracted bundle. The run summary records the checksum. Artifact upload is optional: manually dispatch Server worker checks with publish_bundle enabled if your account has Actions storage available; successful publication provides a native-worker-source artifact (repository access required; 14-day retention). Routine pushes do not upload artifacts. If storage quota prevents publication, use the local packaging command below against the verified commit. This is source, not a prebuilt container image or a replacement extension ZIP. The matching client manifest at this milestone is 4.5.1-server.28. The archive uses only an explicit allowlist from the exact committed Git tree; no local .env, live data, browser files, old ZIPs or untracked files are included.
 
 To build the same bundle from a local clone:
 

@@ -77,3 +77,71 @@ test("delivery refuses changed target without posting",async()=>fixture("rolepla
  await assert.rejects(api.deliver({id:"a",mode:"roleplay"},old,"p",{id:"g",url:"/api/gallery/file/a/g.png"},"Garden","job"),/Target reply changed/);
  assert.equal(counts.post+counts.patch,0);
 }));
+
+function pictured(reply,shared,action){
+ const original={type:"image",name:"Character picture",galleryId:"first",url:"/api/gallery/file/a/first.png",prompt:"Garden portrait"};
+ Object.assign(reply.extra,{chromaLikeness:true,chromaServerJob:"old",likenessCast:["p"],attachments:[{type:"audio",url:"audio"},original]});
+ shared["serverManual/a"]={kind:"variation",id:"v",action,replyId:reply.id,at:Date.now(),revision:"r",confirm:action==="replace",
+   target:{index:1,galleryId:original.galleryId,url:original.url}};
+ return original;
+}
+for(const mode of ["roleplay","game","conversation"])for(const action of ["regenerate","replace"]){
+ test(mode+" "+action+" preserves unrelated media and does not repeat after replay",async()=>fixture(mode,async({worker,reply,api,shared,counts,messages})=>{
+  const original=pictured(reply,shared,action),req=shared["serverManual/a"];
+  if(mode==="conversation")reply.content="";
+  const phases=[],patch=api.patch.bind(api);
+  api.patch=async(e,p)=>{if(p.serverWorkerStatus)phases.push(p.serverWorkerStatus.photoActivity?.phase);return patch(e,p);};
+  await worker.tick();
+  assert.equal(shared["serverManualResult/a"].status,"done");
+  assert.deepEqual(phases,["planning","generating","posting","done"]);
+  assert.equal(reply.extra.tracker,"preserve");
+  assert.equal(reply.extra.attachments[0].type,"audio");
+  if(action==="replace"){
+    assert.equal(reply.extra.attachments.length,2);
+    assert.equal(reply.extra.attachments[1].galleryId,"g");
+    assert.equal(counts.post,0);
+  }else{
+    assert.equal(reply.extra.attachments[1].url,original.url);
+    assert.equal(messages.at(-1).extra.attachments.at(-1).galleryId,"g");
+    assert.equal(await api.deliveryConfirmed("a","old",original.url),true);
+  }
+  shared["serverManual/a"]=req;delete shared["serverManualResult/a"];
+  await worker.tick();await worker.tick();
+  assert.equal(counts.image,1);
+  assert.equal(counts.patch+counts.post,1);
+ }));
+}
+for(const failure of ["changed","unconfirmed","hidden","render","stale","locked"]){
+ test("replacement protects the original on "+failure,async()=>fixture("roleplay",async({worker,reply,shared,counts})=>{
+  const original=pictured(reply,shared,"replace");
+  if(failure==="stale")shared["serverManual/a"].target.index=0;
+  if(failure==="unconfirmed")shared["serverManual/a"].confirm=false;
+  if(failure==="hidden")reply.extra.hiddenFromAI=true;
+  if(failure==="locked")reply.extra.likenessLocked=true;
+  const render=worker.providers.image;
+  worker.providers.image=async()=>{
+    if(failure==="render")throw Error("failed");
+    if(failure==="changed")reply.extra.attachments.push({type:"video",url:"new"});
+    return render();
+  };
+  await worker.tick();
+  assert.equal(counts.patch+counts.post,0);
+  assert.equal(reply.extra.attachments[1],original);
+  if(!["changed","render"].includes(failure))assert.equal(counts.plan,0);
+  else assert.equal(shared["serverManualResult/a"].status,"needs-review");
+ }));
+}
+test("manual append includes the pictured reply once outside automatic scope",async()=>fixture("roleplay",async({worker,reply,shared,counts})=>{
+ pictured(reply,shared,"regenerate");
+ Object.assign(shared.serverRuntime,{scope:"selected",chatIds:["different"]});
+ const req=shared["serverManual/a"]={kind:"context",replyId:reply.id,id:"append",action:"append",revision:"r",at:Date.now()};
+ await worker.tick();assert.equal(counts.plan,0);
+ req.once=true;
+ worker.providers.plan=async(...args)=>{
+   assert.equal(args[1].at(-1).id,reply.id);assert.equal(args[9].includeReply,reply.id);
+   return {characterId:"p",prompt:"Garden"};
+ };
+ await worker.tick();await worker.tick();
+ assert.equal(counts.image,1);assert.equal(reply.extra.attachments.length,3);
+ assert.deepEqual(shared.serverRuntime.chatIds,["different"]);
+}));
