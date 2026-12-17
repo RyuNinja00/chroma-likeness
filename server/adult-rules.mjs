@@ -1,5 +1,6 @@
 // Picture rules shared with the browser release on main (extension.js: adultAnchor,
-// minorWords/mentionsMinor, ageSwaps/adultWording, heatRule). Keep them in step.
+// minorWords/mentionsMinor, ageSwaps/adultWording, heatRule, photoWords, photoActions/
+// takesPhoto). Keep them in step.
 // The writer pictures what the chat asks for at the user's chosen heat level; the
 // one hard line is that nobody pictured is ever a minor.
 
@@ -39,4 +40,38 @@ export function heatRule(level,mood){
     ?" Current mood: "+mood.level+"/10"+(mood.note?" ("+String(mood.note).slice(0,120)+")":"")+". Match the picture's intensity to that mood and let it build gradually; never go past the limit above."
     :"";
   return heatRules[heatLevel(level)]+moodText+" Every person pictured is an adult.";
+}
+
+// Did the user ask for a picture, or did anyone take one? Same tests as main's poll():
+// photoWords on the user's last message (within the last three turns) and takesPhoto()
+// on that message or the latest reply.
+const photoWords=/\b(photo|picture|pic|pics|selfie|snap|snaps|snapped|shot|camera|film|filming|record|polaroid|nudes?)\b|📸|📷/i;
+const photoActions=[
+  /\b(?:take|takes|took|taking|taken|snap|snaps|snapped|snapping|grab|grabs|grabbed|capture|captures|captured|capturing|shoot|shoots|shot|film|films|filmed|filming|record|records|recorded|recording|get|gets|got|getting)\b[^.!?\n]{0,40}?\b(?:photos?|pictures?|pics?|selfies?|snapshots?|photographs?|videos?|clips?|polaroids?)\b/gi,
+  /\b(?:photographs|photographed|photographing|snapshots? of)\b/gi,
+  /\b(?:shutter|camera)\s+(?:clicks?|clicked|snaps?|snapped|fires?|fired|whirs?|flashes|flashed)\b/gi,
+  /\bflash\s+(?:goes off|went off|fires|fired|pops|popped|bursts|burst)\b/gi,
+  /\b(?:points?|pointed|raises?|raised|lifts?|lifted|aims?|aimed|holds? up|held up)\s+(?:his|her|my|their|the|a|your)\s+(?:phone|camera)\b/gi,
+];
+const photoNegation=/\b(?:don['’]?t|do not|doesn['’]?t|does not|didn['’]?t|did not|never|no|won['’]?t|will not|can['’]?t|cannot|stop|without|refuses? to|instead of)\b[^.!?\n]{0,25}$/i;
+export function takesPhoto(text){
+  const t=String(text||"");
+  for(const re of photoActions){
+    for(const m of t.matchAll(re))if(!photoNegation.test(t.slice(Math.max(0,m.index-40),m.index)))return true;
+  }
+  return false;
+}
+// Unlike main, "don't send a photo" does not count as asking.
+function asksForPhoto(text){
+  const t=String(text||"");
+  for(const m of t.matchAll(new RegExp(photoWords.source,"gi")))if(!photoNegation.test(t.slice(Math.max(0,m.index-40),m.index)))return true;
+  return false;
+}
+export function photoCue(turns){
+  const rows=Array.isArray(turns)?turns:[];
+  const latest=rows.at(-1);
+  let at=-1;
+  for(let i=rows.length-1;i>=0;i--)if(rows[i]?.role==="user"){at=i;break;}
+  const user=at>=0&&at>=rows.length-3?String(rows[at].content||""):"";
+  return {asked:asksForPhoto(user),taken:takesPhoto(latest?.role==="user"?"":latest?.content)||takesPhoto(user)};
 }

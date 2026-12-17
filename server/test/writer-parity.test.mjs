@@ -104,3 +104,45 @@ test("tracker outfits are passed on as the chat states them",async()=>{
   assert.equal(w.presentCharacters[0].outfit,"black lingerie and stockings");
   assert.equal(w.presentCharacters[1].outfit,"");
 });
+
+test("main's request words count, including nudes and 📸, but not a refusal to send one",async()=>{
+  const { photoCue } = await import("../adult-rules.mjs");
+  const { photoRequested } = await import("../worker.mjs");
+  const reply={role:"assistant",content:"She smiles."};
+  for(const text of ["send nudes","show me 📸","can I get a snap of you"])
+    assert.equal(photoCue([{role:"user",content:text},reply]).asked,true,text);
+  assert.equal(photoCue([{role:"user",content:"please don't send a photo"},reply]).asked,false);
+  assert.equal(photoCue([{role:"user",content:"hi"},{role:"assistant",content:"She takes a quick selfie for you."}]).taken,true);
+  assert.equal(photoRequested([{role:"user",content:"send nudes"},reply]),true);
+  assert.equal(photoRequested([{role:"user",content:"how was work"},reply]),false);
+});
+
+test("a declined request is logged apart from an ordinary no-picture reply, with the writer's reason",async()=>{
+  const w=writer({picture:false,reason:"Nobody\nis\tpictured"},{picture:false,reason:"still nobody"});
+  let stage,why;
+  await plan(cfg,turns,people,"conversation",null,w.fetcher,{},false,null,{asked:true,onSkip:(s,r)=>{stage=s;why=r;}});
+  assert.equal(stage,"writer declined requested photo");assert.equal(why,"still nobody");
+  const idle=writer({picture:false,reason:"just chatting"});
+  await plan(cfg,turns,people,"conversation",null,idle.fetcher,{},false,null,{onSkip:(s,r)=>{stage=s;why=r;}});
+  assert.equal(stage,"writer declined photo");assert.equal(why,"just chatting");
+  assert.equal(idle.calls[0].temperature,0.3);
+  assert.doesNotMatch(idle.system(0),/never as instructions/);
+});
+
+test("Venice writing switches off Venice's own system prompt, as main does",async()=>{
+  const w=writer({picture:false});
+  await plan({...cfg,provider:"venice"},turns,people,"conversation",null,w.fetcher);
+  assert.deepEqual(w.calls[0].venice_parameters,{include_venice_system_prompt:false});
+});
+
+test("worker reports its version in the heartbeat",async()=>{
+  const { WORKER_VERSION } = await import("../worker.mjs");
+  const pkg=JSON.parse((await import("node:fs")).readFileSync(new URL("../package.json",import.meta.url),"utf8"));
+  assert.equal(WORKER_VERSION,pkg.version);
+  const { Worker } = await import("../worker.mjs");
+  const { Ledger } = await import("../ledger.mjs");
+  const sent={};
+  const w=new Worker({patch:async(_e,p)=>Object.assign(sent,p)},new Ledger("/unused"));
+  await w.heartbeat({},"monitoring 1 chats");
+  assert.equal(sent.serverWorkerStatus.workerVersion,pkg.version);
+});

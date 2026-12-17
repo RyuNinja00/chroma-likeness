@@ -156,7 +156,7 @@ function logStep(message, level = "info", timestamp = Date.now()) {
 }
 // Recent worker snapshots are newest first. Only copy known fields into the exportable log.
 const workerStates = new Set("claimed planning generating rendered uploading uploaded delivering done skipped cancelled cancelled-after-generation gallery-only needs-review".split(" "));
-const workerStages = new Set([...workerStates, "writer declined photo", "state update only", "prompt rejected by validation",
+const workerStages = new Set([...workerStates, "writer declined photo", "writer declined requested photo", "state update only", "prompt rejected by validation",
   "no usable photo plan", "no character selected", "cast not in chat", "ineligible portrait", "heart changed",
   "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
   "Marinara generation restarted", "conversation changed", "recovered shared image"]);
@@ -179,13 +179,27 @@ function recordWorkerJobs(status) {
     const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","append","regenerate","replace"].includes(j.kind)?j.kind:"job";
     const stage=workerStages.has(j.stage)?j.stage:j.status==="skipped"?"reason unavailable":"";
     const http=Number.isInteger(j.httpStatus)&&j.httpStatus>=100&&j.httpStatus<=599?" · HTTP "+j.httpStatus:"";
-    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http;
+    // The writer’s own few words on why it declined (worker 0.6.2+), shown as plain text.
+    const why=typeof j.writerReason==="string"?j.writerReason.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,120):"";
+    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"");
     workerEvents.add(key);
     if(workerEvents.size>400)workerEvents.delete(workerEvents.values().next().value);
     if(logLines.some(l=>l.msg===msg))continue;
     const level=j.status==="needs-review"?"error":/^(skipped|cancelled|gallery-only)/.test(j.status)?"warn":"info";
     logStep(msg,level,j.at);
   }
+}
+// Which worker is answering (0.6.2+ reports it): lets you confirm an Unraid upgrade took effect.
+let loggedWorkerVersion = "";
+function workerVersionOf(status) {
+  return typeof status?.workerVersion==="string"&&/^[0-9A-Za-z.+-]{1,32}$/.test(status.workerVersion)?status.workerVersion:"before 0.6.2";
+}
+function logWorkerVersion(status) {
+  if(status?.runtime!=="node")return;
+  const version=workerVersionOf(status);
+  if(version===loggedWorkerVersion)return;
+  loggedWorkerVersion=version;
+  logStep("Docker worker version "+version+(version==="before 0.6.2"?" (update the Docker worker to get the latest picture fixes)":""));
 }
 function logText() {
   return logLines.map((l) => new Date(l.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + (l.level === "error" ? " ✖ " : l.level === "warn" ? " ⚠ " : "   ") + l.msg).join("\n");
@@ -196,7 +210,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.28";
+const manifestVersion = "4.5.1-server.29";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -7555,6 +7569,7 @@ async function serverModeGate() {
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   showPhotoActivity(fresh);
+  logWorkerVersion(status);
   recordWorkerJobs(status);
   choosePicture.hidden=!control.enabled;
   scopeSelect.parentElement.hidden=smartButton.hidden=!!control.enabled;
@@ -7564,7 +7579,7 @@ async function serverModeGate() {
   const recent = status.runtime === "node" && age >= 0 && age < 120000;
   const inFlight = status.runtime === "node" && age >= 0 && Number(status.busyUntil || 0) > now;
   serverModeLine.textContent = active
-    ? "Server mode: " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : inFlight ? (status.mode || "working") + " (last update stale; request may still be in flight)" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
+    ? "Server mode (worker " + workerVersionOf(status) + "): " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : inFlight ? (status.mode || "working") + " (last update stale; request may still be in flight)" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
     : "Browser mode" + (recent ? " · native worker standing by" : "");
   serverPauseButton.textContent=control.paused?"Resume server jobs":"Pause server jobs (finish current job)";
   serverPauseButton.disabled=!active;

@@ -6,6 +6,9 @@ import { Marinara, parse, variantSource } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readFileSync } from "node:fs";
+import { photoCue } from "./adult-rules.mjs";
+export const WORKER_VERSION=(()=>{try{return String(JSON.parse(readFileSync(new URL("./package.json",import.meta.url),"utf8")).version||"unknown").slice(0,32);}catch{return "unknown";}})();
 import { MEDIA_DIR, ready, exchange, takeResult, acknowledge } from "./media-exchange.mjs";
 import { PhotoSpool } from "./recovery.mjs";
 import { pathToFileURL } from "node:url";
@@ -87,8 +90,12 @@ export function manualTarget(turns,id,now=Date.now(),edit=null) {
   if(now-msgTime(m)<15000||extra.handyPicture?.state==="drawing")return {pending:true};
   return {reply:m};
 }
+// Main's request tests (adult-rules.mjs photoCue: photo words such as pic, nudes or 📸 in
+// your last message, or a photo taken in it or the latest reply), plus the earlier check
+// for a photo mentioned in either of the last two turns.
 export function photoRequested(turns) {
-  return turns.slice(-2).some(t=>{
+  const cue=photoCue(turns);
+  return cue.asked||cue.taken||turns.slice(-2).some(t=>{
     const text=String(t.content||"");
     if(/\b(?:do not|don't|don’t|never|no|without)\b[^.!?\n]{0,35}\b(?:photo|picture|selfie|snapshot|pic)s?\b/i.test(text))return false;
     return /\b(?:photo|picture|selfie|snapshot|pic|photograph)s?\b/i.test(text) || /\b(?:camera|shutter)\s+(?:clicks?|clicked|snaps?|snapped|fires?|fired)\b/i.test(text);
@@ -204,7 +211,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",photoActivity:this.photoActivity||null,pictureActions:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -438,8 +445,8 @@ export class Worker {
         isSet?manual.req.scenes[setIndex]:manual?.req.scene;
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
-      let skipStage=stateOnly?"state update only":"no usable photo plan";
-      const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&!direct?reply?.id:undefined,onSkip:reason=>{skipStage=reason;},
+      let skipStage=stateOnly?"state update only":"no usable photo plan",writerReason="";
+      const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&!direct?reply?.id:undefined,onSkip:(reason,why)=>{skipStage=reason;writerReason=why||"";},
         frame:series?{index:frame,total:intent.total}:undefined,
         previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry};
@@ -468,7 +475,7 @@ export class Worker {
         if(Object.keys(patch).length)await this.api.patch(ext,patch);
         await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
       }
-      if(!p||p.picture===false||stateOnly){await this.ledger.mark(id,"skipped",{stage:skipStage});return;}
+      if(!p||p.picture===false||stateOnly){await this.ledger.mark(id,"skipped",{stage:skipStage,...(writerReason?{writerReason}:{})});console.log("Skipped "+id.slice(0,12)+": "+skipStage+(writerReason?" ("+writerReason+")":""));return;}
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();
