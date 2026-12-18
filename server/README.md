@@ -6,7 +6,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 ## Manual picture controls
 
-Use client **4.5.1-server.31** with worker **0.8.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.31** with worker **0.8.1**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |

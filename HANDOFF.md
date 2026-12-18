@@ -1,6 +1,31 @@
 # Chroma Likeness server development handoff
 
-Updated December 18, 2026 · Client **4.5.1-server.31** · Native worker **0.8.0**
+Updated December 18, 2026 · Client **4.5.1-server.31** · Native worker **0.8.1**
+
+## Docker install and extension settings, verified (0.8.1)
+
+`scripts/docker-e2e/run.sh` checks the install with real Docker. It runs `mock-marinara.mjs` (Basic login, extension storage, one chat), the real extension in Chrome (`browser.py`), and the real installer. `--standin` builds a local `node:22-bookworm-slim` from the host's Node 22 when Docker Hub is unreachable (as in Claude's workspace). `E2E_INSTALLER=releases/Chroma-Unraid.sh` tests the portable installer instead.
+
+The run checks that:
+- keys, models and settings saved in the extension land in storage;
+- the installer builds the image, the preflight passes and the worker starts (read-only, uid 1000, no secrets in Docker's config);
+- the worker reports the saved revision and the key locations;
+- the worker resolves the extension's keys, models, negative prompt and Heat;
+- a change saved in the extension is applied and confirmed in the panel;
+- an update (Enter for everything) keeps the worker's data;
+- `manage.sh keys` adds a Docker key, which takes precedence;
+- `manage.sh check` passes.
+
+Both installers pass. **The real base image wasn't pulled here**, so the official `node:22-bookworm-slim` with `apt-get install util-linux` is untested in this run.
+
+Fixed along the way:
+- The worker now uses the **SpicyAPI key saved in the extension**. Before, it was ignored on purpose; a Docker key still wins.
+- SpicyAPI can be the writing provider.
+- Settings → explicit scenes applies on the worker (`explicitRequest()`, `filtersExplicit()`).
+- `doctor.mjs` explains what to do when nothing was saved yet.
+- UNRAID.md: the repo is public, so no token is needed; the no-Git route uses codeload. Both routes were tried here.
+
+Still not on the worker: OpenUncensored pictures, direct ComfyUI (shared mode only), and the age-guard settings (the worker uses the adult anchor and refuses minors).
 
 ## Migration parity, part 2 (0.8.0 / server.31, stacked on part 1)
 
