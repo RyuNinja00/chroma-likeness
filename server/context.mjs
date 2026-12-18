@@ -52,8 +52,17 @@ export function sceneState(before,people,updates={},world){
 export function wardrobeCommand(turns){
   const [user,answer]=visible(turns).slice(-2);
   if(user?.role!=="user"||!answer||answer.role==="user")return;
-  const match=clip(user.content,500).match(/^(?:please\s+)?(?:(wear|put on|change into)\s+(?:the )?|(?:save|remember) (?:this|that|your|the current) (?:look|outfit) as )["“]?([^"”\n.!?]{1,60})["”]?[.!]?$/i);
+  const line=clip(user.content,500).replace(/\s+(?:please|pls)\s*([.!]*)$/i,"$1").trim();
+  const match=line.match(/^(?:please\s+)?(?:(wear|put on|change into)\s+(?:the |your )?|(?:save|remember|keep) (?:this|that|it|your|the current)(?: (?:look|outfit))? as |(?:call|name) (?:this|that) (?:look|outfit) )["“]?([^"”\n.!?]{1,60}?)["”]?(?: (?:outfit|look))?[.!]?$/i);
   if(match&&match[2].trim())return {action:match[1]?"wear":"save",title:match[2].trim(),speaker:answer.characterId};
+  // Untitled saves, as main understood them: "Add this to your wardrobe", "save this outfit".
+  if(/^(?:please\s+)?(?:(?:add|put|save) (?:this|that|it|this outfit|that outfit|this look|that look|what you(?:'|’)re wearing|your outfit) (?:to|in) (?:your|the) (?:wardrobe|closet)|(?:save|keep|remember) (?:this|that|your) (?:outfit|look))[.!]*$/i.test(line))
+    return {action:"save",title:"",speaker:answer.characterId};
+}
+// A short title for an untitled save, from the outfit's own words.
+function outfitTitle(outfit){
+  const words=clip(outfit,200).replace(/[,.;:].*$/,"").split(/\s+/).filter(Boolean).slice(0,5).join(" ");
+  return words?words[0].toUpperCase()+words.slice(1):"Saved outfit";
 }
 export async function applyCommand(api,cmd,people,state,allowed){
   const options=people.filter(p=>!p.group&&(!cmd.speaker||p.id===cmd.speaker));
@@ -62,6 +71,11 @@ export async function applyCommand(api,cmd,people,state,allowed){
   const card=await api.character(owner);
   const {closetPatch}=await import("./wardrobe.mjs");
   const {map}=closetPatch(card,id);
+  if(cmd.action==="save"&&!cmd.title){
+    const same=Object.entries(map).find(([k,v])=>/^o[a-z0-9]+$/i.test(k)&&normalize(v?.outfit)===normalize(state.outfits?.[id]));
+    if(same)return {...state,outfitKeys:{...state.outfitKeys,[id]:same[0]}};
+    cmd={...cmd,title:outfitTitle(state.outfits?.[id])};
+  }
   const matches=Object.entries(map).filter(([k,v])=>/^o[a-z0-9]+$/i.test(k)&&normalize(v?.title)===normalize(cmd.title));
   let key,item;
   if(cmd.action==="wear"&&matches.length===1)[key,item]=matches[0];
@@ -103,7 +117,13 @@ export function prepareLooks(people,settings){
     const fingerprint=jobKey(p.name,p.appearance);
     const key="nativeLook/"+(guess?"guess/":"card/")+p.id;
     const saved=settings[key];
-    if(saved?.fingerprint===fingerprint&&ordinary(saved.text))p.appearance=saved.text;
+    const valid=saved?.fingerprint===fingerprint&&ordinary(saved.text);
+    // One appearance memory for both runtimes: the extension's saved look (including
+    // "Regenerate imagined appearance") wins when it is newer than the worker's own.
+    const browser=settings[(guess?"appearanceGuess/":"appearanceExtract/")+p.id];
+    const browserText=typeof browser?.text==="string"&&browser.text.trim().length>=4&&!mentionsMinor(browser.text)?clip(browser.text.trim(),1400):"";
+    if(browserText&&(!valid||Number(browser.at||0)>Number(saved.at||0))){p.appearance=browserText;p.lookSource="extension";}
+    else if(valid)p.appearance=saved.text;
     else p.extract={key,fingerprint,mode:guess?"imagine":"extract"};
   }
 }
@@ -112,7 +132,7 @@ export function rememberLooks(people,looks,fresh){
   for(const p of people){
     const value=looks?.[p.id],x=p.extract;
     if(!x||!ordinary(value)||fresh[x.key]?.fingerprint===x.fingerprint)continue;
-    patch[x.key]={fingerprint:x.fingerprint,text:value.trim()};
+    patch[x.key]={fingerprint:x.fingerprint,text:value.trim(),at:Date.now()};
     p.appearance=value.trim();
   }
   return patch;

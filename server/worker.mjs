@@ -85,6 +85,7 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
       if((kind==="scene"?(typeof req.scene!=="string"||!req.scene.trim()||req.scene.length>1800):!validSet(req))||
          !Array.isArray(req.characterIds)||req.characterIds.length<1||req.characterIds.length>2||
          new Set(req.characterIds).size!==req.characterIds.length||
+         (req.outfitKey!==undefined&&(kind!=="scene"||typeof req.outfitKey!=="string"||!/^o[a-z0-9]{1,40}$/i.test(req.outfitKey)))||
          req.characterIds.some(id=>typeof id!=="string"||!id||id.length>512))continue;
     }else continue;
     if(!Number.isFinite(req.at)||req.at>now+60000)continue;
@@ -499,6 +500,12 @@ export class Worker {
       const p=plannedFrame?{...structuredClone(plannedFrame),text:setIndex===0?setPlan.caption||"":""}:
         await this.providers.plan(cfg,direct&&!planningSet?[]:context,people,chat.mode,manual||reply?null:daily,undefined,retry?{}:s[stateKey]||{},Boolean(manual),direct?{scene,characterIds:manual.req.characterIds}:null,options);
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
+      // "Picture her in it": the chosen saved outfit is worn, whatever the writer suggested.
+      if(direct&&manual.req.outfitKey&&p&&p.picture!==false&&!p.set){
+        const person=people[0],item=person?.closet?.find(x=>x.key===manual.req.outfitKey);
+        if(!item){await this.ledger.mark(id,"skipped",{stage:"saved outfit missing"});return;}
+        p.outfits={...p.outfits,[person.id]:item.outfit};p.outfitKeys={...p.outfitKeys,[person.id]:item.key};delete p.changeOutfit;
+      }
       if(continuing&&p&&p.picture!==false){
         const target=p.characterIds||[p.characterId];
         if(previous.cast?.length!==target.length||target.some(x=>!previous.cast.includes(x))){
@@ -573,6 +580,17 @@ export class Worker {
       if(spicy){
         cfg={...cfg,jobId:id,allowed:async()=>!reservedTime(this.quiet)&&await allowed()};
       }
+      // Recovery retries (shorter prompt after a length error, uncensored model after a
+      // refusal) are second paid image calls: reserved, recorded and stopped by pause.
+      cfg={...cfg,promptLimits:this.ledger.state.promptLimits||{},onImageRetry:async plan=>{
+        if(plan.reason==="prompt length")this.ledger.state.promptLimits={...(this.ledger.state.promptLimits||{}),[plan.request.provider+"|"+plan.model]:plan.limit};
+        if(this.usage().image>=this.providerLimits.image||reservedTime(this.quiet)||!await allowed()){await this.ledger.save();return false;}
+        const job=this.ledger.state.jobs[id];
+        await this.ledger.mark(id,"generating",{imageRetrySubmittedAt:[...(Array.isArray(job?.imageRetrySubmittedAt)?job.imageRetrySubmittedAt:[]),Date.now()],
+          imageRecovery:plan.reason+(plan.reason==="refusal"?" → "+plan.model:" → "+plan.limit+" characters")});
+        console.log("Image retry "+id.slice(0,12)+": "+plan.reason);
+        return true;
+      }};
       if(series||intent.follow){
         if(!await sourceCurrent()){
           await this.ledger.mark(id,"cancelled",{stage:"conversation changed"});return;

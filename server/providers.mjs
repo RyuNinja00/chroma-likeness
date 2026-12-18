@@ -42,7 +42,43 @@ export function validate(config, env=process.env) {
   }
   if(!textKey||!writer||(!shared&&!imageKey)||!models?.gen)throw new Error("Save explicit models and configure provider keys (server environment or extension)");
   // The current client retired new locked-photo generation; ignore stale legacy lock settings.
-  return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto"};
+  return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto",
+    negative:config.negative===undefined?defaultNegative:clean(String(config.negative),1500)};
+}
+// The extension's default negative prompt (Settings → Negative prompt), sent to models that take one.
+export const defaultNegative="extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, malformed anatomy, mutated body, distorted face, unnatural proportions, duplicate person, cloned face, blurry, watermark, text, logo, child, underage";
+// Venice models with a negative-prompt input, as in the extension's veniceKnown list.
+const veniceNegative=new Set(["lustify-v8","lustify-v7","chroma"]);
+// As on main: one retry after a content refusal, on the provider's uncensored model.
+const veniceFallback={edit:"qwen-edit-uncensored",gen:"lustify-v8"};
+const refusalWords=/content[ _-]?(?:policy|filter|moderation|safety|violation|review)|moderat(?:ion|ed)|sensitive (?:content|image)|safety (?:check|system|filter|policy)|nsfw|not allowed|prohibited|declined/i;
+// "at most 1500 characters", "maxLength: 1500", "exceeds 1500 chars", "max 1500".
+export function lengthLimitFrom(text){
+  const t=String(text||"");
+  if(!/prompt|length|characters?|chars?|too long/i.test(t))return 0;
+  const m=t.match(/(?:at most|maximum(?: of)?|max(?:Length)?|exceeds|no more than|up to|limit(?: of| is)?)\W{0,4}(\d{2,5})/i)||t.match(/(\d{2,5})\s*(?:characters|chars)/i);
+  const n=m?Number(m[1]):0;
+  return n>=50&&n<=20000?n:0;
+}
+function clipPrompt(text,limit){
+  if(text.length<=limit)return text;
+  const cut=text.slice(0,Math.max(1,limit-1));
+  const at=cut.lastIndexOf(" ");
+  return (at>limit*0.6?cut.slice(0,at):cut).replace(/[\s,;:]+$/,"");
+}
+// What to try after a failed image call: a shorter prompt after a length error, or the
+// uncensored model after a refusal. Returns null when nothing safe can be retried.
+export function imageRecovery(cfg,p,person,request,error){
+  if(cfg.imageProvider!=="venice")return null;
+  const detail=String(error?.message||"")+" "+String(error?.detail||"");
+  const limit=error?.status===400||error?.status===422?lengthLimitFrom(detail):0;
+  if(limit&&limit<request.prompt.length)return {reason:"prompt length",limit,model:request.model,request:{...request,prompt:clipPrompt(request.prompt,limit)}};
+  const refused=/Provider declined image/.test(detail)||((error?.status===400||error?.status===422)&&refusalWords.test(String(error?.detail||"")));
+  if(!refused)return null;
+  const editing=request.references.length>0,fallback=veniceFallback[editing?"edit":"gen"];
+  if(!fallback||fallback===request.model)return null;
+  const next=imageRequest({...cfg,[editing?"edit":"gen"]:fallback},p,person);
+  return {reason:"refusal",model:fallback,request:next};
 }
 export const traitKeys=["face","eyes","nose","hair","skin","build"];
 const clean=(x,n)=>typeof x==="string"?x.trim().slice(0,n):"";
@@ -176,7 +212,13 @@ export async function boundedBody(response,maxBytes){
 async function boundedJson(response,maxBytes){return JSON.parse((await boundedBody(response,maxBytes)).toString("utf8"));}
 async function send(url,key,body,fetcher,timeout=120000) {
   const r=await fetcher(url,{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json"},body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(timeout)});
-  if(!r.ok) throw new HttpError(r.status,"Provider");
+  if(!r.ok){
+    // Keep a short piece of the provider's error text: it says whether a prompt was too
+    // long or refused. Never logged with credentials; the key is only in the request.
+    const e=new HttpError(r.status,"Provider");
+    try{e.detail=(await boundedBody(r,8192)).toString("utf8").replace(/\s+/g," ").slice(0,600);}catch{}
+    throw e;
+  }
   return r;
 }
 // The operator explicitly opts into image analysis independently from writing.
@@ -272,7 +314,8 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
         memory,tracker:options.tracker,frame:options.frame,previousPhoto:options.previousPhoto,
         characters:people.map(({id,name,appearance,traits,confidence,closet,group,extract})=>({id,name,appearance,traits,confidence,group,lookMode:extract?.mode,
           outfit:state.outfits?.[id]||"",wardrobeKey:state.outfitKeys?.[id]||null,
-          wardrobe:(closet||[]).slice(0,8).map(({key,title,outfit})=>({key,title,outfit:outfit.slice(0,240)}))})),recent})}
+          // The worn outfit first, then up to 15 more, so larger wardrobes stay usable by name.
+          wardrobe:(closet||[]).slice().sort((a,b)=>(b.key===state.outfitKeys?.[id])-(a.key===state.outfitKeys?.[id])).slice(0,16).map(({key,title,outfit})=>({key,title,outfit:outfit.slice(0,200)}))})),recent})}
     ]
   },fetcher);
   const read=async r=>{
@@ -405,14 +448,25 @@ export function imageRequest(cfg,p,person) {
 }
 export async function image(cfg,p,person,fetcher=fetch){
   if(cfg.shared)throw Error("Shared media must go through Marinara");
-  const request=imageRequest(cfg,p,person);
+  let request=imageRequest(cfg,p,person);
   if(cfg.imageProvider==="spicyapi"){
     const {renderSpicy}=await import("./spicy-api.mjs");
     return renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed});
   }
-  return renderImage(request,cfg.imageKey,fetcher);
+  // A limit learned from an earlier length error is applied before the first attempt.
+  const learned=Number(cfg.promptLimits?.[request.provider+"|"+request.model]);
+  if(learned>0&&request.prompt.length>learned)request={...request,prompt:clipPrompt(request.prompt,learned)};
+  const negative=request.references.length?"":cfg.negative;
+  try{return await renderImage(request,cfg.imageKey,fetcher,negative);}
+  catch(e){
+    const plan=imageRecovery(cfg,p,person,request,e);
+    // The retry is a second paid image call: the worker reserves and records it first.
+    if(!plan||await cfg.onImageRetry?.(plan)===false)throw e;
+    const r=await renderImage(plan.request,cfg.imageKey,fetcher,plan.request.references.length?"":cfg.negative);
+    return {...r,recovered:plan.reason};
+  }
 }
-export async function renderImage({provider,model,ratio,width,height,prompt,references},key,fetcher=fetch){
+export async function renderImage({provider,model,ratio,width,height,prompt,references},key,fetcher=fetch,negative=""){
   const editing=references.length>0;
   if(provider==="runware"){
     const taskUUID=randomUUID();
@@ -429,7 +483,7 @@ export async function renderImage({provider,model,ratio,width,height,prompt,refe
   if(provider!=="venice")throw Error("Unsupported adapter");
   // As on main: safe_mode stays off, or Venice blurs adult pictures. The prompt carries the adult anchor.
   const body=editing?{modelId:model,prompt,images:references,aspect_ratio:ratio,output_format:"png",safe_mode:false}
-    :{model,prompt,width,height,format:"png",safe_mode:false};
+    :{model,prompt,width,height,format:"png",safe_mode:false,...(negative&&veniceNegative.has(model)?{negative_prompt:negative}:{})};
   const r=await send(imageRoot+(editing?"multi-edit":"generate"),key,body,fetcher,360000);
   if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw new Error("Provider declined image");
   let blob;

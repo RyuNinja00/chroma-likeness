@@ -3640,7 +3640,7 @@ button(serverSection, "Disable server monitoring (return to browser)", async () 
   note("Server monitoring disabled. Re-enable contextual photos in this browser if needed.");
 });
 const likenessRoute=label(serverSection,"Gallery likeness ratings for this session",node("select"));
-options(likenessRoute,[["browser","Existing gallery behavior"],["worker","Learn on server from solo worker photos"]]);
+options(likenessRoute,[["auto","Automatic · on the server for solo server photos, otherwise in this browser"],["browser","Always in this browser"],["worker","Always on the server (solo server photos only)"]]);
 const likenessReceipt=node("small");
 serverSection.append(node("small","Server ratings compare the heart with a new solo worker photo. Confirm each comparison. The worker can finish after you close this tab."),likenessReceipt);
 let lastLikenessReceipt="";
@@ -4189,7 +4189,8 @@ button(settings, "Regenerate imagined appearance for selected character", async 
   config.appearanceMode = "guess";
   try { await appearanceFor(c); }
   finally { config.appearanceMode = oldMode; }
-  note("Regenerated and saved " + c.name + "'s imagined appearance. The original character card is unchanged.");
+  await flushServer();
+  note("Regenerated and saved " + c.name + "’s imagined appearance. The Docker worker uses it from its next picture. The original character card is unchanged.");
 });
 const photoTextSelect = label(settings, "Chat (Conversation) · a short message from her with each photo (so she remembers what she sent and why)", node("select"));
 options(photoTextSelect, [["on", "On"], ["off", "Off · photo only"]]);
@@ -5728,9 +5729,38 @@ function outfitButton(parent, title, fn, tip = "") {
   parent.append(b);
   return b;
 }
+// Queue one scene on the Docker worker (latest reply in Roleplay/Game). Extra fields
+// such as outfitKey travel with the request.
+async function queueServerScene(shared, id, c, scene, extra = {}) {
+  const permission = picturePermission(shared, id);
+  if (!permission) return false;
+  let replyId, action;
+  if (await chatArena(id) !== "conversation") {
+    const latest = (await recentTurns(id)).at(-1);
+    const e = checkPhotoReply(latest);
+    if (!latest.content?.trim()) throw Error("Wait for a completed reply.");
+    if (isPictured(e)) action = "append";
+    replyId = latest.id;
+  }
+  if (chatId !== id) throw Error("Chat changed. Try again.");
+  const req = { id: uid(), kind: "scene", scene: scene.slice(0, 1800), characterIds: [c.id], ...permission, at: Date.now(), ...(action ? { action } : {}), ...(replyId ? { replyId } : {}), ...extra };
+  await serverStore.patch({ ["serverManual/" + id]: req });
+  dockerProgress(id, "📷 Photo queued…", 30000);
+  logStep("Docker · scene request queued" + (extra.outfitKey ? " (saved outfit)" : ""));
+  serverModeLine.textContent = "Scene request queued on server.";
+  return true;
+}
 async function pictureOutfit(id, item) {
   const c = cards.find((x) => x.id === id);
   if (!chatId || !c) throw Error("Select a chat with this character first.");
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) {
+    if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later to picture a saved outfit on the server.");
+    await saveSceneState(chatId, { outfits: { [id]: item.outfit }, outfitKeys: { [id]: item.key } });
+    await flushServer();
+    const queued = await queueServerScene(shared, chatId, c, c.name + " standing full-length, showing off the whole outfit: " + item.outfit, { outfitKey: item.key });
+    return queued ? "Queued on the server: " + c.name + " in " + (item.title || "the outfit") + " (1 text + 1 image call)." : "Not queued.";
+  }
   const ref = await cardReference(id);
   await saveSceneState(chatId, { outfits: { [id]: item.outfit }, outfitKeys: { [id]: item.key } });
   const ctx = await pictureContext(chatId, [c]);
@@ -7331,7 +7361,15 @@ async function rate(row,direction,id=characterSelect.value) {
   if(!ref)throw Error("Heart a reference for this character first.");
   const path=imgPath(row.url);if(!path)throw Error("Unsupported image address.");
   if(path===ref.url)throw Error("Rate a follow-up picture against this reference.");
-  if(likenessRoute.value==="worker"&&ref.votes?.[path]?.direction!==direction)
+  // Automatic: a solo photo the worker made with this heart is learned on the server,
+  // like the browser release learned from its own photos. Anything else stays here.
+  let route=likenessRoute.value;
+  if(route==="auto"){
+    const shared=serverStore&&await serverStore.get().catch(()=>null),control=shared?.serverRuntime;
+    const entry=shared?.["photos/"+id]?.find(x=>x.path===path&&x.chat===chatId);
+    route=control?.enabled&&!control.paused&&shared.serverWorkerStatus?.likenessLearning&&entry?.learnId&&entry.anchorRevision===ref.revision?"worker":"browser";
+  }
+  if(route==="worker"&&ref.votes?.[path]?.direction!==direction)
     return queueLikeness(id,ref,path,direction);
   if(ref.votes?.[path]?.direction===direction){
     await updateReference(id,ref,r=>{const votes={...r.votes};delete votes[path];return {...r,votes};});
@@ -7704,6 +7742,8 @@ async function serverModeGate() {
       if(complete&&lastLikenessReceipt!==receipt.id){
         lastLikenessReceipt=receipt.id;
         refCache.delete(vote.person);
+        // As in the browser release, a saved rating keeps Marinara’s shared look in step.
+        if(receipt.status==="saved")autoShare(vote.person).catch(()=>{});
         if(receipt.status==="saved"&&panel.open&&characterSelect.value===vote.person)paint().catch(()=>{});
       }
     }
