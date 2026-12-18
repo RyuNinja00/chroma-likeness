@@ -42,6 +42,19 @@ test("explicit save and wear operate on one speaker and never replace an item",a
  assert.equal(cmd("Do not wear winter"),undefined);
  assert.equal(await applyCommand(api,{action:"wear",title:"Winter"},[person,{id:"q"}],before,enabled),before);
 });
+test("main's wardrobe phrases: untitled saves, “wear your”, “please”",async()=>{
+ const map={},api={character:async()=>({id:"p",data:{extensions:{chromaLikenessCloset:map}}}),request:async(_,m,b)=>Object.assign(map,b.data.extensions.chromaLikenessCloset)};
+ const cmd=text=>wardrobeCommand([user(text),reply]);
+ for(const text of ["Add this to your wardrobe","add that outfit to your closet!","Save this outfit please","Keep this look"])assert.deepEqual(cmd(text),{action:"save",title:"",speaker:reply.characterId},text);
+ assert.equal(cmd("Wear your Winter outfit").title,"Winter");
+ assert.equal(cmd("Save it as Date night please").title,"Date night");
+ assert.equal(cmd("I like what you're wearing"),undefined);
+ const state=await applyCommand(api,cmd("Add this to your wardrobe"),[person],{outfits:{p:"Red silk dress, black heels"}},enabled);
+ const [key,item]=Object.entries(map)[0];
+ assert.equal(item.title,"Red silk dress");assert.equal(item.outfit,"Red silk dress, black heels");assert.equal(state.outfitKeys.p,key);
+ const again=await applyCommand(api,cmd("Add this to your wardrobe"),[person],{outfits:{p:"Red silk dress, black heels"}},enabled);
+ assert.equal(Object.keys(map).length,1,"the same outfit is not saved twice");assert.equal(again.outfitKeys.p,key);
+});
 test("discovery requires distinct visible speaker labels, a valid host and no suppression",async()=>{
  const ext={},api={character:async()=>({data:{extensions:ext}}),request:async(_,m,b)=>Object.assign(ext,b.data.extensions)};
  const add=(rows,config={})=>discover(api,config,{id:"chat"},[person],rows,[{host:"p",name:"Tess"}],enabled);
@@ -133,4 +146,19 @@ test("follow-ups recognise four photos and main's “More!”",()=>{
   assert.equal(request(t("send me four photos"),null,true).total,4);
   for(const u of ["More!","more please","one more","more pics"])assert.equal(request(t(u),{cast:["p"]},true).follow,true,u);
   assert.deepEqual(request(t("no more"),{cast:["p"]},true),{});
+});
+test("Regenerate imagined appearance in the extension reaches the worker",()=>{
+  const p={id:"p",name:"Pat",appearance:"Card text"};
+  const s={config:{appearanceMode:"guess"},"nativeLook/guess/p":{fingerprint:"stale",text:"Old worker look"}};
+  const a={...p};prepareLooks([a],s);assert.ok(a.extract,"no shared look yet");
+  s["appearanceGuess/p"]={fingerprint:"x",text:"Freshly imagined: copper hair, freckles",at:Date.now()};
+  const b={...p};prepareLooks([b],s);assert.equal(b.appearance,"Freshly imagined: copper hair, freckles");assert.equal(b.extract,undefined);
+  Object.assign(s,rememberLooks([{...p,extract:{key:"nativeLook/guess/p",fingerprint:"f"}}],{p:"Newer worker look"},s));
+  s["nativeLook/guess/p"].at=Date.now()+1000;
+  const c={...p};prepareLooks([c],s);
+  assert.equal(c.appearance,"Freshly imagined: copper hair, freckles","a stale-fingerprint worker look never beats the shared one");
+  const e={...p};prepareLooks([e],{config:{appearanceMode:"guess"},"appearanceGuess/p":{text:"Shared look",at:1},"nativeLook/guess/p":{fingerprint:e.extract?.fingerprint,text:"x"}});
+  const valid={...p};prepareLooks([valid],{config:{appearanceMode:"guess"}});
+  const newer={...p};prepareLooks([newer],{config:{appearanceMode:"guess"},"appearanceGuess/p":{text:"Shared look",at:1},"nativeLook/guess/p":{fingerprint:valid.extract.fingerprint,text:"Newer worker look",at:5}});
+  assert.equal(newer.appearance,"Newer worker look","a newer, valid worker look wins");
 });

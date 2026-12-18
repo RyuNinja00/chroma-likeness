@@ -71,7 +71,8 @@ export async function renderSpicy({model,prompt,references,ratio},key,fetcher=fe
       if(asset&&!asset.pending&&asset.url){
         const result=await request(storageUrl(asset.url),{method:"GET"},90000);
         const bytes=await boundedBody(result,30*1024*1024);
-        return {model,blob:await checkedImage(new Blob([bytes],{type:"image/png"}))};
+        const cost=Number(task.cost);
+        return {model,blob:await checkedImage(new Blob([bytes],{type:"image/png"})),...(Number.isFinite(cost)&&cost>=0&&cost<100?{cost}:{})};
       }
       if(!asset?.pending)throw Error("SpicyAPI returned no result");
     }else if(!["queued","running"].includes(task.state))

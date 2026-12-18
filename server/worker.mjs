@@ -21,6 +21,18 @@ export function nextChat(chats,lastId){
   const ordered=chats.slice().sort((a,b)=>String(a.id)<String(b.id)?-1:String(a.id)>String(b.id)?1:0);
   return ordered.find(c=>String(c.id)>String(lastId||""))||ordered[0]||null;
 }
+// With many monitored chats, visit chats that changed since their last visit first
+// (in stable ID order), so a new reply isn't stuck behind a full rotation. Every
+// fourth pick still follows the plain rotation, so quiet chats (daily photos,
+// settling replies) are never starved.
+export const activityOf=c=>{const t=Date.parse(c?.updatedAt||c?.lastMessageAt||c?.updated_at||"");return Number.isFinite(t)?t:null;};
+export function pickChat(chats,lastId,seen,turn){
+  if(turn%4!==3){
+    const changed=chats.filter(c=>{const t=activityOf(c);return t!==null&&seen.get(c.id)!==t;});
+    if(changed.length)return nextChat(changed,lastId);
+  }
+  return nextChat(chats,lastId);
+}
 export function candidate(turns,control,chatId,cursor) {
   const m=turns.at(-1);
   if(!m || !m.id || m.role==="user" || !String(m.content||"").trim())return null;
@@ -85,6 +97,8 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
       if((kind==="scene"?(typeof req.scene!=="string"||!req.scene.trim()||req.scene.length>1800):!validSet(req))||
          !Array.isArray(req.characterIds)||req.characterIds.length<1||req.characterIds.length>2||
          new Set(req.characterIds).size!==req.characterIds.length||
+         (req.outfitKey!==undefined&&(kind!=="scene"||typeof req.outfitKey!=="string"||!/^o[a-z0-9]{1,40}$/i.test(req.outfitKey)))||
+         (req.follow!==undefined&&(kind!=="scene"||typeof req.follow?.path!=="string"||!req.follow.path.startsWith("/api/gallery/file/"+chat.id+"/")||req.follow.path.length>400||/\.\.|[?#\\]/.test(req.follow.path)||typeof req.follow.caption!=="string"||req.follow.caption.length>600))||
          req.characterIds.some(id=>typeof id!=="string"||!id||id.length>512))continue;
     }else continue;
     if(!Number.isFinite(req.at)||req.at>now+60000)continue;
@@ -233,7 +247,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -288,8 +302,9 @@ export class Worker {
     if(!manual&&!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
     if(manual)this.lastManualId=manual.req.id;
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
-    const chat=manual?.chat||nextChat(chats,this.lastChatId);
-    if(!manual)this.lastChatId=chat.id;
+    this.chatSeen??=new Map();this.chatTurn=(this.chatTurn||0)+1;
+    const chat=manual?.chat||pickChat(chats,this.lastChatId,this.chatSeen,this.chatTurn);
+    if(!manual){this.lastChatId=chat.id;const t=activityOf(chat);if(t!==null)this.chatSeen.set(chat.id,t);}
     const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
     if(!manual&&chat.mode!=="conversation"&&parse(chat.metadata)?.sceneOriginChatId){
       await syncScene(this.api,ext,s,chats,chat,this.ledger,active);
@@ -347,6 +362,8 @@ export class Worker {
     const selected=more?{reply:more.reply}:direct&&!sceneReply?{}:manual?manualTarget(turns,manual.req.replyId,Date.now(),edit):nextReply(turns,c,chat.id,cursor);
     if(manual && selected.reason){await finishManual(selected.reason);return;}
     if(manual && selected.pending){await this.heartbeat(ext,"manual request waiting for reply to settle");return;}
+    // A reply that is still settling keeps its chat at the front of the queue.
+    if(!manual&&selected.pending)this.chatSeen.delete(chat.id);
     if(!manual && selected.advance)await this.ledger.cursor(chat.id,selected.advance);
     const latest=selected.reply;
     if(variation){
@@ -493,12 +510,18 @@ export class Worker {
           return true;
         },
         frame:series?{index:frame,total:intent.total}:undefined,
-        previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
+        previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:manual?.req.follow?{cast:manual.req.characterIds,scene:manual.req.follow.caption}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry,
         ...(planningSet?{set:{count:setIds.length,scenes:manual.req.scenes,premise:manual.req.premise,dare:manual.req.dare}}:{})};
       const p=plannedFrame?{...structuredClone(plannedFrame),text:setIndex===0?setPlan.caption||"":""}:
         await this.providers.plan(cfg,direct&&!planningSet?[]:context,people,chat.mode,manual||reply?null:daily,undefined,retry?{}:s[stateKey]||{},Boolean(manual),direct?{scene,characterIds:manual.req.characterIds}:null,options);
       if(!await allowed()){await this.ledger.mark(id,"cancelled");return;}
+      // "Picture her in it": the chosen saved outfit is worn, whatever the writer suggested.
+      if(direct&&manual.req.outfitKey&&p&&p.picture!==false&&!p.set){
+        const person=people[0],item=person?.closet?.find(x=>x.key===manual.req.outfitKey);
+        if(!item){await this.ledger.mark(id,"skipped",{stage:"saved outfit missing"});return;}
+        p.outfits={...p.outfits,[person.id]:item.outfit};p.outfitKeys={...p.outfitKeys,[person.id]:item.key};delete p.changeOutfit;
+      }
       if(continuing&&p&&p.picture!==false){
         const target=p.characterIds||[p.characterId];
         if(previous.cast?.length!==target.length||target.some(x=>!previous.cast.includes(x))){
@@ -539,6 +562,16 @@ export class Worker {
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x||x.group))throw new Error("Unknown planned character");
+      // "Another 📸", as on main: the picked photo is a reference, so its place, light and
+      // outfit carry over. It never counts as a likeness view for learning.
+      let followed=false;
+      if(manual?.req.follow&&cast.length===1&&(cfg.edit||cfg.imageProvider==="comfyui")){
+        const room=spicy?spicy.refs:3,data=(cast[0].refs?.length||0)<room?await this.frameReference(manual.req.follow.path).catch(()=>null):null;
+        if(data){
+          cast[0]={...cast[0],refs:[...(cast[0].refs||[]),data]};followed=true;
+          p.prompt+=" Continue from the "+(cast[0].refs.length>1?"last ":"")+"reference photo: the same place, light and outfit, one step bolder, in a new pose and framing.";
+        }
+      }
       // As on main: without a heart, the set's first photo is the reference for the rest,
       // so every frame shows the same person, place and outfit.
       if(plannedFrame&&setIndex>0&&cast.length===1&&!cast[0].refs?.length&&(cfg.edit||cfg.imageProvider==="comfyui")){
@@ -573,6 +606,17 @@ export class Worker {
       if(spicy){
         cfg={...cfg,jobId:id,allowed:async()=>!reservedTime(this.quiet)&&await allowed()};
       }
+      // Recovery retries (shorter prompt after a length error, uncensored model after a
+      // refusal) are second paid image calls: reserved, recorded and stopped by pause.
+      cfg={...cfg,promptLimits:this.ledger.state.promptLimits||{},onImageRetry:async plan=>{
+        if(plan.reason==="prompt length")this.ledger.state.promptLimits={...(this.ledger.state.promptLimits||{}),[plan.request.provider+"|"+plan.model]:plan.limit};
+        if(this.usage().image>=this.providerLimits.image||reservedTime(this.quiet)||!await allowed()){await this.ledger.save();return false;}
+        const job=this.ledger.state.jobs[id];
+        await this.ledger.mark(id,"generating",{imageRetrySubmittedAt:[...(Array.isArray(job?.imageRetrySubmittedAt)?job.imageRetrySubmittedAt:[]),Date.now()],
+          imageRecovery:plan.reason+(plan.reason==="refusal"?" → "+plan.model:" → "+plan.limit+" characters")});
+        console.log("Image retry "+id.slice(0,12)+": "+plan.reason);
+        return true;
+      }};
       if(series||intent.follow){
         if(!await sourceCurrent()){
           await this.ledger.mark(id,"cancelled",{stage:"conversation changed"});return;
@@ -596,11 +640,11 @@ export class Worker {
       reportPhoto("posting");
       await this.heartbeat(ext,"posting photo").catch(()=>{});
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
-      const solo=cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
+      const solo=!followed&&cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
       const feedback=solo?{solo:cast[0].id,editor:editorId(cfg),
         angles:cast[0].refs.slice(1,Math.min(3,spicy?.refs??3)).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
         imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
-      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback});
+      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback,...(typeof result.cost==="number"?{cost:result.cost}:{})});
       if(!await allowed()||((series||intent.follow)&&!await sourceCurrent())){await this.ledger.mark(id,"gallery-only");return;}
       if(retry){
         // Gallery only. Never advance a cursor, update a wardrobe or post to chat.
@@ -687,7 +731,9 @@ export class Worker {
         else if(planningSet){const job=this.ledger.state.jobs[id];await finishManual("set stopped: "+(status==="skipped"&&job?.stage||status)).catch(()=>{});}
         else if(isSet&&status==="done"){
           const shared=await this.api.storage(ext).catch(()=>null);
-          if(shared?.["serverManual/"+chat.id]?.id===manual.req.id)await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now()}}).catch(()=>{});
+          // The set's total provider cost so far, where the provider reports one.
+          const costs=setIds.map(x=>this.ledger.state.jobs[x]?.cost).filter(x=>typeof x==="number");
+          if(shared?.["serverManual/"+chat.id]?.id===manual.req.id)await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now(),...(costs.length?{cost:Math.round(costs.reduce((a,b)=>a+b,0)*10000)/10000}:{})}}).catch(()=>{});
           if(setIndex===setIds.length-1)await finishManual("set complete").catch(()=>{});
         }else await finishManual(isSet?"set stopped: "+status:status).catch(()=>{});
       }

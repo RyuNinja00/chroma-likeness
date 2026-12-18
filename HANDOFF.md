@@ -1,6 +1,21 @@
 # Chroma Likeness server development handoff
 
-Updated December 18, 2026 · Client **4.5.1-server.30** · Native worker **0.7.0**
+Updated December 18, 2026 · Client **4.5.1-server.31** · Native worker **0.8.0**
+
+## Migration parity, part 2 (0.8.0 / server.31, stacked on part 1)
+
+Branch `fix/migration-parity-2`, PR into `fix/migration-parity-1` (merge #38 first, then retarget to `server-side`).
+
+- **Likeness (group 5):** `prepareLooks()` in `context.mjs` prefers the extension's `appearanceGuess/`/`appearanceExtract/` entry when it is newer than the worker's `nativeLook/` (now stamped `at`). This fixes Regenerate imagined appearance doing nothing on Docker. `likenessRoute` defaults to `auto` (server for solo server photos with `learnId` and the current anchor revision). A saved server rating calls `autoShare()`.
+- **Wardrobe (group 3):** `wardrobeCommand()` understands untitled saves and more phrasings; `applyCommand()` titles untitled saves with `outfitTitle()` and reuses an identical outfit. `pictureOutfit()` queues a scene with `outfitKey`; the worker forces that closet item after planning (`saved outfit missing` stage otherwise). Wardrobe list to the writer: 16, worn first.
+- **Generation (group 4):** `validate()` returns `negative` (extension default when unset); Venice generate sends `negative_prompt` for Lustify/Chroma. `send()` keeps up to 600 characters of a provider's error text as `detail`. `image()` applies learned `promptLimits` and, via `imageRecovery()`, retries once after a Venice length error or refusal; the worker's `cfg.onImageRetry` reserves and records it (`imageRetrySubmittedAt`, `imageRecovery`).
+- **Gallery (group 6):** `anotherShot()` queues a scene with `follow:{path,caption}`; the worker passes it as `previousPhoto` and appends the photo as a reference (`frameReference()`), excluding the job from likeness learning. Costs: `spicy-api.mjs` and Runware return `cost`; jobs keep it, `serverSetProgress` totals it, `recent()` exposes `cost` and `recovery`, and the client logs both. The chat marker shows "Photo n of N" during a set.
+- **Scheduling (group 7):** `pickChat()` visits chats whose `updatedAt`/`lastMessageAt` changed since their last visit first, every fourth turn plain rotation; a settling reply keeps its chat dirty.
+- Heartbeat adds `sceneFollow:1`; the client requires it for Another and Picture her in it.
+
+**Checks:** 305 server tests pass (new: `image-recovery`, plus additions to `context`, `wardrobe-sets`, `photo-set-ui`, `cast`). Extension and browser tests give the same results as before. **Not tested live:** real Venice error bodies (the length and refusal texts are matched by pattern), whether Marinara's chat list has `updatedAt`, the follow reference on SpicyAPI editors, and costs from real providers.
+
+**Still open:** Surprise me and Draft from recent chat use the browser writer (gated); outfit thumbnails and the preferred outfit picture still aren't sent as native clothing references (the server keeps its own approval step on purpose); split thumbs/learning/undo histories; first-heart description needs browser vision; Animate and Unlock are browser-only; no SpicyAPI/Runware refusal recovery (their errors aren't descriptive); no OpenUncensored or SpicyAPI writing on the worker; dares typed in a contextual chat aren't recognised as sets; the worn-outfit edit bug from the audit wasn't reproduced.
 
 ## Migration parity, part 1 (0.7.0 / server.30)
 

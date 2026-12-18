@@ -6,7 +6,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 ## Manual picture controls
 
-Use client **4.5.1-server.30** with worker **0.7.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.31** with worker **0.8.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -15,6 +15,18 @@ Use client **4.5.1-server.30** with worker **0.7.0**. The worker advertises supp
 | Gallery pencil or inline pencil | Edit the scene and choose either Docker action on a matching Chroma picture within the latest 100 messages. The original browser redo remains a separate paid option requiring browser credentials. |
 | Queue scene on server | Submit a new scene with a chosen cast. An existing image no longer blocks another picture on a completed story reply. |
 | Generate a photo set (server mode: Queue photo set on server) | 2–4 photos in Conversation, Roleplay or Game. Leave the shot list empty to plan from the scene field or the recent chat, or type 2–4 shots, one per line. One writer call plans the whole set (same people, place and light, each photo a little bolder), then each frame is one image call. Roleplay and Game frames attach to the latest reply; Conversation frames join the first photo’s message. Without a heart, frames 2+ use the first photo as their reference. **Send dare** queues a 3-photo set that answers the dare, with her caption on the first photo. Needs worker 0.7.0. |
+
+| Picture her in it (outfit folder) | Queues a full-length scene that wears that saved outfit, whatever the writer suggests. Needs worker 0.8.0. |
+| Another 📸 (photo card or chat toolbar) | Queues the next shot, one step bolder: the plan continues the picked photo and the photo itself is sent as a reference when the editor has room. It is never used as a likeness view for learning. Needs worker 0.8.0. |
+
+## Parity details (0.8.0)
+
+- **Appearance:** the worker uses the extension’s saved look (`appearanceGuess/` for AI-imagined, `appearanceExtract/` for card extraction) when it is newer than its own, so **Regenerate imagined appearance** now changes server pictures.
+- **Likeness ratings:** **Gallery likeness ratings** defaults to Automatic: solo server photos made with the current heart are learned on the server, everything else in the browser. A saved server rating updates Marinara’s shared look when sharing is on.
+- **Wardrobe phrases:** “Save this outfit as Winter”, “Save it as Date night please”, “Wear your Winter outfit”, and untitled “Add this to your wardrobe”, “save this outfit” or “keep this look” (titled from the outfit, never saved twice). The writer sees up to 16 saved outfits, the worn one first.
+- **Pictures:** Settings → Negative prompt reaches Venice models that take one (Lustify, Chroma). A Venice length error is retried once with a prompt that fits, and the limit is remembered (ledger `promptLimits`). A Venice refusal is retried once on Qwen Edit Uncensored (edits) or Lustify v8 (new pictures). Each retry is reserved against the image allowance, recorded (`imageRetrySubmittedAt`) and skipped while paused.
+- **Costs:** SpicyAPI and Runware costs are recorded per job and totalled per set. The Activity log shows the cost and any retry; the server line shows the set total.
+- **Many chats:** chats whose last activity changed are visited first; every fourth turn follows the plain rotation so quiet chats are still checked.
 
 ## Spending controls and server tests (0.7.0)
 
@@ -87,7 +99,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.30 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.31 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
