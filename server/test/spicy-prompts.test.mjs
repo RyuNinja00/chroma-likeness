@@ -280,12 +280,46 @@ test("a failed FLUX.2 Pro task falls back once to Seedream 5.5; cancellations an
   const cfg=validate({...config,models:{gen:"black-forest-labs/flux-2-pro/text-to-image",edit:flux}},{CHROMA_SPICYAPI_KEY:"k"});
   const cast={...person,refs:["data:image/png;base64,AA"]},p={prompt:"All people shown are adults. "+detailed,ratio:"3:4"};
   const req=imageRequest(cfg,p,cast);
-  const plan=fluxFallback(cfg,p,cast,req,Error("SpicyAPI task did not complete"));
+  const failed=Object.assign(Error("SpicyAPI task did not complete (failed, CONTENT_POLICY)"),{taskFailed:true});
+  const plan=fluxFallback(cfg,p,cast,req,failed);
   assert.equal(plan.request.model,five);assert.match(plan.request.prompt,/Leave out text/,"the retry uses Seedream's own wording");
+  assert.ok(fluxFallback(cfg,p,cast,req,Object.assign(Error("SpicyAPI HTTP 422"),{status:422,submission:true})),"a refused submission falls back");
   assert.equal(fluxFallback(cfg,p,cast,req,Object.assign(Error("x"),{cancelled:true})),null);
   assert.equal(fluxFallback(cfg,p,cast,req,Error("SpicyAPI timed out")),null);
   const seed=validate({...config,models:{...config.models,edit:five}},{CHROMA_SPICYAPI_KEY:"k"});
-  assert.equal(fluxFallback(seed,p,cast,imageRequest(seed,p,cast),Error("SpicyAPI task did not complete")),null,"only FLUX.2 falls back");
+  assert.equal(fluxFallback(seed,p,cast,imageRequest(seed,p,cast),failed),null,"only FLUX.2 falls back");
+});
+test("0.9.1: FLUX.2 falls back only on a refusal, never on a bad key, no balance, a rate limit or a failed download",async()=>{
+  const {fluxFallback}=await import("../providers.mjs");
+  const cfg=validate({...config,models:{gen:"black-forest-labs/flux-2-pro/text-to-image",edit:flux}},{CHROMA_SPICYAPI_KEY:"k"});
+  const cast={...person,refs:["data:image/png;base64,AA"]},p={prompt:"All people shown are adults. "+detailed,ratio:"3:4"};
+  const req=imageRequest(cfg,p,cast);
+  for(const status of [401,402,403,429,500,503])
+    assert.equal(fluxFallback(cfg,p,cast,req,Object.assign(Error("SpicyAPI HTTP "+status),{status,submission:true})),null,"HTTP "+status);
+  assert.equal(fluxFallback(cfg,p,cast,req,Object.assign(Error("SpicyAPI HTTP 400"),{status:400,afterRender:true})),null,"the first picture was already paid for");
+  assert.equal(fluxFallback(cfg,p,cast,req,Error("SpicyAPI rejected request")),null);
+  assert.equal(fluxFallback(cfg,p,cast,req,Error("SpicyAPI task did not complete")),null,"an untagged error (0.9.0 retried every failure)");
+});
+test("0.9.1: a failed task keeps SpicyAPI's state and code; a failed download is marked as after the render",async()=>{
+  const failing={...mockApi({fail:true})};
+  const inner=failing.fetch;
+  failing.fetch=async(url,opts)=>{const r=await inner(url,opts);
+    if(new URL(url).pathname.endsWith("/recordInfo"))return Response.json({code:200,data:{taskId:"job_1",state:"failed",errorCode:"CONTENT_POLICY",errorMessage:"flagged by moderation"}});
+    return r;};
+  const e=await renderSpicy({model:pro,prompt:scene,references:[data]},"server-key",failing.fetch,{wait:async()=>{}}).catch(x=>x);
+  assert.match(e.message,/did not complete \(failed, CONTENT_POLICY\)/);assert.equal(e.taskFailed,true);assert.equal(e.detail,"flagged by moderation");
+  const download=mockApi({instant:true}),plain=download.fetch;
+  download.fetch=async(url,opts)=>new URL(url).hostname==="cdn.spicyapi.ai"?new Response("no",{status:403}):plain(url,opts);
+  const d=await renderSpicy({model:pro,prompt:scene,references:[data]},"server-key",download.fetch,{wait:async()=>{}}).catch(x=>x);
+  assert.equal(d.status,403);assert.equal(d.afterRender,true);assert.ok(!d.submission);
+});
+test("0.9.1: the picked photo for Another is labelled as the photo to continue, not as another angle",()=>{
+  const cfg=worker(five);
+  const out=imageRequest(cfg,{prompt:"All people shown are adults. "+scene,ratio:"3:4",followPhoto:true},{...person,refs:["heart","angle","picked"]});
+  assert.deepEqual(out.references,["heart","angle","picked"]);
+  assert.match(out.prompt,/Image 2 is another angle/);
+  assert.match(out.prompt,/Image 3 is the previous photo: continue its place, light and outfit/);
+  assert.doesNotMatch(imageRequest(cfg,{prompt:scene,ratio:"3:4"},{...person,refs:["heart","angle"]}).prompt,/previous photo/);
 });
 test("the extension builds the same FLUX.2 Pro edit prompt and sizes the writer's scene from the profile",async()=>{
   const c=client();

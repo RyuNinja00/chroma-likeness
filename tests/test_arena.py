@@ -178,7 +178,8 @@ async def main():
         await page.goto("http://localhost:7860/")
         await page.wait_for_timeout(1200)
         out = lambda: page.locator("#chroma-likeness-panel output").inner_text()
-        sel = lambda t: page.locator("#chroma-likeness-panel label", has_text=t).locator("select")
+        # A label's text includes its options ("Selected target chat only"), so match case-sensitively.
+        sel = lambda t: page.locator("#chroma-likeness-panel label", has_text=re.compile(re.escape(t))).locator("select")
         inp = lambda t: page.locator("#chroma-likeness-panel label", has_text=t).locator("input")
         btn = lambda t: page.locator("#chroma-likeness-panel button", has_text=t)
         async def click(t, wait=1500):

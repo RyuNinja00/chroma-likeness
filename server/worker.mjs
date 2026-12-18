@@ -153,6 +153,11 @@ export function dailyKey(date) {
 }
 export {budgetLimit,providerLimits,quietHours,reservedTime};
 export const pollDelay=failures=>scheduledDelay(failures);
+// What went wrong, in at most 160 plain characters, with anything that looks like a key removed.
+export function failureText(e){
+  const text=[e?.message,e?.detail].filter(x=>typeof x==="string"&&x.trim()).join(": ");
+  return text.replace(/[\u0000-\u001f\u007f]+/g," ").replace(/\b(bearer|key|token|secret|password)\b[\s=:]+\S+/gi,"$1 …").replace(/\s+/g," ").trim().slice(0,160);
+}
 export class Worker {
   constructor(api,ledger,providers={validate,profile,plan,image},limit=budgetLimit(process.env.MAX_JOBS_PER_24H)) {
     this.mediaDir=MEDIA_DIR;
@@ -566,9 +571,12 @@ export class Worker {
       // outfit carry over. It never counts as a likeness view for learning.
       let followed=false;
       if(manual?.req.follow&&cast.length===1&&(cfg.edit||cfg.imageProvider==="comfyui")){
-        const room=spicy?spicy.refs:3,data=(cast[0].refs?.length||0)<room?await this.frameReference(manual.req.follow.path).catch(()=>null):null;
+        // Requests send at most 3 pictures of one person (spicyRequest/imageRequest cut there).
+        // The picked photo is what was asked for, so it replaces the last extra heart rather
+        // than being cut off the end (before 0.9.1 a heart with two extras lost it).
+        const room=Math.min(3,spicy?spicy.refs:3),data=room>1?await this.frameReference(manual.req.follow.path).catch(()=>null):null;
         if(data){
-          cast[0]={...cast[0],refs:[...(cast[0].refs||[]),data]};followed=true;
+          cast[0]={...cast[0],refs:[...(cast[0].refs||[]).slice(0,room-1),data]};followed=true;p.followPhoto=true;
           p.prompt+=" Continue from the "+(cast[0].refs.length>1?"last ":"")+"reference photo: the same place, light and outfit, one step bolder, in a new pose and framing.";
         }
       }
@@ -713,9 +721,12 @@ export class Worker {
       // No automatic retries of ambiguous paid submissions or writes.
       const previous=this.ledger.state.jobs[id]?.status;
       if(e.cancelled&&previous==="generating"){await this.ledger.mark(id,"cancelled");return;}
-      if(previous!=="done")await this.ledger.mark(id,"needs-review",{stage:previous||"unknown",httpStatus:e.status||null});
+      // A short, plain reason for the Activity log (worker 0.9.1+): before, only the step was kept,
+      // so "needs review" never said what went wrong.
+      const error=failureText(e);
+      if(previous!=="done")await this.ledger.mark(id,"needs-review",{stage:previous||"unknown",httpStatus:e.status||null,...(error?{error}:{})});
       else await this.ledger.mark(id,"done",{postDeliveryWarning:true,httpStatus:e.status||null});
-      console.warn("Job needs review:",id.slice(0,12),previous||"unknown",e.status||e.name);
+      console.warn("Job needs review:",id.slice(0,12),previous||"unknown",e.status||e.name,error);
       reportPhoto(previous==="done"?"done":"needs-review");
       await this.heartbeat(ext,"job needs review").catch(()=>{});
       // Back off on rate limiting / overload without replaying an ambiguous paid job.

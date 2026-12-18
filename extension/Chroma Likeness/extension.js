@@ -159,7 +159,8 @@ const workerStates = new Set("claimed planning generating rendered uploading upl
 const workerStages = new Set([...workerStates, "writer declined photo", "writer declined requested photo", "state update only", "prompt rejected by validation",
   "no usable photo plan", "no character selected", "cast not in chat", "ineligible portrait", "heart changed",
   "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
-  "Marinara generation restarted", "conversation changed", "recovered shared image"]);
+  "Marinara generation restarted", "conversation changed", "recovered shared image", "saved outfit missing",
+  "provider reservation active", "not a garment-only product image"]);
 const workerEvents = new Set();
 function recordWorkerJobs(status) {
   if(status?.runtime!=="node" || !Array.isArray(status.recentJobs))return;
@@ -184,7 +185,9 @@ function recordWorkerJobs(status) {
     // Worker 0.7.0+: a recovery retry (shorter prompt or uncensored model) and the provider’s cost.
     const recovery=typeof j.recovery==="string"?j.recovery.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,80):"";
     const cost=typeof j.cost==="number"&&Number.isFinite(j.cost)&&j.cost>=0?" · $"+j.cost.toFixed(4):"";
-    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"")+(recovery?" · retried: "+recovery:"")+cost;
+    // Worker 0.9.1+: what went wrong when a job needs review (for example a refused SpicyAPI task).
+    const error=typeof j.error==="string"?j.error.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,160):"";
+    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"")+(recovery?" · retried: "+recovery:"")+(error?" · "+error:"")+cost;
     workerEvents.add(key);
     if(workerEvents.size>400)workerEvents.delete(workerEvents.values().next().value);
     if(logLines.some(l=>l.msg===msg))continue;
@@ -213,7 +216,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.32";
+const manifestVersion = "4.5.1-server.33";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -351,7 +354,9 @@ function spicyWardrobeChange(scene) {
   });
 }
 
-function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,anchor="",limit=Infinity}) {
+// follow: the last angle image is an earlier photo to continue from ("Another 📸"), not a
+// view for identity.
+function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,follow=false,anchor="",limit=Infinity}) {
   const spec=spicyEditProfile(model);
   local=local||spicyLocalEdit(scene);
   if(!spec)throw Error("Unknown SpicyAPI editor.");
@@ -372,7 +377,9 @@ function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=fal
   const roles=[],details=[],focus=[];
   if(!qwen){
     people.forEach((p,i)=>roles.push("Image "+(i+1)+" supplies "+(pair?names[i]+"'s":"the subject's")+" identity."));
-    for(let i=0;i<angles;i++)roles.push("Image "+(people.length+i+1)+" is another angle of the same person in Image 1.");
+    for(let i=0;i<angles;i++)roles.push(follow&&i===angles-1
+      ?"Image "+(people.length+i+1)+" is the previous photo: continue its place, light and outfit; identity comes from Image 1."
+      :"Image "+(people.length+i+1)+" is another angle of the same person in Image 1.");
   }
   let ref=people.length+angles;
   for(const g of garments){

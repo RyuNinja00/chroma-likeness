@@ -23,9 +23,12 @@ export async function renderSpicy({model,prompt,references,ratio},key,fetcher=fe
     const left=deadline-Date.now();
     if(left<=0)throw Error("SpicyAPI task timed out");
     const response=await fetcher(url,{...opts,redirect:"error",signal:AbortSignal.timeout(Math.min(left,timeout))});
-    if(!response.ok)throw new HttpError(response.status,"SpicyAPI");
+    if(!response.ok)throw Object.assign(new HttpError(response.status,"SpicyAPI"),phase);
     return response;
   }
+  // Where a failure happened, so a fallback only follows a refused submission or a failed
+  // task, and never re-bills a finished render whose download failed.
+  let phase={};
   async function call(path,body,headers={}){
     const response=await request(api+path,{method:body?"POST":"GET",headers:{
       authorization:"Bearer "+key,...(body?{"content-type":"application/json"}:{}),...headers},
@@ -61,22 +64,30 @@ export async function renderSpicy({model,prompt,references,ratio},key,fetcher=fe
   else if(spec)input.image_urls=refs;
   if(model.startsWith("bytedance/seedream-")&&["1:1","3:4","4:3","9:16","16:9","2:3","3:2"].includes(ratio))input.aspect_ratio=ratio;
   await active();
+  phase={submission:true};
   let task=await call("/jobs/createTask",{model,input},{"Idempotency-Key":id});
   const taskId=task?.taskId;
   if(typeof taskId!=="string"||!/^job_[a-z0-9_-]+$/i.test(taskId))throw Error("Unconfirmed SpicyAPI submission");
+  phase={};
+  const word=x=>String(x??"").replace(/[^\w .:-]+/g," ").trim().slice(0,60);
   for(;;){
     if(task.taskId!==taskId)throw Error("SpicyAPI task changed");
     if(task.state==="succeeded"){
       const asset=task.output?.assets?.[0];
       if(asset&&!asset.pending&&asset.url){
+        phase={afterRender:true};
         const result=await request(storageUrl(asset.url),{method:"GET"},90000);
         const bytes=await boundedBody(result,30*1024*1024);
         const cost=Number(task.cost);
         return {model,blob:await checkedImage(new Blob([bytes],{type:"image/png"})),...(Number.isFinite(cost)&&cost>=0&&cost<100?{cost}:{})};
       }
       if(!asset?.pending)throw Error("SpicyAPI returned no result");
-    }else if(!["queued","running"].includes(task.state))
-      throw Error("SpicyAPI task did not complete");
+    }else if(!["queued","running"].includes(task.state)){
+      // Keep SpicyAPI's own state and error code (a refusal reads like CONTENT_POLICY) for the log.
+      const state=word(task.state),code=word(task.errorCode);
+      throw Object.assign(Error("SpicyAPI task did not complete"+(state?" ("+state+(code?", "+code:"")+")":"")),
+        {taskFailed:/fail/i.test(state),...(task.errorMessage?{detail:word(task.errorMessage)}:{})});
+    }
     // Once submitted, finish collecting the result for the existing recovery
     // spool. The worker checks pause/cancellation again before delivery.
     if(Date.now()>=deadline)throw Error("SpicyAPI timed out");

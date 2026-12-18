@@ -1,6 +1,25 @@
 # Chroma Likeness server development handoff
 
-Updated December 18, 2026 · Client **4.5.1-server.32** · Native worker **0.9.0**
+Updated December 18, 2026 · Client **4.5.1-server.33** · Native worker **0.9.1**
+
+## Review of the extension and worker (0.9.1 / server.33)
+
+**Asked:** review the handoff, then the extension and server code for errors and conflicts, and fix them.
+
+**Fixed:**
+- **Unrecorded paid retries.** `image()` treated a missing `onImageRetry` hook as permission. The server test picture (`diagnostics.mjs`) has no hook, so a Venice refusal or a failed FLUX.2 task made a second paid call that was never reserved or counted. A retry now needs the hook to return `true`. Test: `image-recovery.test.mjs`.
+- **FLUX.2 fallback too broad.** `fluxFallback()` (0.9.0) retried on Seedream 5.5 after any error: 401/402/403/429, server errors, and a download that failed after a finished (billed) render. It now follows only a failed task (`taskFailed`) or a 400/422 at submission (`submission`); downloads are tagged `afterRender`. A failed task's message now keeps SpicyAPI's state and error code, e.g. `SpicyAPI task did not complete (failed, CONTENT_POLICY)`, with the message as `detail`. Tests: `spicy-prompts.test.mjs`.
+- **Another 📸 lost its photo on SpicyAPI.** The worker allowed up to `spicy.refs` (10) pictures, but `spicyRequest()` keeps 3 for one person, so with a heart plus two extra hearts the picked photo was cut off while the prompt still said to continue from it. It also went in as "another angle". Now the picked photo replaces the last extra heart (at most 3 pictures) and `spicyEditPrompt({follow:true})` labels it "the previous photo: continue its place, light and outfit". Tests: `wardrobe-sets.test.mjs`, `spicy-prompts.test.mjs`.
+- **"Needs review" with no reason.** The worker kept only the step. `failureText()` stores a short, key-free `error` on the job, `Ledger.recent()` exposes it, and the client shows it in the Activity log after the stage. Added the missing stages `saved outfit missing`, `provider reservation active` and `not a garment-only product image` to the client.
+- **Test harnesses.** `test_prompts.js`, `test_writer.js`, `test_venice.js` had drifted (a renamed section comment, `spicyEditProfile`, `browserSpendGate`, buildInput now refusing an edit with no picture); `test_arena.py` matched two selects ("Target chat" also matched "Selected target chat only"). All updated; outdated expectations changed to the current wording.
+
+**Checks:** 321 server tests pass; the new ones fail on 0.9.0. All 8 extension node tests pass (3 were failing before). Browser tests: full_flow, arena, continuity and comfyui pass; **`test_roleplay.py` still fails** before its first check (no planner call reaches the mock, so the tracker question never appears). It failed the same way before this review and was not solved.
+
+**Not tested live:** SpicyAPI's real failure body for a refused FLUX.2 task (the state and `errorCode`/`errorMessage` fields are the ones the extension already reads), and whether FLUX.2 Pro edits need `aspect_ratio` (the worker only sends it to Seedream).
+
+**Noticed, not changed:**
+- The worker accepts only the SpicyAPI generation models in `spicyGenerators`. Any other gen model saved in the extension makes the worker refuse all pictures; the panel's Docker warning says so, but the extension doesn't warn when saving.
+- The FLUX.2 text-to-image IDs are still unconfirmed (see 0.9.0 below).
 
 ## Detailed edit prompts for Seedream and FLUX.2 (0.9.0 / server.32)
 
