@@ -6,7 +6,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 ## Manual picture controls
 
-Use client **4.5.1-server.29** with worker **0.6.2**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.30** with worker **0.7.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -14,6 +14,14 @@ Use client **4.5.1-server.29** with worker **0.6.2**. The worker advertises supp
 | Regenerate or replace a picture | Choose a Chroma image from the latest reply by preview. Regenerate keeps both. Replace requires confirmation and updates just the selected attachment. Both reuse the saved scene and cast. |
 | Gallery pencil or inline pencil | Edit the scene and choose either Docker action on a matching Chroma picture within the latest 100 messages. The original browser redo remains a separate paid option requiring browser credentials. |
 | Queue scene on server | Submit a new scene with a chosen cast. An existing image no longer blocks another picture on a completed story reply. |
+| Generate a photo set (server mode: Queue photo set on server) | 2–4 photos in Conversation, Roleplay or Game. Leave the shot list empty to plan from the scene field or the recent chat, or type 2–4 shots, one per line. One writer call plans the whole set (same people, place and light, each photo a little bolder), then each frame is one image call. Roleplay and Game frames attach to the latest reply; Conversation frames join the first photo’s message. Without a heart, frames 2+ use the first photo as their reference. **Send dare** queues a 3-photo set that answers the dare, with her caption on the first photo. Needs worker 0.7.0. |
+
+## Spending controls and server tests (0.7.0)
+
+- The insisting writer retry is a second provider call. It is reserved against the text allowance, recorded in the ledger (`textRetrySubmittedAt`) and skipped while server jobs are paused. A skipped retry shows `writer: "no second attempt: text allowance reached or jobs paused"`.
+- While server mode is on, buttons that still call a provider from the browser (dare in browser mode, Picture her in it, Another, Animate, Draft, Preview who would be pictured, browser vision and the browser tests) are refused while server jobs are paused, and otherwise ask once per press, because the browser’s keys and calls aren’t counted in Docker’s limits.
+- **Server-side automatic photos → Server monitoring scope** shows the saved scope instead of “All eligible chats”. Widening the scope asks first.
+- **Settings → Docker companion → Test server writer / Test server picture** ask the worker to make one request with its own keys and models (the picture is not posted). Each is counted against the allowance and refused while paused. They also work in standby. The browser test buttons now say “in this browser”.
 
 Each Docker action can spend one text call and one image call. A request outside the automatic scope needs separate one-time confirmation. It never changes monitoring, and still respects pause, limits, quiet hours and native generation. Sets, portrait retries and learning retain their previous scope. Automatic processing still skips pictured replies.
 
@@ -63,7 +71,7 @@ Import server.28, open **Chroma Likeness → Settings** and click **Save setting
 | Setting | When enabled |
 | --- | --- |
 | Server · remember changes between photos | Ask the writer to track clothing, mood, location and activity on otherwise unpictured eligible replies. These checks cannot request an image. Keep it off to limit writing costs. |
-| Server · Conversation photo sets | Ask “Send me two photos” or “Take three selfies”. One frame runs per turn of the worker queue. A new message, changed cast, provider failure or declined frame stops the set. Pending frames expire after 15 minutes of inactivity. Roleplay and Game keep one image per reply. |
+| Server · Conversation photo sets | Ask “Send me two photos”, “Take three selfies” or “four photos”. “More!” and “one more” continue from the last photo. One frame runs per turn of the worker queue. A new message, changed cast, provider failure or declined frame stops the set. Pending frames expire after 15 minutes of inactivity. Roleplay and Game keep one image per reply. |
 | Server · when a linked scene ends | Share the last verified worker photo as an attachment in the originating Conversation. Both chats must be monitored and the worker must observe the active link before conclusion. This references the original gallery file. |
 
 **Without additional writer calls** the worker can still read a matching Marinara tracker in Roleplay or Game, save state during normal photo checks and process simple wardrobe commands after a character replies. Try “Save this outfit as Winter” when the character has a known outfit, then “Wear Winter”. Use a unique saved title. A matching title is never overwritten. When a character changes one garment the writer is asked to keep the rest. The complete resulting description is stored. An exact match can restore the saved outfit key.
@@ -79,7 +87,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.29 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.30 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
@@ -98,7 +106,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
 
    ```sh
    docker volume create chroma-media
-   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.6.2 server
+   docker build -f server/Dockerfile.marinara --build-arg MARINARA_IMAGE="$MARINARA_IMAGE" -t marinara-chroma:0.7.0 server
    ```
 
 2. In the existing Marinara Compose project, use the derived image for the Engine service and merge the following entries into its existing configuration. Retain the current ports, storage, network, authentication and other settings. Use your actual service name. Run one Engine replica and one worker on the same Docker host, with matching node UID and write access to the private exchange volume. Only these two containers should have access.
@@ -106,7 +114,7 @@ The integration targets [Marinara Engine 743be3a](https://github.com/Pasta-Devs/
    ```yaml
    services:
      marinara:
-       image: marinara-chroma:0.6.2
+       image: marinara-chroma:0.7.0
        environment:
          CHROMA_SHARED_MEDIA: "1"
          CHROMA_COMFY_CONNECTION: "${CHROMA_COMFY_CONNECTION:-}"
