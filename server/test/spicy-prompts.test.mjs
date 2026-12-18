@@ -217,3 +217,82 @@ test("a local lighting edit keeps the approved coat even when the writer paraphr
   assert.deepEqual(out.references,["heart","angle","coat"]);
   assert.match(out.prompt,/Preserve all other details of Image 1/);
 });
+
+// Longer, more concrete image-to-image prompts: look and anatomy lines, budgets from the
+// model makers' guidance, and FLUX.2 Pro on SpicyAPI.
+const flux="black-forest-labs/flux-2-pro/edit";
+const detailed="Sam sits sideways on a window seat, left shoulder to the camera, right hand on her knee and left hand holding a mug at chest height. Waist-up, eye level, 50mm; warm light from the window on the left. Cream wool sweater, blue jeans.";
+test("Seedream and FLUX.2 edits carry a look line and anatomy limits; Qwen stays bare",async()=>{
+  const {spicyEditPrompt,spicyQuality}=await import("../spicy-prompts.mjs");
+  for(const model of [pro,five,flux]){
+    const p=spicyEditPrompt({model,scene:detailed,people:[{name:"Sam",traits:""}],anchor:"All people shown are adults."});
+    assert.match(p,/natural skin texture with visible pores/);
+    assert.match(p,/exactly one person with one head, two arms, two legs and five (?:separate )?fingers/);
+    assert.ok(p.indexOf("Sam sits")<p.indexOf("Photorealistic"),"the change comes before the look");
+    assert.ok(p.indexOf("Keep the same face")<p.indexOf("anatomy"),"limits come after the keep list");
+    assert.ok(p.trim().endsWith("All people shown are adults."),"the adult anchor stays last");
+    assert.doesNotMatch(p,/eye-level natural perspective/,"the scene's own camera wins");
+  }
+  const fluxLimits=spicyQuality("flux").limits,seedLimits=spicyQuality("five").limits;
+  assert.doesNotMatch(fluxLimits,/\b(?:no|not|never|without|leave out)\b/i,"FLUX.2 has no negative prompt: positive wording only");
+  assert.match(seedLimits,/Leave out text, captions, watermarks/);
+  assert.match(spicyQuality("five",2).limits,/exactly two people, each with/);
+  const q=spicyEditPrompt({model:qwen,scene:"Replace the jacket with a green raincoat.",people:[{traits:""}]});
+  assert.doesNotMatch(q,/anatomy|pores/);
+});
+test("overlong scenes are shortened to the makers' recommended length, keeping roles, limits and anchor",async()=>{
+  const {spicyEditPrompt,spicyEditProfile}=await import("../spicy-prompts.mjs");
+  const long=detailed+" "+"The room has a bookshelf, a lamp and a rug. ".repeat(150);
+  for(const model of [pro,five,flux]){
+    const spec=spicyEditProfile(model);
+    const p=spicyEditPrompt({model,scene:long,people:[{name:"Sam",traits:""}],angles:1,anchor:"All people shown are adults."});
+    assert.ok(p.length<=spec.budget,model+" "+p.length+" > "+spec.budget);
+    assert.match(p,/Image 2 is another angle/);assert.match(p,/Correct anatomy|correct anatomy/);assert.match(p,/All people shown are adults\.$/);
+    assert.ok(p.includes("left hand holding a mug"),"the start of the scene survives");
+  }
+  assert.equal(spicyEditProfile(pro).budget,3300);assert.equal(spicyEditProfile(flux).refs,3);
+  // A tight learned limit drops the look line before the limits, never the change or the roles.
+  const tight=spicyEditPrompt({model:five,scene:detailed,people:[{name:"Sam",traits:""}],angles:1,anchor:"Adults.",limit:700});
+  assert.ok(tight.length<=700);assert.doesNotMatch(tight,/visible pores/);assert.match(tight,/Image 1 supplies/);assert.match(tight,/Sam sits/);
+});
+test("the worker accepts FLUX.2 Pro and asks the writer for longer, concrete scenes",async()=>{
+  const cfg=validate({...config,models:{gen:"black-forest-labs/flux-2-pro/text-to-image",edit:flux}},{CHROMA_SPICYAPI_KEY:"k"});
+  assert.equal(cfg.edit,flux);
+  const r=imageRequest(cfg,{prompt:"All people shown are adults. "+detailed,ratio:"3:4"},{...person,refs:["data:image/png;base64,AA","data:image/png;base64,AB","data:image/png;base64,AC","data:image/png;base64,AD"]});
+  assert.ok(r.references.length<=3,"FLUX.2 Pro on SpicyAPI takes three images");assert.match(r.prompt,/five separate fingers/);
+  let body;
+  const fetcher=async(_u,o)=>{body=JSON.parse(o.body);return Response.json({choices:[{message:{content:JSON.stringify({picture:true,characterId:"p",prompt:"x".repeat(1550)})}}]});};
+  const people=[{id:"p",name:"Sam",refs:["data:image/png;base64,AA"]}];
+  const planned=await plan({...cfg,provider:"nanogpt",textKey:"t",writer:"w"},[{role:"user",content:"send a photo"}],people,"conversation",null,fetcher,{},true,{scene:"x",characterIds:["p"]});
+  assert.equal(planned.prompt.length>1550,true,"a 1,550-character scene is accepted for this editor");
+  assert.match(body.messages[0].content,/up to 1200 characters/);assert.match(body.messages[0].content,/where each hand is and what it touches/);
+  await assert.rejects(plan({provider:"nanogpt",textKey:"t",writer:"w",imageProvider:"venice"},[{role:"user",content:"hi"}],[{id:"p",name:"Sam"}],"conversation",null,fetcher,{},true,{scene:"x",characterIds:["p"]}),/Invalid photo plan/);
+});
+test("Seedream and FLUX.2 pictures from text get the look and limits; Z-Image does not",()=>{
+  const seed=validate({...config,models:{gen:"bytedance/seedream-5.5/text-to-image",edit:five}},{CHROMA_SPICYAPI_KEY:"k"});
+  const t2i=imageRequest(seed,{prompt:"All people shown are adults. Sam on a beach.",ratio:"1:1"},{...person,refs:[]});
+  assert.match(t2i.prompt,/^All people shown are adults\. Sam on a beach\. .*visible pores.*Leave out text/);
+  const z=validate({...config,models:{gen:"alibaba/z-image-spicy-pro/text-to-image",edit:five}},{CHROMA_SPICYAPI_KEY:"k"});
+  assert.doesNotMatch(imageRequest(z,{prompt:"Sam on a beach.",ratio:"1:1"},{...person,refs:[]}).prompt,/pores|Leave out/);
+});
+test("a failed FLUX.2 Pro task falls back once to Seedream 5.5; cancellations and timeouts do not",async()=>{
+  const {fluxFallback}=await import("../providers.mjs");
+  const cfg=validate({...config,models:{gen:"black-forest-labs/flux-2-pro/text-to-image",edit:flux}},{CHROMA_SPICYAPI_KEY:"k"});
+  const cast={...person,refs:["data:image/png;base64,AA"]},p={prompt:"All people shown are adults. "+detailed,ratio:"3:4"};
+  const req=imageRequest(cfg,p,cast);
+  const plan=fluxFallback(cfg,p,cast,req,Error("SpicyAPI task did not complete"));
+  assert.equal(plan.request.model,five);assert.match(plan.request.prompt,/Leave out text/,"the retry uses Seedream's own wording");
+  assert.equal(fluxFallback(cfg,p,cast,req,Object.assign(Error("x"),{cancelled:true})),null);
+  assert.equal(fluxFallback(cfg,p,cast,req,Error("SpicyAPI timed out")),null);
+  const seed=validate({...config,models:{...config.models,edit:five}},{CHROMA_SPICYAPI_KEY:"k"});
+  assert.equal(fluxFallback(seed,p,cast,imageRequest(seed,p,cast),Error("SpicyAPI task did not complete")),null,"only FLUX.2 falls back");
+});
+test("the extension builds the same FLUX.2 Pro edit prompt and sizes the writer's scene from the profile",async()=>{
+  const c=client();
+  c.catalog.live.add(flux);c.catalog.meta.set(flux,{edit:true});
+  await c.renderPictureOnce(detailed,"heart","3:4","key",flux,"round glasses",null,false,"",null,["a2","a3","a4"]);
+  assert.ok(c.sent.refs.length<=3,"never more than FLUX.2 Pro's three images");
+  assert.match(c.sent.prompt,/five separate fingers/);assert.match(c.sent.prompt,/natural skin texture/);
+  assert.match(source,/const styleMax = editor \? editor\.scene/);
+  assert.match(source,/editor\?\.budget/);
+});

@@ -1,16 +1,17 @@
-import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange} from "./spicy-prompts.mjs";
+import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange,spicyQuality} from "./spicy-prompts.mjs";
 import { HttpError, parse } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {adultAnchor,adultWording,heatRule,mentionsMinor} from "./adult-rules.mjs";
 const roots={redpill:"https://api.redpill.ai/v1/chat/completions",nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions",spicyapi:"https://api.spicyapi.ai/v1/chat/completions"};
 const imageRoot="https://api.venice.ai/api/v1/image/";
 export const spicyGenerators=new Set(["bytedance/seedream-5.0-pro/text-to-image","bytedance/seedream-5.5/text-to-image",
+  "black-forest-labs/flux-2-pro/text-to-image","black-forest-labs/flux-2-dev/text-to-image",
   "alibaba/z-image-spicy-pro/text-to-image","alibaba/z-image-spicy/text-to-image"]);
 
 function spicyConfig(models,key){
   if(!key?.trim())throw Error("Enter your SpicyAPI key in Chroma’s Settings (or CHROMA_SPICYAPI_KEY on the server) to use SpicyAPI pictures");
   if(!spicyEditProfile(models?.edit)||!spicyGenerators.has(models?.gen))
-    throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for edits");
+    throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5, FLUX.2 Pro, FLUX.2 Dev or Qwen Image Edit Spicy for edits");
   return {gen:models.gen,edit:models.edit,imageKey:key.trim()};
 }
 
@@ -83,6 +84,12 @@ function clipPrompt(text,limit){
   const cut=text.slice(0,Math.max(1,limit-1));
   const at=cut.lastIndexOf(" ");
   return (at>limit*0.6?cut.slice(0,at):cut).replace(/[\s,;:]+$/,"");
+}
+const seedreamFallback={edit:"bytedance/seedream-5.5/edit",gen:"bytedance/seedream-5.5/text-to-image"};
+export function fluxFallback(cfg,p,person,request,error){
+  if(!/^black-forest-labs\/flux-2-/.test(request.model)||error?.cancelled||/timed out|cancelled|Invalid SpicyAPI|reference/i.test(String(error?.message||"")))return null;
+  const role=request.references.length?"edit":"gen",to=seedreamFallback[role];
+  try{return {reason:"refusal",model:to,request:imageRequest({...cfg,[role]:to},p,person)};}catch{return null;}
 }
 // What to try after a failed image call: a shorter prompt after a length error, or the
 // uncensored model after a refusal. Returns null when nothing safe can be retried.
@@ -294,7 +301,9 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   state=wardrobeState(state,people);
   const editor=cfg.imageProvider==="spicyapi"&&people.some(p=>p.refs?.length)&&spicyEditProfile(cfg.edit);
   const hint=editor?" For a reference edit, omit age and identity details already supplied by the reference. "+editor.writer+
-    (editor.refs===1?" Decline a two-person reference edit.":""):"";
+    " Write the prompt in up to "+editor.scene+" characters."+(editor.refs===1?" Decline a two-person reference edit.":""):"";
+  // Longer, concrete scenes for editors that read them (see spicyEditProfile).
+  const promptMax=editor?Math.max(1400,editor.scene+400):1400;
   // Same picture rules as the browser release on main: requests and photos taken
   // in the story are pictured at the user's heat level; only minors are refused.
   const photoTaken=Boolean(options.asked&&!options.stateOnly);
@@ -324,7 +333,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   ].filter(Boolean).join(" ");
   const ask=insist=>send(roots[cfg.provider],cfg.textKey,{
     // As on main: a low temperature, and Venice's own system prompt switched off.
-    model:cfg.writer,stream:false,max_tokens:set?1000+set.count*500:1200,temperature:0.3,
+    model:cfg.writer,stream:false,max_tokens:set?1000+set.count*(editor?700:500):editor?1600:1200,temperature:0.3,
     ...(cfg.provider==="venice"?{venice_parameters:{include_venice_system_prompt:false}}:{}),
     messages:[
       {role:"system",content:system(insist)},
@@ -372,7 +381,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   const one=shape(p);
   return one&&{...(updates?{updates}:{}),...(options.caption?{text:clean(p.text,300)}:{}),...one};
   function shape(p){
-  if(!people.some(c=>c.id===p.characterId)||typeof p.prompt!=="string"||!p.prompt.trim()||p.prompt.length>1400)throw new Error("Invalid photo plan");
+  if(!people.some(c=>c.id===p.characterId)||typeof p.prompt!=="string"||!p.prompt.trim()||p.prompt.length>promptMax)throw new Error("Invalid photo plan");
   if(mentionsMinor(p.prompt)) return skip("prompt rejected by validation");
   const requested=Array.isArray(p.characterIds)&&p.characterIds.length?p.characterIds:[p.characterId];
   const ids=[...new Set(requested)];
@@ -405,7 +414,13 @@ function spicyRequest(cfg,p,cast){
   if(!editing){
     const notes=(p.changeOutfit?[]:p.guidance||[]).map(g=>cast[g.index].name+" wears "+g.description+
       (g.corrections?.length?". Preserve "+g.corrections.join(", ")+".":""));
-    return {...base,prompt:[p.prompt,...notes].join(" "),references:[]};
+    // Seedream and FLUX.2 pictures from text get the same look and limits as their edits.
+    // Z-Image draws every word it reads, so it gets neither.
+    const kind=/seedream/.test(model)?"five":/flux-2/.test(model)?"flux":"";
+    const q=kind?spicyQuality(kind,cast.length,p.prompt):{look:"",limits:""};
+    const anchor=p.prompt.startsWith(adultAnchor)?adultAnchor:"";
+    const scene=anchor?p.prompt.slice(anchor.length).trim():p.prompt;
+    return {...base,prompt:[anchor,scene,...notes,q.look,q.limits].filter(Boolean).join(" ").slice(0,5000),references:[]};
   }
   const spec=spicyEditProfile(model);
   if(!spec||cast.some(person=>!person.refs?.length)||cast.length>spec.refs)
@@ -471,7 +486,15 @@ export async function image(cfg,p,person,fetcher=fetch){
   if(routed){request=routed.request;cfg={...cfg,[request.references.length?"edit":"gen"]:routed.model};}
   if(cfg.imageProvider==="spicyapi"){
     const {renderSpicy}=await import("./spicy-api.mjs");
-    return renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed});
+    try{return await renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed});}
+    catch(e){
+      // SpicyAPI marks FLUX.2 Pro as filtered and found it refusing portrait edits; a refused
+      // task isn't charged. Try once on Seedream 5.5, reserved like any other retry.
+      const plan=fluxFallback(cfg,p,person,request,e);
+      if(!plan||await cfg.onImageRetry?.(plan)===false)throw e;
+      const r=await renderSpicy(plan.request,cfg.imageKey,fetcher,{id:cfg.jobId+"-retry",allowed:cfg.allowed});
+      return {...r,recovered:plan.reason};
+    }
   }
   // A limit learned from an earlier length error is applied before the first attempt.
   const learned=Number(cfg.promptLimits?.[request.provider+"|"+request.model]);

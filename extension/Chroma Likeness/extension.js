@@ -291,20 +291,48 @@ const roleNames = { gen: "generation", edit: "reference editing", writer: "writi
 // BEGIN shared SpicyAPI prompts
 // Shared by the native worker and Marinara's single-script client.
 // Run node scripts/sync-spicy-prompts.mjs after changing this module.
+// Per-model limits and budgets. limit: SpicyAPI's hard prompt limit. budget: how long the
+// whole prompt should be (ByteDance recommends Seedream prompts under 600 English words,
+// past which "the model drops detail"; BFL calls 80–300+ words "long" for FLUX.2 and says
+// it weighs earlier words more). scene: how long the writer's scene may be.
+// The writer hints ask for the concrete things that keep anatomy right in an edit: where
+// each hand is and what it touches, which limbs are visible, body orientation, framing,
+// camera height and distance, and the light. Vague quality words give these models nothing to draw.
+const anatomyBrief="State body orientation, which limbs are visible and where each hand is and what it touches; give the shot size (close-up, waist-up, full body), camera height and distance, and one named light source with its direction; name each garment's fabric and colour.";
 function spicyEditProfile(model) {
   switch (model) {
     case "bytedance/seedream-5.0-pro/edit":
-      return {kind:"pro", refs:10, limit:5000, label:"Seedream 5.0 Pro · source, target, edit and retained details",
-        writer:"Locate the subject and describe the exact edit in ordinary sentences. For a local edit, name the item and its position. For a new setting, give one light direction and camera position. Omit identity descriptions and image numbers."};
+      return {kind:"pro", refs:10, limit:5000, budget:3300, scene:1400, label:"Seedream 5.0 Pro · source, target, edit and retained details, then look and limits",
+        writer:"Locate the subject and describe the exact edit in short, concrete sentences. For a local edit, name the item and its position. For a new setting or pose, describe the finished photo: "+anatomyBrief+" Omit identity descriptions and image numbers."};
     case "bytedance/seedream-5.5/edit":
-      return {kind:"five", refs:10, limit:5000, label:"Seedream 5.5 · requested result with separate reference roles",
-        writer:"Lead with the requested result. Name each person with their own action and clothing. For two people give distinct positions. Describe the shared setting, light and framing once. Omit identity descriptions and image numbers."};
+      return {kind:"five", refs:10, limit:5000, budget:3300, scene:1400, label:"Seedream 5.5 · requested result with separate reference roles, then look and limits",
+        writer:"Lead with the requested result in short, concrete sentences. Name each person with their own action and clothing; for two people give distinct positions and keep their limbs apart. "+anatomyBrief+" Describe the shared setting once. Omit identity descriptions and image numbers."};
+    case "black-forest-labs/flux-2-pro/edit":
+    case "black-forest-labs/flux-2-dev/edit":
+      // SpicyAPI: three source images, 5,000 characters, no negative prompt.
+      return {kind:"flux", refs:3, limit:5000, budget:2400, scene:1200, label:"FLUX.2 · subject and action first, then setting, camera and look, all in positive terms",
+        writer:"Write natural sentences, most important first: who is shown and what they are doing, then the outfit, the place, the light and the camera. "+anatomyBrief+" Describe only what should be visible: this model has no negative prompt, so say \"sharp focus\" rather than \"no blur\". Omit identity descriptions and image numbers."};
     case "alibaba/qwen-image-spicy-edit/edit":
       // Local brevity target, not a published API limit.
-      return {kind:"qwen", refs:1, limit:800, label:"Qwen Image Edit Spicy · one source, change then preserve",
+      return {kind:"qwen", refs:1, limit:800, budget:800, scene:450, label:"Qwen Image Edit Spicy · one source, change then preserve",
         writer:"Use one concise edit instruction for one person. Put the main change first, including the visible clothing details when relevant. Only describe pose, framing, background or light if changing them. Omit reference numbers and camera boilerplate."};
     default: return null;
   }
+}
+
+// What a finished photo should look like, written as things a camera sees, and the limits
+// these models need written in (none of them has a negative-prompt input). Seedream reads a
+// leave-out list; FLUX.2 asks for positive wording only. Pairs name both people's anatomy.
+function spicyQuality(kind,count=1,scene=""){
+  // Qwen reads about 800 characters: its room goes to the change and the keep list.
+  if(kind==="qwen")return {look:"",limits:""};
+  const people=count===2?"exactly two people, each with":"exactly one person with";
+  const look="Photorealistic photograph: natural skin texture with visible pores and soft natural shadows, individual hair strands, real fabric weave and folds"+
+    (/\b(?:\d{2,3} ?mm|lens|f\/\d|shot on|camera|selfie|phone|close-up|waist-up|full[- ]body|wide shot)\b/i.test(scene)?"":", eye-level natural perspective")+", sharp focus on the face.";
+  const limits=kind==="flux"
+    ?"Natural, correct anatomy: "+people+" one head, two arms, two legs and five separate fingers on each visible hand; hands rest naturally against clearly separate objects. A clean photograph showing only the people described."
+    :"Correct anatomy: "+people+" one head, two arms, two legs and five fingers on each visible hand; hands rest naturally and never merge with objects or clothing. Leave out text, captions, watermarks, logos, borders, extra limbs, duplicated body parts and anyone not described.";
+  return {look,limits};
 }
 
 function spicyLocalEdit(scene) {
@@ -376,13 +404,23 @@ function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=fal
      " Use the requested pose, framing and setting. Match perspective and lighting across the whole frame.");
   const task=continuing?"Continue the same moment. ":qwen||local&&!pair?"":
     pair?"Place both people together in one photograph. ":"Photograph the same person in this scene. ";
+  // Order follows the guides: the change (sources first on Seedream 5.0 Pro), the camera,
+  // how the photo looks, notes, what to keep, then limits and the adult anchor last.
+  const quality=spicyQuality(spec.kind,people.length,target);
+  let look=quality.look,limits=quality.limits;
   const render=(body,notes)=>{
     const change=task+body+(/[^.!?]$/.test(body)?".":"");
     const sources=roles.join(" ");
     return [spec.kind==="pro"?sources:change,spec.kind==="pro"?change:sources,camera,
-      ...notes,keep,anchor].filter(Boolean).join(qwen?" ":"\n");
+      look,...notes,keep,limits,anchor].filter(Boolean).join(qwen?" ":"\n");
   };
-  const budget=Math.floor(Math.min(spec.limit,limit));
+  const budget=Math.floor(Math.min(spec.limit,spec.budget||Infinity,limit));
+  // Under a tight limit the look line goes first, then the limits line; the change and the
+  // reference map never go.
+  for(const drop of ["look","limits"]){
+    if(budget-render("",[]).length-1>=Math.min(main.length,48)+40)break;
+    if(drop==="look")look="";else limits="";
+  }
   const space=budget-render("",[]).length-1;
   const minScene=Math.min(main.length,Math.max(48,Math.floor(space*0.53)));
   if(space<minScene)throw Error("Prompt limit too short for this edit and its reference roles.");
@@ -2634,6 +2672,8 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       ? sceneText.replace(/[.\s]*$/, ".") + " " + seedreamSkin + (noNegative ? " " + leaveOutLine : "")
       : !raw && family === "zimage"
       ? sceneText.replace(/[.\s]*$/, ".") + " " + (alone ? zimageSolo : zimageOpen)
+      : !raw && family === "natural" && /flux-2/i.test(model) && imageProvider() === "spicyapi"
+      ? (q => sceneText.replace(/[.\s]*$/, ".") + " " + q.look + " " + q.limits)(spicyQuality("flux", 1, sceneText))
       : sceneText;
     if (raw) return body;
     return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : ageHead(who, alone) + " ") + body + (tagged ? "" : " " + ageTail(who, alone));
@@ -2777,10 +2817,14 @@ async function pictureContext(chat, people = []) {
   const meta = modelMeta(model) || {};
   // How long the scene may be depends on how the model reads: Qwen Edit likes a few short sentences, Z-Image long detail.
   const family = promptFamily(model, hearted);
-  const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
-  // What the prompt spends before the scene: Qwen and repaint wording is short, the others add long keep lists.
-  const wording = hearted && imageProvider()==="spicyapi" && spicyEditProfile(model)?.kind==="qwen" ? 350 : hearted ? { qwen: 500, restyle: 450 }[family] || 900 : 300;
-  const maxScene = Math.max(250, Math.min(styleMax, (promptLimit(model, meta.maxPrompt) || 4000) - wording));
+  // SpicyAPI editors carry their own scene length (spicyEditProfile): Seedream and FLUX.2 read
+  // long, concrete scenes well, and the extra room goes to pose, hands, camera and light.
+  const editor = hearted && imageProvider()==="spicyapi" && spicyEditProfile(model);
+  const styleMax = editor ? editor.scene : { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
+  // What the prompt spends before the scene: Qwen and repaint wording is short, the others add long keep lists
+  // (and, on Seedream and FLUX.2 edits, the look and anatomy lines).
+  const wording = editor?.kind==="qwen" ? 350 : editor ? 1100 : hearted ? { qwen: 500, restyle: 450 }[family] || 900 : 300;
+  const maxScene = Math.max(250, Math.min(styleMax, Math.min(promptLimit(model, meta.maxPrompt) || 4000, editor?.budget || Infinity) - wording));
   return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family };
 }
 function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation") }) {
