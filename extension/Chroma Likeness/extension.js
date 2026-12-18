@@ -198,13 +198,17 @@ function recordWorkerJobs(status) {
 // Which worker is answering (0.6.2+ reports it): lets you confirm an Unraid upgrade took effect.
 let loggedWorkerVersion = "";
 function workerVersionOf(status) {
-  return typeof status?.workerVersion==="string"&&/^[0-9A-Za-z.+-]{1,32}$/.test(status.workerVersion)?status.workerVersion:"before 0.6.2";
+  if(typeof status?.workerVersion==="string"&&/^[0-9A-Za-z.+-]{1,32}$/.test(status.workerVersion))return status.workerVersion;
+  // Only a worker that checked in without a version is really older than 0.6.2. With no
+  // check-in at all (just started, or not running) the version simply isn’t known yet.
+  return status?.runtime==="node"?"before 0.6.2":"version not reported yet";
 }
 function logWorkerVersion(status) {
   if(status?.runtime!=="node")return;
   const version=workerVersionOf(status);
   if(version===loggedWorkerVersion)return;
   loggedWorkerVersion=version;
+  if(version==="version not reported yet")return;
   logStep("Docker worker version "+version+(version==="before 0.6.2"?" (update the Docker worker to get the latest picture fixes)":""));
 }
 function logText() {
@@ -216,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.33";
+const manifestVersion = "4.5.1-server.34";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -5734,11 +5738,14 @@ button(create, "Send dare (1 text call + 3 paid images)", async () => {
   const c = cards.find((x) => x.id === characterSelect.value);
   const dare = dareInput.value.trim();
   if (!chatId || !c || !dare) throw Error("Choose a character and type a dare.");
+  const shared = serverStore && await serverStore.get();
+  // On the server, Roleplay and Game sets attach to her newest reply. Find it before posting the
+  // dare: afterwards the newest message is the dare itself, which isn’t a reply (before server.34).
+  const replyId = shared?.serverRuntime?.enabled ? await setReplyFor(chatId, true) : undefined;
   try { await host("/chats/" + enc(chatId) + "/messages", "POST", { role: "user", content: dare, extra: { chromaLikenessDare: true } }); refreshChatView(chatId); }
   catch (e) { note("Could not post your dare to the chat (" + e.message + "); she will still answer it."); }
   dareInput.value = "";
-  const shared = serverStore && await serverStore.get();
-  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, null, { count: 3, dare }); return; }
+  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, null, { count: 3, dare, replyId }); return; }
   await makeSet(chatId, c, null, 3, "", dare);
 });
 // ---------- Wardrobe: a thumbnail per outfit, and a folder for each ----------
@@ -6177,17 +6184,23 @@ function setRequest() {
   if (premise.length > 1800) throw Error("Keep the scene within 1800 characters.");
   return { scenes, count: scenes.length || Number(setSize.value) || 3, premise: /^\/?retry$/i.test(premise) ? "" : premise };
 }
-async function queueServerSet(shared, id, c, other, { scenes = [], count, premise = "", dare = "" }) {
+// The reply a Roleplay or Game set attaches to (Conversation sets post their own message).
+// A dare skips your own newest messages, so it lands on her latest reply, even one that
+// already has a picture (the worker adds set photos to it).
+async function setReplyFor(id, dare = false) {
+  if (await chatArena(id) === "conversation") return undefined;
+  const turns = await recentTurns(id);
+  const latest = dare ? turns.findLast((m) => isReply(m)) : turns.at(-1);
+  if (dare && !latest) throw Error("Wait for her first reply before sending a dare in this chat.");
+  checkPhotoReply(latest);
+  if (!latest.content?.trim()) throw Error("Wait for a completed reply.");
+  return latest.id;
+}
+async function queueServerSet(shared, id, c, other, { scenes = [], count, premise = "", dare = "", replyId: given }) {
   if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later for photo sets on the server (Unraid: run the update command, then reload this tab).");
   const permission = picturePermission(shared, id);
   if (!permission) return false;
-  let replyId;
-  if (await chatArena(id) !== "conversation") {
-    const latest = (await recentTurns(id)).at(-1);
-    checkPhotoReply(latest);
-    if (!latest.content?.trim()) throw Error("Wait for a completed reply.");
-    replyId = latest.id;
-  }
+  const replyId = given !== undefined ? given : await setReplyFor(id, !!dare);
   if (chatId !== id) throw Error("Chat changed. Select the scene again.");
   const req = { id: uid(), kind: "set", characterIds: [c.id, other?.id].filter(Boolean), ...permission, at: Date.now(),
     ...(scenes.length ? { scenes } : { count }), ...(premise ? { premise } : {}), ...(dare ? { dare: dare.slice(0, 300) } : {}), ...(replyId ? { replyId } : {}) };
