@@ -3,10 +3,17 @@ name: Browser tests
 on:
   pull_request:
     branches: [main]
+    # Docs, notes, setup scripts and release zips can't change test results.
+    paths-ignore: ["**.md", "docs/**", "setup/**", "releases/**"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to the same PR cancels the older run: each run is six jobs.
+concurrency:
+  group: browser-tests-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   browser:
