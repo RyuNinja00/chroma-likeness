@@ -2,13 +2,13 @@ import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange} fro
 import { HttpError, parse } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {adultAnchor,adultWording,heatRule,mentionsMinor} from "./adult-rules.mjs";
-const roots={redpill:"https://api.redpill.ai/v1/chat/completions",nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions"};
+const roots={redpill:"https://api.redpill.ai/v1/chat/completions",nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions",spicyapi:"https://api.spicyapi.ai/v1/chat/completions"};
 const imageRoot="https://api.venice.ai/api/v1/image/";
 export const spicyGenerators=new Set(["bytedance/seedream-5.0-pro/text-to-image","bytedance/seedream-5.5/text-to-image",
   "alibaba/z-image-spicy-pro/text-to-image","alibaba/z-image-spicy/text-to-image"]);
 
 function spicyConfig(models,key){
-  if(!key?.trim())throw Error("Set CHROMA_SPICYAPI_KEY to opt into native SpicyAPI images");
+  if(!key?.trim())throw Error("Enter your SpicyAPI key in Chroma’s Settings (or CHROMA_SPICYAPI_KEY on the server) to use SpicyAPI pictures");
   if(!spicyEditProfile(models?.edit)||!spicyGenerators.has(models?.gen))
     throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for edits");
   return {gen:models.gen,edit:models.edit,imageKey:key.trim()};
@@ -16,7 +16,10 @@ function spicyConfig(models,key){
 
 export function validate(config, env=process.env) {
   const provider=config.textProvider || "nanogpt";
-  if (!Object.hasOwn(roots,provider)) throw new Error("Choose RedPill, NanoGPT or Venice for writing");
+  if (!Object.hasOwn(roots,provider)) throw new Error("Choose RedPill, NanoGPT, Venice or SpicyAPI for writing");
+  // Keys typed into the extension are saved in Marinara and used here; a key in the
+  // Docker settings (installer or manage.sh keys) takes precedence.
+  const spicyKey=(env.CHROMA_SPICYAPI_KEY||config.spicyKey||"").trim();
   const imageProvider=config.imageProvider;
   const shared=env.CHROMA_SHARED_MEDIA==="1";
   if(env.CHROMA_SHARED_MEDIA&&!["0","1"].includes(env.CHROMA_SHARED_MEDIA))throw Error("Invalid CHROMA_SHARED_MEDIA setting");
@@ -24,15 +27,15 @@ export function validate(config, env=process.env) {
     throw new Error("Use Venice, Runware, direct SpicyAPI or enable shared media for ComfyUI");
   const nanoKey=env.CHROMA_NANOGPT_KEY || config.nanoKey;
   const veniceKey=env.CHROMA_VENICE_KEY || config.veniceKey;
-  const textKey=provider==="redpill"?(env.CHROMA_REDPILL_KEY||config.redpillKey||"").trim():provider==="nanogpt"?nanoKey:veniceKey;
+  const textKey=provider==="redpill"?(env.CHROMA_REDPILL_KEY||config.redpillKey||"").trim():provider==="nanogpt"?nanoKey:provider==="spicyapi"?spicyKey:veniceKey;
   const writer=config.textModels?.[provider]?.writer;
   if(provider==="redpill"&&(!textKey||typeof writer!=="string"||!writer.trim()))
     throw Error("Configure CHROMA_REDPILL_KEY and save the RedPill writing model ID");
   if(imageProvider==="spicyapi"){
     if(shared)throw Error("SpicyAPI requires direct mode. Disable the shared media overlay first.");
     if(!textKey||!writer)throw Error("Configure a writing model and key");
-    return {provider,textKey,writer,imageProvider,shared,...spicyConfig(config.models,env.CHROMA_SPICYAPI_KEY),
-      ratio:config.ratio||"auto",style:config.style||"auto"};
+    return {provider,textKey,writer,imageProvider,shared,...spicyConfig(config.models,spicyKey),
+      ratio:config.ratio||"auto",style:config.style||"auto",explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
   }
   const imageKey=imageProvider==="runware"?(env.CHROMA_RUNWARE_KEY||config.runwareKey):veniceKey;
   const models=imageProvider==="runware"?config.runwareModels:config.veniceModels;
@@ -43,7 +46,22 @@ export function validate(config, env=process.env) {
   if(!textKey||!writer||(!shared&&!imageKey)||!models?.gen)throw new Error("Save explicit models and configure provider keys (server environment or extension)");
   // The current client retired new locked-photo generation; ignore stale legacy lock settings.
   return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto",
-    negative:config.negative===undefined?defaultNegative:clean(String(config.negative),1500)};
+    negative:config.negative===undefined?defaultNegative:clean(String(config.negative),1500),explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
+}
+// Settings → explicit scenes, as on main: unless set to "chosen", an explicit scene skips
+// models whose makers filter explicit pictures and goes straight to the uncensored one.
+const explicitWords=/\b(?:nude|naked|topless|bottomless|undressed|unclothed|bare (?:breasts?|chest|skin|body|bottom|butt)|nipples?|breasts? (?:bare|exposed|uncovered)|genitals?|vulva|labia|clitoris|penis|erect|vagina|pussy|cock|anus|sex|intercourse|penetrat\w*|oral|blowjob|fellatio|cunnilingus|masturbat\w*|orgasm\w*|straddl\w*|cum|cumming|cumshot)\b/i;
+export function filtersExplicit(model){
+  const id=String(model||"");
+  if(/uncensored|spicy|lustify|pornmaster|chroma|pony|juggernaut|cyberrealistic|z-?image/i.test(id))return false;
+  return /seedream|seededit|minimax|hailuo|gpt-image|nano-banana|gemini|imagen|flux|kling|krea|ideogram|recraft|luma|grok|wan-?2|hunyuan|firered|qwen-image-[23]/i.test(id);
+}
+const uncensored={venice:{edit:"qwen-edit-uncensored",gen:"lustify-v8"},spicyapi:{edit:"alibaba/qwen-image-spicy-edit/edit",gen:"alibaba/z-image-spicy-pro/text-to-image"}};
+export function explicitRequest(cfg,p,person,request){
+  if(cfg.explicitRoute==="chosen"||!explicitWords.test(p.prompt)||!filtersExplicit(request.model))return null;
+  const role=request.references.length?"edit":"gen",to=uncensored[cfg.imageProvider]?.[role];
+  if(!to||to===request.model)return null;
+  try{return {model:to,request:imageRequest({...cfg,[role]:to},p,person)};}catch{return null;}
 }
 // The extension's default negative prompt (Settings → Negative prompt), sent to models that take one.
 export const defaultNegative="extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, malformed anatomy, mutated body, distorted face, unnatural proportions, duplicate person, cloned face, blurry, watermark, text, logo, child, underage";
@@ -449,6 +467,8 @@ export function imageRequest(cfg,p,person) {
 export async function image(cfg,p,person,fetcher=fetch){
   if(cfg.shared)throw Error("Shared media must go through Marinara");
   let request=imageRequest(cfg,p,person);
+  const routed=explicitRequest(cfg,p,person,request);
+  if(routed){request=routed.request;cfg={...cfg,[request.references.length?"edit":"gen"]:routed.model};}
   if(cfg.imageProvider==="spicyapi"){
     const {renderSpicy}=await import("./spicy-api.mjs");
     return renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed});

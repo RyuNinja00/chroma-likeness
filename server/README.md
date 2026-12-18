@@ -187,7 +187,7 @@ For a local change, try **Replace the jacket with a green raincoat. Keep the pos
 ### Native worker opt-in
 
 1. Pause and drain the worker. Select SpicyAPI for pictures and save one of the three editors above. Choose Seedream 5.0 Pro, Seedream 5.5, Z-Image Spicy or Z-Image Spicy Pro for first pictures without a reference. Keep a supported RedPill, NanoGPT or Venice writing model.
-2. Set `CHROMA_SPICYAPI_KEY` privately in the worker's `.env`. Use the base Compose file in direct mode. Rebuild and recreate the worker with the existing project name and volume. The native adapter requires this separate environment setting even when the client has a saved API key. Client-only tools still use their normal key.
+2. Enter the SpicyAPI key in Chroma’s Settings and tap **Save settings**; the worker uses it (0.8.1+). Alternatively set `CHROMA_SPICYAPI_KEY` privately in the worker's `.env` (or the Unraid installer), which takes precedence. Use direct mode, not the shared overlay. SpicyAPI can also be the writing provider.
 3. Review the monitoring scope and budget before resuming. Native jobs can incur provider charges. The existing worker serializes its own work. SpicyAPI does not participate in Marinara's shared provider queue. The adapter rejects shared mode to avoid silently bypassing scheduling.
 4. For an authorized test, use one ordinary fully clothed adult character. Verify a small change against the same heart with each editor. Check the result for identity, outfit and framing. A reference photo for clothing needs separate provider approval and a compatible Seedream editor. Qwen uses the primary heart only.
 
