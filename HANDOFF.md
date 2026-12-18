@@ -1,6 +1,15 @@
 # Chroma Likeness server development handoff
 
-Updated December 18, 2026 · Client **4.5.1-server.34** · Native worker **0.9.1**
+Updated December 18, 2026 · Client **4.5.1-server.35** · Native worker **0.10.0**
+
+## Heart descriptions and outfit learning on Docker (0.10.0 / server.35)
+
+- **Why:** with server mode on, hearting and outfit 👍/👎 asked "This vision call runs in this browser…" every time; only likeness ratings had a worker path. The owner chose to move them to Docker.
+- **Worker:** `server/card-vision.mjs`, run in the learning turn after likeness feedback. Request `serverCardVision/<chat>` `{id,at,revision,person,confirm,visionProvider,visionModel,kind:"heart",anchorRevision}` or `{kind:"outfit",key,path,direction}`; result `serverCardVisionResult/<chat>` `{id,status,detail,kind,person}`. Checks: provider/model unchanged, character in the chat, heart revision or outfit vote unchanged, allowance, quiet hours, pause. Card is re-read after the call; any change → `changed`, nothing saved. Heart: features + traits (traits kept when the owner wrote them by hand). Outfit: description/prevOutfit/notes like the browser `rateOutfit()`. Ledger kinds `heart-description`, `outfit-learning`, counted as text calls. Heartbeat `cardVision:1`.
+- **Client:** `queueCardVision()`; `heart()` and `rateOutfit()` use it whenever server mode is on and no longer call browser vision then (outfit vote saved at once). Receipts logged as "Docker · Heart description / Outfit learning: …".
+- **Needs:** a server vision model (`manage.sh keys` → RedPill multi-image model ID). Without one, the extension says so and sends nothing.
+- **Still in the browser:** likeness ratings on photos Docker didn't make with the current heart, and the Settings writer + vision test.
+- Tests: `server/test/card-vision.test.mjs` (8). Not tested live: a real RedPill/Venice vision model's answers.
 
 ## Dares in Roleplay on the server (server.34, client only)
 

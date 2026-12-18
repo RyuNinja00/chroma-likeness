@@ -252,7 +252,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,cardVision:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -299,6 +299,12 @@ export class Worker {
       const {processLikeness}=await import("./likeness-learning.mjs");
       this.lastWasLearning=await processLikeness(this,ext,s,c,chats,this.vision,this.visionFetcher);
       if(this.lastWasLearning){await this.heartbeat(ext,"processed likeness feedback");return;}
+    }
+    // Heart descriptions and outfit learning (0.10.0) share the learning turn with likeness feedback.
+    if(!this.lastWasLearning&&Object.keys(s).some(k=>k.startsWith("serverCardVision/"))){
+      const {processCardVision}=await import("./card-vision.mjs");
+      this.lastWasLearning=await processCardVision(this,ext,s,c,chats,this.vision,this.visionFetcher);
+      if(this.lastWasLearning){await this.heartbeat(ext,"processed card vision");return;}
     }
     this.lastWasLearning=false;
     let cfg;
