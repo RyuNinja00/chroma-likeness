@@ -14,10 +14,10 @@ Client server.27 and later copy the latest eight job summaries from each worker 
 
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.29.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.31.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
 2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
-4. Click **Save settings**. Leave monitoring off until setup passes. For a worker-only installation you can leave the extension key fields blank. Browser-only tools may need their own keys. Existing extension keys are preserved unless you edit the fields. Marinara connection credentials are separate.
+4. Click **Save settings**. Leave monitoring off until setup passes. **Keys typed here are saved in Marinara and the worker uses them**, so you can press Enter at every key prompt in the installer. A key entered in the installer (or later with `manage.sh keys`) takes precedence over the extension’s copy. Marinara connection credentials are separate. Do this step before the installer: its preflight reads these settings and stops with “No Chroma settings saved yet” otherwise.
 
 After setup, see [context and continuity](README.md#context-and-continuity) for the optional memory, multi-photo and scene sharing switches.
 
@@ -37,23 +37,18 @@ Open **Unraid → Terminal** and paste the whole block. Use the same command for
 )
 ```
 
-When Git prompts for **Username**, enter your GitHub username. At **Password**, paste a short-lived GitHub personal access token with read-only **Contents** access to this private repository. Input is hidden. The command disables Git credential helpers for this clone. Keep the token out of the URL and command history. The installer then asks for Marinara settings and provider keys as described in step 3.
+The repository is public, so no GitHub login is needed. The installer then asks for Marinara settings and provider keys as described in step 3.
 
-**If Git is unavailable**, use this alternative in the Unraid terminal. The private repository requires a GitHub token with read-only Contents access to this repository. Use a short-lived token. Its input is hidden and the installer does not save it. The code is fetched from the integration branch.
+**If Git is unavailable**, use this alternative in the Unraid terminal. It downloads the same branch as a tarball.
 
 ```bash
 (
-  set +x
   set -euo pipefail
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
-  read -rsp 'GitHub read token: ' ghkey
-  echo
-  printf 'Authorization: Bearer %s\n' "$ghkey" |
-    curl -qfsSL --proto '=https' --proto-redir '=https' -H @- \
-      https://api.github.com/repos/RyuNinja00/chroma-likeness/tarball/feature/picture-test \
-      -o "$work/source.tar.gz"
-  unset ghkey
+  curl -qfsSL --proto '=https' --proto-redir '=https' \
+    https://codeload.github.com/RyuNinja00/chroma-likeness/tar.gz/refs/heads/feature/picture-test \
+    -o "$work/source.tar.gz"
   tar -xzf "$work/source.tar.gz" -C "$work" --strip-components=1 --no-same-owner
   bash "$work/scripts/install-unraid.sh"
 )
@@ -73,7 +68,7 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 | HTTP Basic username and password | Use the username and password from the Marinara sign-in page when login is enabled. Leave both blank only when the API permits access without a login. |
 | NanoGPT | Your NanoGPT API key if NanoGPT writes the prompts |
 | Venice | Your Venice key for Venice writing, pictures or optional server vision |
-| SpicyAPI | Required for direct SpicyAPI pictures even if saved in the extension. The native worker does not support SpicyAPI as a writer |
+| SpicyAPI | Optional when the key is saved in the extension. Used for SpicyAPI pictures and for SpicyAPI writing |
 | Runware | Only for Runware pictures |
 | Venice vision model ID | Optional exact Venice model ID with multi-image vision support for server likeness and wardrobe comparisons. Requires the Venice key |
 | RedPill API key | Paste the key at the hidden prompt for RedPill writing or server vision |
@@ -83,7 +78,7 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 
 For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. For optional server learning, enter a Venice or RedPill key and select the vision provider and model in the extension. For **Venice writing + Venice pictures**, one Venice key covers both.
 
-The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank RedPill, NanoGPT, Venice or Runware keys allow the original extension fallback. Clearing a worker key leaves any extension copy intact.
+The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank RedPill, NanoGPT, Venice, SpicyAPI or Runware keys use the key saved in the extension. **Settings → Docker companion** shows where each key comes from (Docker, extension or missing). Clearing a worker key leaves any extension copy intact.
 
 **If preflight reports HTTP 401**, open your Marinara URL in a private browser window on the LAN to verify your login. The worker has its own connection and cannot use a browser session. If necessary, check **Settings → Advanced → Access** in Marinara or the Engine's `BASIC_AUTH_USER` and `BASIC_AUTH_PASS` configuration. The admin secret is separate from this login. Keep credentials out of commands and logs. The installer offers one login-only retry using the existing build. After a failed first setup, rerun the entire Git clone block in step 2. Press Enter to retain each saved provider key. The installed key manager is intended for a running worker.
 

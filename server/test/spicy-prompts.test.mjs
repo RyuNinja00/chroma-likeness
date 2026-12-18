@@ -88,8 +88,9 @@ test("follow-on edits retain the moment and oversized inputs fail before a parti
     assert.throws(()=>spicyEditPrompt({...details,model,limit:30}),/too short/);
   }
 });
-test("worker requires separate credentials, direct mode and an explicit supported model",()=>{
-  assert.throws(()=>validate(config,{}),/CHROMA_SPICYAPI_KEY/);
+test("worker uses the extension's SpicyAPI key unless Docker has one; direct mode and a supported model",()=>{
+  assert.equal(validate(config,{}).imageKey,"client-only");
+  assert.throws(()=>validate({...config,spicyKey:""},{}),/SpicyAPI key/);
   assert.throws(()=>validate(config,{CHROMA_SPICYAPI_KEY:"x",CHROMA_SHARED_MEDIA:"1"}),/direct mode/);
   assert.throws(()=>worker("unknown"),/supported/);
   assert.equal(worker(qwen).imageKey,"server-key");

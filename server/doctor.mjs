@@ -34,8 +34,10 @@ export async function doctor(api,env=process.env,fs={access,readFile,statfs}){
   }
  }
  if(shared){
-  try{const cfg=validate(shared.config||{},env);add("provider configuration",true,cfg.provider+" text / "+cfg.imageProvider+" images (credentials present, not authenticated)");}
-  catch(e){add("provider configuration",false,e.message);}
+  // A fresh install often runs before anything was saved in the extension: say what to do.
+  if(!shared.config?.imageProvider)add("provider configuration",false,"No Chroma settings saved yet. In Marinara open Chroma Likeness → Settings, enter your keys, choose the writing and picture models, tap Save settings, then run the installer again.");
+  else try{const cfg=validate(shared.config||{},env);add("provider configuration",true,cfg.provider+" text / "+cfg.imageProvider+" images (credentials present, not authenticated)");}
+  catch(e){add("provider configuration",false,e.message+". Fix it in Chroma Likeness → Settings, tap Save settings, then run the installer again.");}
   const c=shared.serverRuntime;
   add("native mode",true,c?.enabled?(c.protocol==="native-v1"?(c.paused?"paused":"enabled"):"legacy protocol; re-enable from extension"):"standby; enable after deployment");
  }

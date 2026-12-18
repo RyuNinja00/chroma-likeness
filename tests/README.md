@@ -35,4 +35,6 @@ Each script prints its results and ends with `ERRORS: []` when the page threw no
 | `test_comfy.js` | No browser: the ComfyUI graphs (SDXL: sampler by checkpoint name, batched hearts, two-person masks, detail pass; Klein: text-to-image, 4 chained references, KV cache, speeds), the 1,500-character prompt, and which gallery pictures can be hearted |
 | `test_roleplay.py` | Marinara’s trackers (asked once, Turn on PATCHes metadata without Illustrator, the writer gets the game-state snapshot), The user's own character taking a photo in Roleplay, following whichever chat is open, 📷 Picture the last reply, attaching to the reply via PATCH `/extra`, several photos in one reply (counted from the text, or listed by the writer) each pictured and attached together, chat-view reload, retry when the writer answers in prose |
 
+Docker install end to end (real installer, real Docker, mock Marinara, the extension in Chrome): `bash scripts/docker-e2e/run.sh` (add `--standin` without Docker Hub access).
+
 The tests use a mocked version of Marinara's page, not the real app. Check anything that depends on Marinara's chat view in the real app.

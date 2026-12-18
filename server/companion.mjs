@@ -31,7 +31,7 @@ export function reservedTime(ranges,date=new Date()){
 // are never relaxed by a shared extension-storage write.
 const present=x=>typeof x==="string"&&!!x.trim();
 const credentials={nanogpt:["CHROMA_NANOGPT_KEY","nanoKey"],redpill:["CHROMA_REDPILL_KEY","redpillKey"],
-  venice:["CHROMA_VENICE_KEY","veniceKey"],runware:["CHROMA_RUNWARE_KEY","runwareKey"],spicyapi:["CHROMA_SPICYAPI_KEY"]};
+  venice:["CHROMA_VENICE_KEY","veniceKey"],runware:["CHROMA_RUNWARE_KEY","runwareKey"],spicyapi:["CHROMA_SPICYAPI_KEY","spicyKey"]};
 function asNumber(value,min,max){
   if(!Number.isInteger(value)||value<min||value>max)throw Error("Invalid number");
   return value;

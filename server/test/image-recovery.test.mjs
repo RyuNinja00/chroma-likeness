@@ -76,3 +76,23 @@ test("the worker counts a recovery retry and refuses it when the image allowance
     }finally{await rm(dir,{recursive:true,force:true});}
   }
 });
+
+test("explicit scenes skip filtered models unless the extension says to keep the chosen one",async()=>{
+  const sent=[];const fetcher=async(_u,o)=>{const b=JSON.parse(o.body);sent.push(b.modelId||b.model);return b.modelId?png():genOk();};
+  const heart={...solo,refs:["data:image/png;base64,iVBORw=="]};
+  await image({...base,explicitRoute:"uncensored"},{prompt:"Pat topless on the bed",ratio:"3:4"},heart,fetcher);
+  await image({...base,explicitRoute:"uncensored"},{prompt:"Pat in a café",ratio:"3:4"},heart,fetcher);
+  await image({...base,explicitRoute:"chosen"},{prompt:"Pat topless on the bed",ratio:"3:4"},heart,fetcher);
+  await image({...base,gen:"seedream-v5-5",explicitRoute:"uncensored"},{prompt:"Pat naked in the shower",ratio:"1:1"},solo,fetcher);
+  assert.deepEqual(sent,["qwen-edit-uncensored","seedream-v5-5-edit","seedream-v5-5-edit","lustify-v8"]);
+  assert.equal(validate({textProvider:"venice",veniceKey:"v",imageProvider:"venice",textModels:{venice:{writer:"w"}},veniceModels:{gen:"g"},explicitRoute:"chosen"},{}).explicitRoute,"chosen");
+});
+
+test("SpicyAPI as the writing provider uses the extension's SpicyAPI key",async()=>{
+  const cfg=validate({textProvider:"spicyapi",spicyKey:"spicy-from-extension",textModels:{spicyapi:{writer:"spicy/roleplay-70b"}},imageProvider:"venice",veniceKey:"v",veniceModels:{gen:"lustify-v8"}},{});
+  assert.equal(cfg.provider,"spicyapi");assert.equal(cfg.textKey,"spicy-from-extension");
+  assert.equal(validate({textProvider:"spicyapi",spicyKey:"x",textModels:{spicyapi:{writer:"w"}},imageProvider:"venice",veniceKey:"v",veniceModels:{gen:"g"}},{CHROMA_SPICYAPI_KEY:"docker"}).textKey,"docker","a Docker key wins");
+  const {writerPing}=await import("../providers.mjs");
+  let url,auth;await writerPing(cfg,async(u,o)=>{url=u;auth=o.headers.authorization;return Response.json({choices:[{message:{content:"ok"}}]});});
+  assert.equal(url,"https://api.spicyapi.ai/v1/chat/completions");assert.equal(auth,"Bearer spicy-from-extension");
+});

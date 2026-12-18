@@ -67,3 +67,10 @@ test("doctor distinguishes a missing or rejected Marinara login, stops after one
   assert.doesNotMatch(JSON.stringify(r),/private/);
  }
 });
+test("a preflight before anything was saved in the extension says what to do",async()=>{
+ const {doctor}=await import("../doctor.mjs");
+ const api={extension:async()=>({id:"e"}),storage:async()=>({}),chats:async()=>[],turns:async()=>[]};
+ const fs={access:async()=>{},statfs:async()=>({bavail:1e9,bsize:1}),readFile:async()=>{throw Object.assign(Error(),{code:"ENOENT"});}};
+ const r=await doctor(api,{},fs);
+ assert.match(r.checks.find(c=>c.name==="provider configuration").detail,/No Chroma settings saved yet.*Save settings/);
+});
