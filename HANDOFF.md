@@ -1,6 +1,27 @@
 # Chroma Likeness server development handoff
 
-Updated December 18, 2026 · Client **4.5.1-server.31** · Native worker **0.8.1**
+Updated December 18, 2026 · Client **4.5.1-server.32** · Native worker **0.9.0**
+
+## Detailed edit prompts for Seedream and FLUX.2 (0.9.0 / server.32)
+
+**Asked:** could longer or more detailed image-to-image prompts reduce extra limbs, bad anatomy and bad textures on Seedream 5.0 Pro, Seedream 5.5 and FLUX.2 Pro (SpicyAPI)?
+
+**What the sources say:**
+- SpicyAPI: all three take prompts up to 5,000 characters and none has a negative prompt. FLUX.2 Pro edit takes 3 images, is marked filtered, and SpicyAPI's tests found it refusing portrait edits.
+- ByteDance: keep Seedream prompts under 600 English words. Longer prompts scatter and drop detail (Runware's guide). Use a closing "keep" clause, and constraints as directives or a "leave out" list (Luma's 5.5 guide). Use concrete descriptors ("visible pores") instead of quality adjectives.
+- BFL (FLUX.2): front-load the subject and action. No negative prompts, so write "sharp focus" instead of "no blur". 30–80 words is typical, 80–300+ for complex scenes.
+- The old context-limit problem was Qwen (about 800 characters) and FLUX.2 Klein (about 512 tokens). It doesn't apply here.
+
+**Changed:**
+- `spicyEditProfile()` now has `scene` and `budget` per editor. FLUX.2 Pro and Dev edits are added (`kind:"flux"`, 3 references).
+- The writer hints ask for body orientation, visible limbs, hand placement, shot size, camera height and distance, light and fabrics.
+- `spicyQuality()` builds the look and limits lines. `spicyEditPrompt()` orders the prompt: change, camera, look, notes, keep, limits, anchor. Under a tight limit it drops the look line first, then the limits.
+- The worker writer gets "up to N characters", and `promptMax` follows the editor. Seedream and FLUX.2 pictures from text get the same lines.
+- `fluxFallback()` retries a failed FLUX.2 task once on Seedream 5.5. In the extension, `pictureContext()` sizes scenes from the profile, and FLUX.2 pictures from text get the lines too.
+
+**Unverified:**
+- The FLUX.2 text-to-image IDs (`black-forest-labs/flux-2-pro/text-to-image`, `…/flux-2-dev/text-to-image`) follow SpicyAPI's naming but weren't confirmed. The edit ID is from SpicyAPI's page.
+- No paid render compared old and new prompts. A useful check: the same hearted pose (hands holding something, full body) on Seedream 5.5 before and after, looking at hands, limb count and skin texture at 100%.
 
 ## Docker install and extension settings, verified (0.8.1)
 
