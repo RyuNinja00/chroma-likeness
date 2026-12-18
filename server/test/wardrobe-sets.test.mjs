@@ -196,3 +196,26 @@ test("a set reports its provider cost when the provider gives one",async()=>fixt
  assert.equal(shared["serverSetProgress/a"].cost,0.025);
  assert.equal(ledger.recent(8).find(j=>j.kind==="set-frame").cost,0.0125);
 }));
+test("0.9.1: Another 📸 keeps the picked photo when the heart already fills the three picture slots",async()=>fixture(async({worker,req,providers,api,refsSeen})=>{
+ Object.assign(req,{kind:"scene",scene:"The next photo in this series",follow:{path:"/api/gallery/file/a/pick.png",caption:"Pat on the balcony"}});delete req.scenes;
+ providers.profile=c=>({...c,refs:["heart","extra1","extra2"]});
+ providers.plan=async()=>({characterId:"p",characterIds:["p"],prompt:"Pat leans on the rail",ratio:"3:4",outfits:{},outfitKeys:{}});
+ providers.validate=()=>({imageProvider:"spicyapi",edit:"bytedance/seedream-5.5/edit"});
+ let planSeen;const image=providers.image;providers.image=async(cfg,p,person)=>{planSeen=p;return image(cfg,p,person);};
+ api.response=async()=>new Response(Uint8Array.of(137,80,78,71),{headers:{"content-type":"image/png"}});
+ await step(worker);
+ // 0.9.0 appended it as a fourth picture, which the SpicyAPI request then cut off.
+ assert.deepEqual(refsSeen,[["heart","extra1","data:image/png;base64,iVBORw=="]]);
+ assert.equal(planSeen.followPhoto,true);
+}));
+test("0.9.1: a job that needs review says what went wrong in the Activity log summary",async()=>fixture(async({worker,providers,ledger})=>{
+ providers.image=async()=>{throw Object.assign(Error("SpicyAPI task did not complete (failed, CONTENT_POLICY)"),{detail:"flagged by moderation"});};
+ await step(worker,2);
+ const job=ledger.recent(8).find(j=>j.status==="needs-review");
+ assert.equal(job.error,"SpicyAPI task did not complete (failed, CONTENT_POLICY): flagged by moderation");
+}));
+test("0.9.1: failure text never carries a key",async()=>{
+ const {failureText}=await import("../worker.mjs");
+ assert.equal(failureText(Error("Upstream said: invalid key sk-123456\nretry")),"Upstream said: invalid key … retry");
+ assert.equal(failureText(Error("Bearer abc.def failed")),"Bearer … failed");
+});

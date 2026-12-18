@@ -86,8 +86,13 @@ function clipPrompt(text,limit){
   return (at>limit*0.6?cut.slice(0,at):cut).replace(/[\s,;:]+$/,"");
 }
 const seedreamFallback={edit:"bytedance/seedream-5.5/edit",gen:"bytedance/seedream-5.5/text-to-image"};
+// Only a task SpicyAPI itself failed (how FLUX.2 refusals arrive) or a 400/422 at
+// submission is retried. A bad key (401/403), no balance (402), rate limit (429), a
+// server error, a timeout or a download that failed after a finished (paid) render
+// is not: Seedream would fail the same way, or the first picture was already billed.
 export function fluxFallback(cfg,p,person,request,error){
-  if(!/^black-forest-labs\/flux-2-/.test(request.model)||error?.cancelled||/timed out|cancelled|Invalid SpicyAPI|reference/i.test(String(error?.message||"")))return null;
+  if(!/^black-forest-labs\/flux-2-/.test(request.model)||error?.cancelled||error?.afterRender)return null;
+  if(!error?.taskFailed&&!(error?.submission&&[400,422].includes(error?.status)))return null;
   const role=request.references.length?"edit":"gen",to=seedreamFallback[role];
   try{return {reason:"refusal",model:to,request:imageRequest({...cfg,[role]:to},p,person)};}catch{return null;}
 }
@@ -438,7 +443,7 @@ function spicyRequest(cfg,p,cast){
   }
   const scene=p.prompt.startsWith(adultAnchor)?p.prompt.slice(adultAnchor.length).trim():p.prompt;
   const prompt=spicyEditPrompt({model,scene,people:cast,angles,garments,local:p.localEdit,
-    anchor:adultAnchor});
+    follow:Boolean(p.followPhoto&&single&&angles>0),anchor:adultAnchor});
   return {...base,prompt,references};
 }
 export function imageRequest(cfg,p,person) {
@@ -491,8 +496,9 @@ export async function image(cfg,p,person,fetcher=fetch){
       // SpicyAPI marks FLUX.2 Pro as filtered and found it refusing portrait edits; a refused
       // task isn't charged. Try once on Seedream 5.5, reserved like any other retry.
       const plan=fluxFallback(cfg,p,person,request,e);
-      if(!plan||await cfg.onImageRetry?.(plan)===false)throw e;
-      const r=await renderSpicy(plan.request,cfg.imageKey,fetcher,{id:cfg.jobId+"-retry",allowed:cfg.allowed});
+      // No retry hook (a server test picture) means nobody reserved the second call: don't make it.
+      if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
+      const r=await renderSpicy(plan.request,cfg.imageKey,fetcher,{id:(cfg.jobId||randomUUID())+"-retry",allowed:cfg.allowed});
       return {...r,recovered:plan.reason};
     }
   }
@@ -504,7 +510,8 @@ export async function image(cfg,p,person,fetcher=fetch){
   catch(e){
     const plan=imageRecovery(cfg,p,person,request,e);
     // The retry is a second paid image call: the worker reserves and records it first.
-    if(!plan||await cfg.onImageRetry?.(plan)===false)throw e;
+    // Without a hook that says yes (a server test picture), it is never made.
+    if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
     const r=await renderImage(plan.request,cfg.imageKey,fetcher,plan.request.references.length?"":cfg.negative);
     return {...r,recovered:plan.reason};
   }

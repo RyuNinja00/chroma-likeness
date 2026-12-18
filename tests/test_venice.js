@@ -25,9 +25,10 @@ const imageRoles = new Set(["gen", "edit"]);
 function textProvider(){return config.textProvider || "nanogpt"}
 const imageProviderNames = { venice: "Venice", spicyapi: "SpicyAPI" };
 let imageProviderOverride = null;
+async function browserSpendGate(){return true}
 `;
 eval(env + span("// Shorten at a whole word", "// NanoGPT")
-  + span("// Venice (venice.ai): the default picture provider", "// Writing and vision run on NanoGPT (default), Venice or SpicyAPI.")
+  + span("// Venice (venice.ai): the default picture provider", "// Writing and vision run on")
   + grab("function seedreamVersion")
   + span("const veniceBlocked", "async function ouImage(")
   + span("// Venice is the default. Until a Venice key is saved", "function runwareKey()")

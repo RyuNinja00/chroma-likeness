@@ -62,7 +62,7 @@ export class Ledger {
     if(changed)await this.save();
   }
   recent(limit=12) {
-    return Object.entries(this.state.jobs).sort((a,b)=>(b[1].updated||b[1].at||0)-(a[1].updated||a[1].at||0)).slice(0,limit).map(([id,j])=>({id:id.slice(0,12),kind:j.kind||"unknown",status:j.status,stage:j.stage||null,writerReason:typeof j.writerReason==="string"?j.writerReason.slice(0,120):null,recovery:typeof j.imageRecovery==="string"?j.imageRecovery.slice(0,80):null,cost:typeof j.cost==="number"?j.cost:null,textAt:j.textSubmittedAt||null,imageAt:j.imageSubmittedAt||null,at:j.updated||j.at||0,httpStatus:j.httpStatus||null,mirrorFailed:!!j.mirrorFailed,postDeliveryWarning:!!j.postDeliveryWarning,recoverablePhoto:!!j.spool,spoolCleanupWarning:!!j.spoolCleanupWarning}));
+    return Object.entries(this.state.jobs).sort((a,b)=>(b[1].updated||b[1].at||0)-(a[1].updated||a[1].at||0)).slice(0,limit).map(([id,j])=>({id:id.slice(0,12),kind:j.kind||"unknown",status:j.status,stage:j.stage||null,writerReason:typeof j.writerReason==="string"?j.writerReason.slice(0,120):null,recovery:typeof j.imageRecovery==="string"?j.imageRecovery.slice(0,80):null,cost:typeof j.cost==="number"?j.cost:null,textAt:j.textSubmittedAt||null,imageAt:j.imageSubmittedAt||null,at:j.updated||j.at||0,httpStatus:j.httpStatus||null,error:typeof j.error==="string"?j.error.slice(0,160):null,mirrorFailed:!!j.mirrorFailed,postDeliveryWarning:!!j.postDeliveryWarning,recoverablePhoto:!!j.spool,spoolCleanupWarning:!!j.spoolCleanupWarning}));
   }
   reviewJobs(limit=10,offset=0) {
     const jobs=Object.entries(this.state.jobs).filter(([,j])=>j.status==="needs-review"&&j.chat&&j.galleryId&&j.galleryUrl).sort((a,b)=>a[0].localeCompare(b[0]));

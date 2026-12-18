@@ -60,7 +60,9 @@ export function spicyWardrobeChange(scene) {
   });
 }
 
-export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,anchor="",limit=Infinity}) {
+// follow: the last angle image is an earlier photo to continue from ("Another 📸"), not a
+// view for identity.
+export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,follow=false,anchor="",limit=Infinity}) {
   const spec=spicyEditProfile(model);
   local=local||spicyLocalEdit(scene);
   if(!spec)throw Error("Unknown SpicyAPI editor.");
@@ -81,7 +83,9 @@ export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continu
   const roles=[],details=[],focus=[];
   if(!qwen){
     people.forEach((p,i)=>roles.push("Image "+(i+1)+" supplies "+(pair?names[i]+"'s":"the subject's")+" identity."));
-    for(let i=0;i<angles;i++)roles.push("Image "+(people.length+i+1)+" is another angle of the same person in Image 1.");
+    for(let i=0;i<angles;i++)roles.push(follow&&i===angles-1
+      ?"Image "+(people.length+i+1)+" is the previous photo: continue its place, light and outfit; identity comes from Image 1."
+      :"Image "+(people.length+i+1)+" is another angle of the same person in Image 1.");
   }
   let ref=people.length+angles;
   for(const g of garments){

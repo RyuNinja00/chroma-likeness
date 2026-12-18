@@ -96,3 +96,10 @@ test("SpicyAPI as the writing provider uses the extension's SpicyAPI key",async(
   let url,auth;await writerPing(cfg,async(u,o)=>{url=u;auth=o.headers.authorization;return Response.json({choices:[{message:{content:"ok"}}]});});
   assert.equal(url,"https://api.spicyapi.ai/v1/chat/completions");assert.equal(auth,"Bearer spicy-from-extension");
 });
+
+test("0.9.1: without a retry hook (a server test picture) a refusal is never retried",async()=>{
+  let n=0;
+  const fetcher=async()=>{n++;return new Response(png().body,{headers:{"content-type":"image/png","x-venice-is-content-violation":"true"}});};
+  await assert.rejects(image({...base},{prompt:"Pat on a beach",ratio:"3:4"},{...solo,refs:["data:image/png;base64,iVBORw=="]},fetcher),/declined/);
+  assert.equal(n,1,"0.9.0 made a second, unrecorded paid call here");
+});
