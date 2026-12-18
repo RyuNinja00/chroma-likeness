@@ -210,7 +210,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.29";
+const manifestVersion = "4.5.1-server.30";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -1983,7 +1983,29 @@ async function chatCompletion(body, key = textKey(), provider = textProvider()) 
     throw e;
   }
 }
+// While server mode is on, the Docker worker owns spending: its pause switch and
+// usage limits don’t reach buttons that still call providers from this browser.
+// Every browser-side paid call goes through this gate: refused while server jobs
+// are paused, and confirmed once per button press (or two minutes) otherwise.
+let browserSpendUntil = 0;
+async function browserSpendGate(kind) {
+  if (!serverStore) return;
+  let control;
+  try { control = (await serverStore.get())?.serverRuntime; } catch { control = serverData?.serverRuntime; }
+  if (!control?.enabled) return;
+  if (control.paused) {
+    logStep("Not sent: server jobs are paused, so browser-side " + kind + " calls are paused too", "warn");
+    throw Error("Server jobs are paused, so buttons that call a paid provider from this browser are paused too. Resume server jobs first.");
+  }
+  if (Date.now() < browserSpendUntil) return;
+  if (!window.confirm("This " + kind + " runs in this browser, not on your server. It uses the keys saved in this browser and isn’t counted in the Docker usage limits. Continue?")) {
+    throw Error("Cancelled: nothing was sent to the provider.");
+  }
+  browserSpendUntil = Date.now() + 120000;
+  logStep("Browser-side " + kind + " approved while server mode is on (not counted in Docker limits)", "warn");
+}
 async function sendChat(body, key, provider) {
+  await browserSpendGate(Array.isArray(body.messages?.at(-1)?.content) ? "vision call" : "writing call");
   const name = textProviderNames[provider];
   if (!key) throw Error("Enter your " + name + " key in Settings and save it.");
   if (!body.model) throw Error("Choose a " + name + " " + (Array.isArray(body.messages?.at(-1)?.content) ? "vision" : "writing") + " model in Settings and save it.");
@@ -2527,6 +2549,7 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
 }
 async function renderPictureOnce(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras, who = "") {
   if (!model) throw Error("Choose a " + imageProviderNames[imageProvider()] + " image model in Settings and save it.");
+  if (imageProvider() !== "comfyui") await browserSpendGate("picture");
   const clean = prompt.trim();
   if (!clean) throw Error("Enter an image prompt.");
   // ComfyUI started after Marinara (or a model was added): its list is out of date, so read it again first.
@@ -3042,6 +3065,7 @@ async function animatePicture(row, character) {
 async function animatePictureNow(row, character) {
   const model = modelFor("video");
   if (!videoEnabled()) throw Error("Moving photos are switched off in Settings.");
+  await browserSpendGate("moving photo (1 text call + 1 video)");
   const path = imgPath(row.url);
   if (!path) throw Error("Unsupported image address.");
   const chat = row.chatId || decodeURIComponent(path.split("/")[4]);
@@ -3458,6 +3482,7 @@ function fail(e) {
 async function action(fn) {
   if (busy || initializing) return;
   busy = true;
+  browserSpendUntil = 0;
   form.querySelector("fieldset").disabled = true;
   try {
     await fn();
@@ -3465,6 +3490,7 @@ async function action(fn) {
     fail(e);
   } finally {
     busy = false;
+    browserSpendUntil = 0;
     form.querySelector("fieldset").disabled = false;
   }
 }
@@ -3553,8 +3579,18 @@ button(serverSection,"Skip selected chat's automatic backlog (paused worker only
 });
 const serverScopeSelect = label(serverSection, "Server monitoring scope", node("select"));
 options(serverScopeSelect, [["selected","Selected target chat only"],["list","Selected chat IDs"],["all","All eligible chats (including new chats)"]]);
-serverScopeSelect.value = "all";
+// Start on the narrowest scope. serverModeGate() puts the saved scope back into
+// the form as soon as it reads shared storage, unless the user has changed it.
+serverScopeSelect.value = "selected";
+let serverScopeTouched = false;
 const serverIdsInput = label(serverSection, "Chat IDs for list mode (comma separated)", node("textarea"));
+serverScopeSelect.addEventListener("change", () => { serverScopeTouched = true; });
+serverIdsInput.addEventListener("input", () => { serverScopeTouched = true; });
+function showSavedScope(control) {
+  if (serverScopeTouched || !control?.enabled) return;
+  if (["selected", "list", "all"].includes(control.scope)) serverScopeSelect.value = control.scope === "selected" ? "list" : control.scope;
+  if (control.scope !== "all" && Array.isArray(control.chatIds)) serverIdsInput.value = control.chatIds.join(", ");
+}
 serverSection.append(node("small", "All mode checks Conversation, Roleplay and Game chats; each new reply may use your configured text model. Existing replies are baselined, not replayed. Choose list mode to limit usage."));
 function pendingWardrobe(shared){
   const c=shared?.serverRuntime;
@@ -3577,6 +3613,9 @@ button(serverSection, "Enable / update server monitoring", async () => {
   const saved = await serverStore.get();
   if (!saved?.config) throw Error("Save provider settings in Marinara before enabling server mode.");
   if(saved.serverRuntime?.enabled&&!serverDrained(saved))throw Error("Pause server jobs and wait for the drained confirmation before changing scope.");
+  const before=saved.serverRuntime?.enabled?saved.serverRuntime:null;
+  const widening=scope==="all"?before?.scope!=="all":before&&before.scope!=="all"&&ids.some(id=>!before.chatIds?.includes(id));
+  if(widening&&!window.confirm("Monitor "+ids.length+" chat"+(ids.length===1?"":"s")+(scope==="all"?" (all eligible chats, including new ones)":"")+" on the server? Each new reply in them may use your writing model. Currently monitored: "+(before?(before.scope==="all"?"all chats":(before.chatIds?.length||0)+" chats"):"none")+"."))return;
   if (!modelFor("writer")) throw Error("Save the writing model first. Provider keys can be configured in the native worker environment.");
   const baselines = {};
   // enabledAt is the baseline for all mode; do not read every chat during activation.
@@ -3585,6 +3624,7 @@ button(serverSection, "Enable / update server monitoring", async () => {
   const control = { enabled: true, protocol: "native-v1", scope, chatIds: scope==="all"?[]:ids, baselines, enabledAt: Date.now(), revision: uid() };
   await serverStore.patch({ serverRuntime: control });
   if (serverData) serverData.serverRuntime = control;
+  serverScopeTouched = false;
   serverModeLine.textContent = "Server mode enabled for " + ids.length + " chats; local automatic polling is paused.";
   note("Server monitoring enabled. Check the worker's heartbeat; no automatic browser fallback.");
 });
@@ -4092,7 +4132,7 @@ options(handoffSelect, [
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
 const serverSetsSelect = label(settings, "Server · Conversation photo sets", node("select"));
-options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two or three photos (one paid job each)"]]);
+options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two to four photos (one paid job each)"]]);
 const serverReturnSelect = label(settings, "Server · when a linked scene ends", node("select"));
 options(serverReturnSelect, [["off", "Return outfit and mood only"], ["on", "Also share the last scene photo in the original chat"]]);
 const serverMemorySelect = label(settings, "Server · remember changes between photos", node("select"));
@@ -4171,6 +4211,36 @@ dockerStatus.style.whiteSpace="pre-line";
 dockerStatus.style.overflowWrap="anywhere";
 dockerStatus.setAttribute("role","status");
 dockerBox.append(dockerStatus);
+// Server tests: the browser test buttons below prove only this browser’s keys.
+// These ask the Docker worker to run one request with its own keys and models.
+const dockerTestLine=node("small");
+dockerTestLine.setAttribute("role","status");
+dockerBox.append(dockerTestLine);
+let shownDiagnostic="";
+async function queueDiagnostic(kind){
+  if(!serverStore)throw Error("Marinara shared extension storage is unavailable.");
+  const shared=await serverStore.get(),status=shared.serverWorkerStatus||{};
+  const age=Date.now()-Number(status.at||0);
+  if(status.runtime!=="node"||!(age>=0&&age<120000))throw Error("No recent heartbeat from the Docker worker. Check that the container is running.");
+  if(status.diagnostics!==1)throw Error("Update the Docker worker to 0.7.0 or later to test it from here.");
+  if(shared.serverRuntime?.enabled&&shared.serverRuntime.paused)throw Error("Resume server jobs first: a paused worker makes no provider calls.");
+  const old=shared.serverDiagnostic;
+  if(old&&shared.serverDiagnosticResult?.id!==old.id&&Date.now()-Number(old.at||0)<600000)throw Error("A server test is already waiting.");
+  const req={id:uid(),kind,revision:shared.serverRuntime?.revision||null,at:Date.now()};
+  await serverStore.patch({serverDiagnostic:req});
+  dockerTestLine.textContent="Server "+kind+" test queued; the result appears here within a minute or two.";
+  logStep("Docker · server "+kind+" test queued");
+}
+function showDiagnostic(shared){
+  const req=shared?.serverDiagnostic,result=shared?.serverDiagnosticResult;
+  if(!req||result?.id!==req.id||shownDiagnostic===result.id)return;
+  shownDiagnostic=result.id;
+  const text="Server "+result.kind+" test: "+result.status+(result.detail?" · "+result.detail:"")+(result.workerVersion?" (worker "+result.workerVersion+")":"");
+  dockerTestLine.textContent=text;
+  logStep(text,result.status==="ok"?"info":"warn");
+}
+button(dockerBox,"Test server writer (1 small text call on Docker)",()=>queueDiagnostic("writer"));
+button(dockerBox,"Test server picture (1 image call on Docker, not posted)",()=>queueDiagnostic("image"));
 const dockerVision=label(dockerBox,"Server vision for wardrobe and likeness learning",node("select"));
 options(dockerVision,[["inherit","Use Docker settings"],["off","Off"],["redpill","RedPill"],["venice","Venice"]]);
 const dockerModel=label(dockerBox,"Server vision model ID · must accept multiple images",node("input"));
@@ -4455,7 +4525,7 @@ button(controls, "Save settings", async () => {
   );
   if (!catalog.meta.size || !catFor("writer").lists.writer.length) refreshPickers(true).catch(() => {});
 });
-button(controls, "Check connection (free)", async () => {
+button(controls, "Check connection in this browser (free)", async () => {
   const lines = [];
   await withFormSettings(async () => {
     const relay = relayAddress();
@@ -4563,7 +4633,7 @@ button(controls, "Check connection (free)", async () => {
   for (const l of lines) logStep("Check connection: " + l, /^[✗⚠]/.test(l) ? "warn" : "info");
   note(lines.join("\n"));
 });
-button(controls, "Test generation + edit (2 image calls, free on ComfyUI)", async () => {
+button(controls, "Test generation + edit in this browser (2 image calls, free on ComfyUI)", async () => {
   const gen = pickers.gen.value, edit = pickers.edit.value;
   if (!keyInput.value.trim()) throw Error(imageProviderSelect.value === "comfyui" ? "Enter ComfyUI’s address first." : "Enter your " + imageProviderNames[imageProviderSelect.value] + " key first.");
   clearTests();
@@ -4604,7 +4674,7 @@ button(controls, "Test generation + edit (2 image calls, free on ComfyUI)", asyn
       ". Check the thumbnails below: the second should show the same apple on a blue plate. Nothing was posted to chat.");
   });
 });
-button(controls, "Test writer + vision (2 small text calls)", async () => {
+button(controls, "Test writer + vision in this browser (2 small text calls)", async () => {
   const writerModel = pickers.writer.value, visionModel = pickers.vision.value;
   await withFormSettings(async () => {
     note("Step 1 of 2 · asking " + writerModel + " for a JSON reply…");
@@ -4952,7 +5022,8 @@ button(smart,"Preview who would be pictured (1 text call)",async()=>{
   const mood = m && Number.isFinite(Number(m.level)) ? " Mood " + m.level + "/10" + (m.note ? " (" + m.note + ")" : "") + "." : "";
   note(plan?.people?.length
     ? (plan.unprompted ? (plan.ctx?.arena === "conversation" ? "She would send one on her own: " : "Would illustrate this beat on its own: ") : "") + plan.people.map(c=>c.name).join(" + ")+" — "+plan.scene + (plan.shot ? " · " + plan.shot : "") + "." + mood
-    : "No photo for the latest exchange." + mood);
+    : "No photo for the latest exchange." + mood + (serverData?.serverRuntime?.enabled ? " (Browser planner preview: the Docker worker plans separately and can decide differently.)" : ""));
+  if (serverData?.serverRuntime?.enabled && plan?.people?.length) note(output.textContent + " (Browser planner preview: the Docker worker plans separately and can decide differently.)");
 });
 let lastContextTurn;
 const lastTurns = new Map();
@@ -5601,6 +5672,8 @@ button(create, "Send dare (1 text call + 3 paid images)", async () => {
   try { await host("/chats/" + enc(chatId) + "/messages", "POST", { role: "user", content: dare, extra: { chromaLikenessDare: true } }); refreshChatView(chatId); }
   catch (e) { note("Could not post your dare to the chat (" + e.message + "); she will still answer it."); }
   dareInput.value = "";
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, null, { count: 3, dare }); return; }
   await makeSet(chatId, c, null, 3, "", dare);
 });
 // ---------- Wardrobe: a thumbnail per outfit, and a folder for each ----------
@@ -5994,33 +6067,52 @@ const generateAndPostButton = button(create, "Generate and post (1 paid call)", 
   await store("settings","put",key,scene.slice(0,1800));
   if (id === chatId) await refreshRows();
 });
-// Native sets are independent everyday scenes, each with its own persistent job.
-const nativeSetScenes=label(create,"Server photo set: 2–3 everyday scenes, one per line",node("textarea"));
-nativeSetScenes.rows=3;
-nativeSetScenes.placeholder="At a café window\nWalking through a park\nReading in a library";
-button(create,"Queue everyday photo set on server",async()=>{
-  const id=chatId,c=cards.find(x=>x.id===characterSelect.value),other=cards.find(x=>x.id===companion.value);
-  if(!id||!c||!serverStore)throw Error("Select a character and enable native server monitoring.");
-  if(await chatArena(id)!=="conversation")throw Error("Native photo sets currently support Conversation mode.");
-  const scenes=nativeSetScenes.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  if(scenes.length<2||scenes.length>3||scenes.some(x=>x.length>600))throw Error("Enter 2–3 scenes, up to 600 characters each.");
-  const shared=await serverStore.get(),control=shared.serverRuntime;
-  if(!control?.enabled||control.protocol!=="native-v1"||control.paused)throw Error("Enable or resume native server monitoring.");
-  if(control.scope!=="all"&&!control.chatIds?.includes(id))throw Error("Chat is outside server scope.");
-  const key="serverManual/"+id,old=shared[key],result=shared["serverManualResult/"+id];
-  if(old?.revision===control.revision&&!old.receipt&&result?.id!==old.id&&Date.now()-old.at<1800000)throw Error("A request is already queued.");
-  await serverStore.patch({[key]:{id:uid(),kind:"set",scenes,characterIds:[c.id,other?.id].filter(Boolean),revision:control.revision,at:Date.now()}});
-  logStep("Docker · photo set request queued");
-  note("Set queued: up to "+scenes.length+" planning and image calls. Individual photos post as they finish.");
-});
 // Photo sets: one escalating sequence, same person, same place, posted together.
+// One control for both runtimes: with server mode on, the set is queued on the
+// Docker worker (any chat type, 2–4 photos, planned in one writer call).
 const setSize = label(create, "Photo set size", node("select"));
-options(setSize, [["3", "3 photos"], ["4", "4 photos"]]);
-button(create, "Generate a photo set (1 text call + 3–4 paid calls)", async () => {
-  if(serverStore&&(await serverStore.get())?.serverRuntime?.enabled)throw Error("Use the server photo set control while native monitoring is active.");
-  const c = cards.find((c) => c.id === characterSelect.value);
+options(setSize, [["2", "2 photos"], ["3", "3 photos"], ["4", "4 photos"]]);
+setSize.value = "3";
+const setShots = label(create, "Photo set shots (optional): one per line, 2–4 lines; leave empty to plan from the scene above or the chat", node("textarea"));
+setShots.rows = 3;
+setShots.placeholder = "Standing outside a café, smiling at the camera\nSitting by the window holding a coffee\nWalking down the street with her coffee";
+function setRequest() {
+  const scenes = setShots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (scenes.length && (scenes.length < 2 || scenes.length > 4 || scenes.some((x) => x.length > 600))) throw Error("Enter 2–4 shots, one per line, up to 600 characters each, or leave the shots empty.");
+  const premise = prompt.value.trim();
+  if (premise.length > 1800) throw Error("Keep the scene within 1800 characters.");
+  return { scenes, count: scenes.length || Number(setSize.value) || 3, premise: /^\/?retry$/i.test(premise) ? "" : premise };
+}
+async function queueServerSet(shared, id, c, other, { scenes = [], count, premise = "", dare = "" }) {
+  if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later for photo sets on the server (Unraid: run the update command, then reload this tab).");
+  const permission = picturePermission(shared, id);
+  if (!permission) return false;
+  let replyId;
+  if (await chatArena(id) !== "conversation") {
+    const latest = (await recentTurns(id)).at(-1);
+    checkPhotoReply(latest);
+    if (!latest.content?.trim()) throw Error("Wait for a completed reply.");
+    replyId = latest.id;
+  }
+  if (chatId !== id) throw Error("Chat changed. Select the scene again.");
+  const req = { id: uid(), kind: "set", characterIds: [c.id, other?.id].filter(Boolean), ...permission, at: Date.now(),
+    ...(scenes.length ? { scenes } : { count }), ...(premise ? { premise } : {}), ...(dare ? { dare: dare.slice(0, 300) } : {}), ...(replyId ? { replyId } : {}) };
+  await serverStore.patch({ ["serverManual/" + id]: req });
+  const n = scenes.length || count;
+  dockerProgress(id, "📷 Planning a " + n + "-photo set…", 60000);
+  logStep("Docker · " + n + "-photo set queued" + (dare ? " (dare)" : ""));
+  serverModeLine.textContent = "Photo set queued on server.";
+  note("Set queued on the server: 1 writing call plans all " + n + " photos, then 1 image call each. You can close this browser.");
+  return true;
+}
+const setButton = button(create, "Generate a photo set (1 text call + 2–4 paid images)", async () => {
+  const c = cards.find((c) => c.id === characterSelect.value), other = cards.find((x) => x.id === companion.value);
   if (!chatId || !c) throw Error("Select a chat and character first.");
-  await makeSet(chatId, c, cards.find((x) => x.id === companion.value), Number(setSize.value) || 3, prompt.value.trim());
+  const wanted = setRequest();
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, other, wanted); return; }
+  const premise = [wanted.premise, wanted.scenes.length ? "Shots, in order: " + wanted.scenes.map((x, i) => (i + 1) + ") " + x).join(" ") : ""].filter(Boolean).join(" ");
+  await makeSet(chatId, c, other, wanted.count, premise);
 });
 // One escalating set, used by the button, by dares and by contextual mode.
 async function makeSet(id, c, other, count, premise = "", dare = "") {
@@ -7566,8 +7658,10 @@ async function serverModeGate() {
   if (!fresh || typeof fresh !== "object") return false;
   serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
   showDockerStatus(fresh);
+  showDiagnostic(fresh);
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
+  showSavedScope(control);
   showPhotoActivity(fresh);
   logWorkerVersion(status);
   recordWorkerJobs(status);
@@ -7584,6 +7678,7 @@ async function serverModeGate() {
   serverPauseButton.textContent=control.paused?"Resume server jobs":"Pause server jobs (finish current job)";
   serverPauseButton.disabled=!active;
   generateAndPostButton.textContent=active?"Queue scene on server (1 text + up to 1 image call)":"Generate and post (1 paid call)";
+  setButton.textContent=active?"Queue photo set on server (1 text + 2–4 image calls)":"Generate a photo set (1 text call + 2–4 paid images)";
   serverJobLine.textContent="";
   if (active) {
     if(control.paused)serverModeLine.textContent+=serverDrained(fresh)?" Worker drained; safe to change scope or disable.":" Pause requested; waiting for current work to finish.";

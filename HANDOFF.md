@@ -1,6 +1,32 @@
 # Chroma Likeness server development handoff
 
-Updated December 16, 2026 · Client **4.5.1-server.29** · Native worker **0.6.2**
+Updated December 18, 2026 · Client **4.5.1-server.30** · Native worker **0.7.0**
+
+## Migration parity, part 1 (0.7.0 / server.30)
+
+An audit of `main` (4.5.0) against `server-side` found 54 gaps where original buttons still looked functional but weren't wired to Docker. This round fixed audit priorities 1 (reliability and billing) and 2 (photo sets).
+
+**Billing and spending**
+- The insisting writer retry (0.6.1) was a second paid call that was neither reserved nor recorded: a text limit of 1 allowed 2 writer requests, and pausing didn't stop it. `plan()` now asks `options.onRetry()`, which checks the allowance, quiet hours and pause, and records `textRetrySubmittedAt`; `Ledger.usage()` counts it. Test: `retry-accounting.test.mjs` (fails on 0.6.2).
+- Browser buttons that call providers directly bypassed Docker's pause and limits. `browserSpendGate()` in `sendChat()`, `renderPictureOnce()` (not ComfyUI) and `animatePictureNow()` refuses while server jobs are paused and confirms once per button press (2-minute window) otherwise. Browser mode is unchanged. Test: `browser-spend.test.mjs`.
+- The scope dropdown started on All eligible chats. It now starts on the selected chat, `showSavedScope()` fills in the saved scope and IDs until the user edits the form, and widening asks first.
+- Diagnostics: `server/diagnostics.mjs` runs `serverDiagnostic` requests (`writer`: `writerPing()`, one tiny call; `image`: one picture, not posted) with the worker's own keys, counted and refused while paused; also in standby. Client buttons in Docker companion; browser tests renamed "in this browser". Heartbeat advertises `diagnostics:1`. Test: `diagnostics.test.mjs`.
+
+**Photo sets**
+- One button (`setButton`) for both runtimes. Server mode queues `kind:"set"` with either `scenes` (2–4) or `count` (2–4) plus optional `premise`/`dare`, and `replyId` in Roleplay/Game. `validSet()`/`setTotal()` in `worker.mjs`; any chat mode.
+- One planning job (`set-plan`, kind `set-plan`) calls `plan()` with `options.set`; the planner returns `shots`, each validated by the same `shape()` as a single photo (adult anchor, minors refused, cast checks, outfits). Shots and caption are stored on the ledger job; frames (`set-frame`) use them with no writer call. Old in-flight sets with frames already claimed keep per-frame planning (`legacySet`).
+- Delivery: Roleplay/Game frames use `edit:{action:"append"}` on the chosen reply; Conversation frames 2+ join the first frame's message via the new `group` action in `api.deliver()`. Heartless solo sets use frame 1 (`Worker.frameReference()`) as the reference for later frames when an edit model is configured. The dare caption goes on the first photo.
+- Send dare queues a 3-photo dare set in server mode. Automatic requests recognise "four photos", "More!", "one more" and "more pics" (`continuity.mjs`).
+- Heartbeat advertises `photoSets:2`; the client asks older workers to update.
+
+**Checks:** 293 server tests pass. Extension tests comfy, handy, models, people, picinfo pass; prompts, venice and writer fail exactly as before. Browser tests (system Chrome via a Playwright launch wrapper): full_flow passes; arena and roleplay fail and continuity reports one OpenUncensored CORS check, identically on the previous commit. **Not tested live:** a real writer planning a set, the grouped Conversation PATCH on the installed Marinara, frame-1 reference bytes from the real gallery route, and the server test buttons against real keys.
+
+**Still open from the audit, in the recommended order**
+3. Unified wardrobe: Surprise me and Picture her in it run in the browser; automatic outfit collection doesn't create closet entries; "Add this to your wardrobe" isn't recognised; outfit thumbnails and the preferred outfit picture aren't wired to native clothing conditioning; thumbs, learning and undo histories are split; check the worn-outfit edit bug.
+4. Generation parity: Draft from recent chat and Preview use the browser planner (Preview now says so); custom negative prompt, repaint hand-off, automatic model fallback and learned prompt-length recovery are missing on the worker; limited SpicyAPI catalogue; no OpenUncensored or SpicyAPI writing.
+5. Likeness parity: **Regenerate imagined appearance writes a different cache from the one the worker reads** (it can look successful but change nothing); first-heart description needs browser vision; gallery ratings default to the browser; auto-share to Marinara isn't called by native learning.
+6. Gallery parity: Another 📸, Animate and Unlock are browser-only (now gated); no per-picture or per-set cost reporting.
+7. Multi-chat performance: chats are processed one at a time (about 2 minutes per idle rotation with 20 chats).
 
 ## Writer declines after 0.6.1 (0.6.2)
 

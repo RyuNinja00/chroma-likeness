@@ -128,3 +128,9 @@ test("only reciprocal in-scope scenes carry shared state, preserve home edits an
  assert.equal(s["state/chat"].outfits.q,"Home hat");assert.equal(s["state/chat"].outfits.p,"Blue coat");
  assert.equal(s["state/chat"].mood.level,4);assert.equal(deliveries.length,1);
 }));
+test("follow-ups recognise four photos and main's “More!”",()=>{
+  const t=u=>[{id:"u",role:"user",content:u},{id:"r",role:"assistant",content:"Here you go"}];
+  assert.equal(request(t("send me four photos"),null,true).total,4);
+  for(const u of ["More!","more please","one more","more pics"])assert.equal(request(t(u),{cast:["p"]},true).follow,true,u);
+  assert.deepEqual(request(t("no more"),{cast:["p"]},true),{});
+});

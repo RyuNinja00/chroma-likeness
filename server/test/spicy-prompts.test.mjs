@@ -27,7 +27,7 @@ function client(){
     imageProvider:()=>"spicyapi",modelMeta:id=>catalog.meta.get(id),modelSchema:async id=>catalog.schemas.get(id),
     negativePrompt:()=>"generic anatomy",takesNegative:()=>false,promptFamily:()=>"seedream",promptFamilyNames:{},
     ageHead:()=>"Adults only.",ageTail:()=>"Adult proportions.",sceneChangeOf:()=>"",followOnRefs:new WeakSet(),
-    logStep(){},clothesChanged:()=>false,vals:v=>v||[],fitRatio:r=>r,spicyImage:async(prompt,model,ratio,width,height,refs)=>{
+    logStep(){},browserSpendGate:async()=>{},clothesChanged:()=>false,vals:v=>v||[],fitRatio:r=>r,spicyImage:async(prompt,model,ratio,width,height,refs)=>{
       ctx.sent={prompt,model,refs,body:ctx.buildInput(model,catalog.schemas.get(model),{prompt,refs,ratio,width,height})};
       return {blob:new Blob([Uint8Array.of(137,80,78,71)])};
     }};

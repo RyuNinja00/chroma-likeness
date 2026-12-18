@@ -2,14 +2,14 @@ import {parse} from "./api.mjs";
 import {visible} from "./context.mjs";
 import {jobKey} from "./ledger.mjs";
 
-const count={two:2,three:3,2:2,3:3};
+const count={two:2,three:3,four:4,2:2,3:3,4:4};
 export function request(turns,previous,sets){
   const [user,reply]=visible(turns).slice(-2);
   if(user?.role!=="user"||!reply||reply.role==="user")return {};
   const line=String(user.content||"").trim().toLowerCase();
   if(/\b(no|never|without|not|stop|cancel|don['’]t)\b/.test(line))return {};
-  const match=sets&&line.match(/^(?:(?:can|could|would) you |please )?(?:send|show|give|take|make)(?: me)? (two|three|2|3) (?:photos|pictures|selfies|pics|snapshots)\b/);
-  const follow=previous&&/^(?:(?:can|could|would) you |please )?(?:(?:send|show|give|take|make)(?: me)? )?(?:another (?:one|angle|photo|picture|selfie)|one more (?:photo|picture|selfie)|(?:a |from a )?different angle)(?: please)?[.!?]*$/i.test(line);
+  const match=sets&&line.match(/^(?:(?:can|could|would) you |please )?(?:send|show|give|take|make)(?: me)? (two|three|four|2|3|4) (?:photos|pictures|selfies|pics|snapshots)\b/);
+  const follow=previous&&/^(?:(?:can|could|would) you |please )?(?:(?:send|show|give|take|make)(?: me)? )?(?:another (?:one|angle|photo|picture|selfie)|one more(?: (?:photo|picture|selfie))?|more(?: (?:photos|pictures|pics))?|(?:a |from a )?different angle)(?: please)?[.!?]*$/i.test(line);
   return {total:match?count[match[1]]:1,follow:!!follow,source:jobKey(user.id,user.content,reply.id,reply.content,reply.characterId)};
 }
 export function continuation(s,chat,turns,jobs){

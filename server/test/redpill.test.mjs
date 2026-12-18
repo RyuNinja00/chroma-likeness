@@ -41,7 +41,7 @@ test("extension can list RedPill models and send direct authenticated requests w
   const api=runInNewContext(fragment("const redpillApi","const nanoApi")+
     fragment("function listOf(","function unwrap(")+fragment("async function sendChat(","// How far scene")+
     "({loadRedpillCatalog,redpillCatalog,isRedpillConnection,sendChat})",{
-      textKey:()=>"user",textProviderNames:{redpill:"RedPill"},
+      textKey:()=>"user",textProviderNames:{redpill:"RedPill"},browserSpendGate:async()=>{},
       publicJson:async(url,key)=>{
         assert.equal(url,base+"/models");assert.equal(key,"user");
         return {data:[{id:"text",input_modalities:["text"]},{id:"vision",input_modalities:["text","image"]}]};

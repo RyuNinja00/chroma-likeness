@@ -83,6 +83,8 @@ export class Ledger {
         continue;
       }
       if(Number(j.textSubmittedAt)>since)text++;
+      // A second, insisting writer call is a separate provider attempt.
+      for(const at of Array.isArray(j.textRetrySubmittedAt)?j.textRetrySubmittedAt:[j.textRetrySubmittedAt])if(Number(at)>since)text++;
       if(Number(j.imageSubmittedAt)>since)image++;
     }
     return {claims,text,image};

@@ -1,0 +1,50 @@
+// Server diagnostics requested from the extension. Browser test buttons only prove
+// that the browser's keys work; these run the worker's own writer or image settings.
+// Each test is one counted provider attempt and is refused while jobs are paused or
+// the allowance is spent.
+import {jobKey} from "./ledger.mjs";
+import {writerPing} from "./providers.mjs";
+import {reservedTime} from "./companion.mjs";
+const kinds=new Set(["writer","image"]);
+export function diagnosticRequest(s,c,now=Date.now()){
+  const req=s.serverDiagnostic,result=s.serverDiagnosticResult;
+  if(!req||typeof req.id!=="string"||!req.id||req.id.length>128||(c?.revision&&req.revision!==c.revision)||!kinds.has(req.kind))return null;
+  if(result?.id===req.id||!Number.isFinite(req.at)||req.at>now+60000)return null;
+  return {...req,expired:now-req.at>600000};
+}
+export async function processDiagnostic(worker,ext,s,c,{writer=writerPing,fetcher,version="unknown"}={}){
+  const req=diagnosticRequest(s,c);
+  if(!req)return false;
+  const finish=async(status,detail="")=>{
+    await worker.api.patch(ext,{serverDiagnosticResult:{id:req.id,kind:req.kind,status,detail:String(detail).slice(0,200),workerVersion:version,at:Date.now()}});
+    return true;
+  };
+  if(req.expired)return finish("expired");
+  if(c?.enabled&&c.paused)return finish("refused","server jobs are paused");
+  if(reservedTime(worker.quiet))return finish("refused","provider quiet hours");
+  let cfg;
+  try{cfg=worker.providers.validate(s.config||{});}catch(e){return finish("failed","settings: "+e.message);}
+  const usage=worker.usage();
+  if(usage.claims>=worker.limit)return finish("refused","daily job limit reached");
+  if(req.kind==="writer"&&usage.text>=worker.providerLimits.text)return finish("refused","text allowance reached");
+  if(req.kind==="image"&&usage.image>=worker.providerLimits.image)return finish("refused","image allowance reached");
+  if(req.kind==="image"&&cfg.shared)return finish("refused","shared media mode: test pictures through Marinara");
+  const id=jobKey("diagnostic",req.id);
+  if(!await worker.ledger.claim(id,{kind:"diagnostic",accountingVersion:1}))return finish("refused","already run");
+  const started=Date.now();
+  try{
+    if(req.kind==="writer"){
+      await worker.ledger.mark(id,"planning",{textSubmittedAt:Date.now()});
+      const r=await writer(cfg,fetcher);
+      await worker.ledger.mark(id,"done");
+      return finish("ok",r.model+" answered in "+(Date.now()-started)+" ms: "+r.reply);
+    }
+    await worker.ledger.mark(id,"generating",{imageSubmittedAt:Date.now()});
+    const r=await worker.providers.image(cfg,{prompt:"A plain studio photo of a red apple on a white table.",ratio:"1:1",outfits:{}},{id:"diagnostic",name:"",refs:[]});
+    await worker.ledger.mark(id,"done");
+    return finish("ok",(r.model||cfg.gen||"image model")+" made a "+Math.round((r.blob?.size||0)/1024)+" KB picture in "+(Date.now()-started)+" ms (not posted)");
+  }catch(e){
+    await worker.ledger.mark(id,"failed",{httpStatus:e.status||null}).catch(()=>{});
+    return finish("failed",(e.status?"HTTP "+e.status+": ":"")+(e.message||e.name));
+  }
+}
