@@ -21,6 +21,18 @@ export function nextChat(chats,lastId){
   const ordered=chats.slice().sort((a,b)=>String(a.id)<String(b.id)?-1:String(a.id)>String(b.id)?1:0);
   return ordered.find(c=>String(c.id)>String(lastId||""))||ordered[0]||null;
 }
+// With many monitored chats, visit chats that changed since their last visit first
+// (in stable ID order), so a new reply isn't stuck behind a full rotation. Every
+// fourth pick still follows the plain rotation, so quiet chats (daily photos,
+// settling replies) are never starved.
+export const activityOf=c=>{const t=Date.parse(c?.updatedAt||c?.lastMessageAt||c?.updated_at||"");return Number.isFinite(t)?t:null;};
+export function pickChat(chats,lastId,seen,turn){
+  if(turn%4!==3){
+    const changed=chats.filter(c=>{const t=activityOf(c);return t!==null&&seen.get(c.id)!==t;});
+    if(changed.length)return nextChat(changed,lastId);
+  }
+  return nextChat(chats,lastId);
+}
 export function candidate(turns,control,chatId,cursor) {
   const m=turns.at(-1);
   if(!m || !m.id || m.role==="user" || !String(m.content||"").trim())return null;
@@ -235,7 +247,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -290,8 +302,9 @@ export class Worker {
     if(!manual&&!chats.length){await this.heartbeat(ext,"no eligible chats");return;}
     if(manual)this.lastManualId=manual.req.id;
     this.manualLast=Boolean(manual); // reserve every other tick for automatic background work
-    const chat=manual?.chat||nextChat(chats,this.lastChatId);
-    if(!manual)this.lastChatId=chat.id;
+    this.chatSeen??=new Map();this.chatTurn=(this.chatTurn||0)+1;
+    const chat=manual?.chat||pickChat(chats,this.lastChatId,this.chatSeen,this.chatTurn);
+    if(!manual){this.lastChatId=chat.id;const t=activityOf(chat);if(t!==null)this.chatSeen.set(chat.id,t);}
     const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
     if(!manual&&chat.mode!=="conversation"&&parse(chat.metadata)?.sceneOriginChatId){
       await syncScene(this.api,ext,s,chats,chat,this.ledger,active);
@@ -349,6 +362,8 @@ export class Worker {
     const selected=more?{reply:more.reply}:direct&&!sceneReply?{}:manual?manualTarget(turns,manual.req.replyId,Date.now(),edit):nextReply(turns,c,chat.id,cursor);
     if(manual && selected.reason){await finishManual(selected.reason);return;}
     if(manual && selected.pending){await this.heartbeat(ext,"manual request waiting for reply to settle");return;}
+    // A reply that is still settling keeps its chat at the front of the queue.
+    if(!manual&&selected.pending)this.chatSeen.delete(chat.id);
     if(!manual && selected.advance)await this.ledger.cursor(chat.id,selected.advance);
     const latest=selected.reply;
     if(variation){

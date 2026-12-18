@@ -213,7 +213,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.30";
+const manifestVersion = "4.5.1-server.31";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3349,7 +3349,7 @@ async function anotherShot(row, characterId) {
   const shared = serverStore && await serverStore.get();
   if (shared?.serverRuntime?.enabled) {
     // Server mode: the worker plans the next shot and uses this photo as a reference.
-    if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later to make the next shot on the server.");
+    if (shared.serverWorkerStatus?.sceneFollow !== 1) throw Error("Update the Docker worker to 0.8.0 or later to make the next shot on the server.");
     if (chat !== chatId) throw Error("Open the chat this photo belongs to first.");
     const caption = String(cleanCaption(row.prompt) || row.prompt || "the previous photo").slice(0, 600);
     const queued = await queueServerScene(shared, chat, c, "The next photo in this series after the previous picture: same person, place and light; one step bolder in pose, framing or how much the outfit shows, within the tone.", { follow: { path, caption } });
@@ -5768,7 +5768,7 @@ async function pictureOutfit(id, item) {
   if (!chatId || !c) throw Error("Select a chat with this character first.");
   const shared = serverStore && await serverStore.get();
   if (shared?.serverRuntime?.enabled) {
-    if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later to picture a saved outfit on the server.");
+    if (shared.serverWorkerStatus?.sceneFollow !== 1) throw Error("Update the Docker worker to 0.8.0 or later to picture a saved outfit on the server.");
     await saveSceneState(chatId, { outfits: { [id]: item.outfit }, outfitKeys: { [id]: item.key } });
     await flushServer();
     const queued = await queueServerScene(shared, chatId, c, c.name + " standing full-length, showing off the whole outfit: " + item.outfit, { outfitKey: item.key });

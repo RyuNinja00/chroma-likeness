@@ -82,3 +82,16 @@ test("a worn outfit survives a large wardrobe and a writer echo without its key"
  assert.equal(input.characters[0].wardrobe[0].key,"o1");
  assert.equal(planned.outfitKeys.p,"o1");
 });
+test("changed chats are visited first, quiet chats still get every fourth turn",async()=>{
+ const {pickChat}=await import("../worker.mjs");
+ const t=x=>new Date(x).toISOString();
+ const chats=["a","b","c","d","e"].map((id,i)=>({id,updatedAt:t(1000+i)}));
+ const seen=new Map(chats.map(c=>[c.id,Date.parse(c.updatedAt)]));
+ chats[3].updatedAt=t(9000);
+ assert.equal(pickChat(chats,"a",seen,1).id,"d","the chat with a new reply jumps the rotation");
+ seen.set("d",9000);
+ assert.equal(pickChat(chats,"d",seen,2).id,"e","nothing changed: plain rotation");
+ chats[0].updatedAt=t(9500);
+ assert.equal(pickChat(chats,"b",seen,3).id,"c","every fourth pick follows the rotation");
+ assert.equal(pickChat(chats.map(({id})=>({id})),"b",new Map(),1).id,"c","no activity times: plain rotation");
+});
