@@ -86,6 +86,7 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
          !Array.isArray(req.characterIds)||req.characterIds.length<1||req.characterIds.length>2||
          new Set(req.characterIds).size!==req.characterIds.length||
          (req.outfitKey!==undefined&&(kind!=="scene"||typeof req.outfitKey!=="string"||!/^o[a-z0-9]{1,40}$/i.test(req.outfitKey)))||
+         (req.follow!==undefined&&(kind!=="scene"||typeof req.follow?.path!=="string"||!req.follow.path.startsWith("/api/gallery/file/"+chat.id+"/")||req.follow.path.length>400||/\.\.|[?#\\]/.test(req.follow.path)||typeof req.follow.caption!=="string"||req.follow.caption.length>600))||
          req.characterIds.some(id=>typeof id!=="string"||!id||id.length>512))continue;
     }else continue;
     if(!Number.isFinite(req.at)||req.at>now+60000)continue;
@@ -494,7 +495,7 @@ export class Worker {
           return true;
         },
         frame:series?{index:frame,total:intent.total}:undefined,
-        previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
+        previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:manual?.req.follow?{cast:manual.req.characterIds,scene:manual.req.follow.caption}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry,
         ...(planningSet?{set:{count:setIds.length,scenes:manual.req.scenes,premise:manual.req.premise,dare:manual.req.dare}}:{})};
       const p=plannedFrame?{...structuredClone(plannedFrame),text:setIndex===0?setPlan.caption||"":""}:
@@ -546,6 +547,16 @@ export class Worker {
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x||x.group))throw new Error("Unknown planned character");
+      // "Another 📸", as on main: the picked photo is a reference, so its place, light and
+      // outfit carry over. It never counts as a likeness view for learning.
+      let followed=false;
+      if(manual?.req.follow&&cast.length===1&&(cfg.edit||cfg.imageProvider==="comfyui")){
+        const room=spicy?spicy.refs:3,data=(cast[0].refs?.length||0)<room?await this.frameReference(manual.req.follow.path).catch(()=>null):null;
+        if(data){
+          cast[0]={...cast[0],refs:[...(cast[0].refs||[]),data]};followed=true;
+          p.prompt+=" Continue from the "+(cast[0].refs.length>1?"last ":"")+"reference photo: the same place, light and outfit, one step bolder, in a new pose and framing.";
+        }
+      }
       // As on main: without a heart, the set's first photo is the reference for the rest,
       // so every frame shows the same person, place and outfit.
       if(plannedFrame&&setIndex>0&&cast.length===1&&!cast[0].refs?.length&&(cfg.edit||cfg.imageProvider==="comfyui")){
@@ -614,11 +625,11 @@ export class Worker {
       reportPhoto("posting");
       await this.heartbeat(ext,"posting photo").catch(()=>{});
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
-      const solo=cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
+      const solo=!followed&&cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
       const feedback=solo?{solo:cast[0].id,editor:editorId(cfg),
         angles:cast[0].refs.slice(1,Math.min(3,spicy?.refs??3)).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
         imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
-      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback});
+      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback,...(typeof result.cost==="number"?{cost:result.cost}:{})});
       if(!await allowed()||((series||intent.follow)&&!await sourceCurrent())){await this.ledger.mark(id,"gallery-only");return;}
       if(retry){
         // Gallery only. Never advance a cursor, update a wardrobe or post to chat.
@@ -705,7 +716,9 @@ export class Worker {
         else if(planningSet){const job=this.ledger.state.jobs[id];await finishManual("set stopped: "+(status==="skipped"&&job?.stage||status)).catch(()=>{});}
         else if(isSet&&status==="done"){
           const shared=await this.api.storage(ext).catch(()=>null);
-          if(shared?.["serverManual/"+chat.id]?.id===manual.req.id)await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now()}}).catch(()=>{});
+          // The set's total provider cost so far, where the provider reports one.
+          const costs=setIds.map(x=>this.ledger.state.jobs[x]?.cost).filter(x=>typeof x==="number");
+          if(shared?.["serverManual/"+chat.id]?.id===manual.req.id)await this.api.patch(ext,{["serverSetProgress/"+chat.id]:{id:manual.req.id,completed:setIndex+1,total:setIds.length,at:Date.now(),...(costs.length?{cost:Math.round(costs.reduce((a,b)=>a+b,0)*10000)/10000}:{})}}).catch(()=>{});
           if(setIndex===setIds.length-1)await finishManual("set complete").catch(()=>{});
         }else await finishManual(isSet?"set stopped: "+status:status).catch(()=>{});
       }

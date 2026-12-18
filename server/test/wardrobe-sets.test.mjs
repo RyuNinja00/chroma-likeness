@@ -167,3 +167,32 @@ test("wardrobe edit refuses concurrent closet changes",async()=>{
  await assert.rejects(wardrobe(api,{action:"edit",chatId:"a",person:"p",key:"o1",title:"Coat",outfit:"Red wool coat"}),/changed while editing/);
  assert.equal(writes,0);
 });
+test("Another 📸 on the server: the picked photo is a reference and the plan continues it",async()=>fixture(async({worker,req,shared,chat,providers,api,images,refsSeen})=>{
+ Object.assign(req,{kind:"scene",scene:"The next photo in this series",follow:{path:"/api/gallery/file/a/pick.png",caption:"Pat on the balcony"}});delete req.scenes;
+ assert.equal(manualRequest(shared,[chat],"r").req.kind,"scene");
+ req.follow.path="/api/gallery/file/other/pick.png";assert.equal(manualRequest(shared,[chat],"r"),null,"only photos from this chat");
+ req.follow.path="/api/gallery/file/a/../x.png";assert.equal(manualRequest(shared,[chat],"r"),null);
+ req.follow.path="/api/gallery/file/a/pick.png";
+ let options;providers.plan=async(...args)=>{options=args[9];return {characterId:"p",characterIds:["p"],prompt:"Pat leans on the rail",ratio:"3:4",outfits:{},outfitKeys:{}};};
+ providers.validate=()=>({edit:"editor"});
+ api.response=async path=>{assert.equal(path,"/api/gallery/file/a/pick.png");return new Response(Uint8Array.of(137,80,78,71),{headers:{"content-type":"image/png"}});};
+ await step(worker);
+ assert.deepEqual(options.previousPhoto,{cast:["p"],scene:"Pat on the balcony"});
+ assert.deepEqual(refsSeen,[["data:image/png;base64,iVBORw=="]]);
+ assert.equal(images[0],"Pat leans on the rail");
+}));
+test("Picture her in it forces the chosen saved outfit",async()=>fixture(async({worker,req,shared,providers,api})=>{
+ Object.assign(req,{kind:"scene",scene:"Pat full-length",outfitKey:"o1"});delete req.scenes;
+ providers.profile=c=>({...c,name:"Pat",refs:[],closet:[{key:"o1",title:"Winter",outfit:"Blue wool coat"}]});
+ let planned;const plan=providers.plan;providers.plan=async(...a)=>(planned=await plan(...a));
+ const deliveredPrompts=[];api.deliver=async(_c,_t,_p,_r,prompt)=>{deliveredPrompts.push(prompt);};
+ await step(worker);
+ assert.equal(planned.outfitKeys.p,"o1");assert.equal(planned.outfits.p,"Blue wool coat");
+ assert.equal(shared["state/a"].outfitKeys.p,"o1");
+}));
+test("a set reports its provider cost when the provider gives one",async()=>fixture(async({worker,shared,providers,ledger})=>{
+ const image=providers.image;providers.image=async(...a)=>({...(await image(...a)),cost:0.0125});
+ await step(worker,3);
+ assert.equal(shared["serverSetProgress/a"].cost,0.025);
+ assert.equal(ledger.recent(8).find(j=>j.kind==="set-frame").cost,0.0125);
+}));

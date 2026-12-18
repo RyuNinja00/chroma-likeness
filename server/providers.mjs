@@ -478,7 +478,8 @@ export async function renderImage({provider,model,ratio,width,height,prompt,refe
     const row=data.data?.find(x=>x.taskUUID===taskUUID);
     const match=typeof row?.imageDataURI==="string"&&row.imageDataURI.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
     if(!match||match[2].length>40*1024*1024)throw new Error("Runware returned no usable inline image");
-    return {blob:await checkedImage(new Blob([Buffer.from(match[2],"base64")],{type:match[1]})),model};
+    const cost=Number(row.cost);
+    return {blob:await checkedImage(new Blob([Buffer.from(match[2],"base64")],{type:match[1]})),model,...(Number.isFinite(cost)&&cost>=0&&cost<100?{cost}:{})};
   }
   if(provider!=="venice")throw Error("Unsupported adapter");
   // As on main: safe_mode stays off, or Venice blurs adult pictures. The prompt carries the adult anchor.

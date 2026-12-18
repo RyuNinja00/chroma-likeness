@@ -44,3 +44,17 @@ test("an older worker is told to update instead of half-working",async()=>{
   const env=setup({photoSets:null});
   await assert.rejects(env.queue(env.shared,"a",{id:"p"},null,env.setRequest()),/0\.7\.0/);
 });
+
+test("Another, Picture her in it and the Activity log use the worker in server mode",async()=>{
+  const body=name=>ui.slice(ui.indexOf(name),ui.indexOf("\n}\n",ui.indexOf(name)));
+  assert.match(body("async function anotherShot("),/queueServerScene\(shared, chat, c, [^)]*\{ follow: \{ path, caption \} \}\)/);
+  assert.match(body("async function pictureOutfit("),/\{ outfitKey: item\.key \}/);
+  const shared={serverRuntime:{enabled:true,protocol:"native-v1",revision:"r",scope:"all"},serverWorkerStatus:{pictureActions:1}};
+  const env={chatId:"a",shared,serverStore:{get:async()=>shared,patch:async p=>Object.assign(shared,p)},chatArena:async()=>"roleplay",
+    recentTurns:async()=>[{id:"m",role:"assistant",content:"She smiles.",extra:{attachments:[{type:"image"}]}}],
+    checkPhotoReply:m=>m.extra,isPictured:e=>!!e.attachments?.length,uid:()=>"q",dockerProgress(){},logStep(){},serverModeLine:{},window:{confirm:()=>true}};
+  runInNewContext(between("function picturePermission","function checkPhotoReply")+body("async function queueServerScene(")+"\n}\nthis.q=queueServerScene;",env);
+  await env.q(shared,"a",{id:"p"},"Scene",{outfitKey:"o1"});
+  const req=shared["serverManual/a"];
+  assert.equal(req.kind,"scene");assert.equal(req.outfitKey,"o1");assert.equal(req.replyId,"m");assert.equal(req.action,"append");
+});

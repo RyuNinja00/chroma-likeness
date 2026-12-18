@@ -176,12 +176,15 @@ function recordWorkerJobs(status) {
       || !Number.isSafeInteger(j.at) || j.at<=0 || j.at>8640000000000000)continue;
     const key=j.id+"/"+j.status;
     if(workerEvents.has(key))continue;
-    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","append","regenerate","replace"].includes(j.kind)?j.kind:"job";
+    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","set-plan","diagnostic","append","regenerate","replace"].includes(j.kind)?j.kind:"job";
     const stage=workerStages.has(j.stage)?j.stage:j.status==="skipped"?"reason unavailable":"";
     const http=Number.isInteger(j.httpStatus)&&j.httpStatus>=100&&j.httpStatus<=599?" · HTTP "+j.httpStatus:"";
     // The writer’s own few words on why it declined (worker 0.6.2+), shown as plain text.
     const why=typeof j.writerReason==="string"?j.writerReason.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,120):"";
-    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"");
+    // Worker 0.7.0+: a recovery retry (shorter prompt or uncensored model) and the provider’s cost.
+    const recovery=typeof j.recovery==="string"?j.recovery.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,80):"";
+    const cost=typeof j.cost==="number"&&Number.isFinite(j.cost)&&j.cost>=0?" · $"+j.cost.toFixed(4):"";
+    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"")+(recovery?" · retried: "+recovery:"")+cost;
     workerEvents.add(key);
     if(workerEvents.size>400)workerEvents.delete(workerEvents.values().next().value);
     if(logLines.some(l=>l.msg===msg))continue;
@@ -3343,6 +3346,16 @@ async function anotherShot(row, characterId) {
   const chat = row.chatId || decodeURIComponent(path.split("/")[4]);
   const c = cards.find((x) => x.id === characterId) || cards.find((x) => x.id === targetFor(row)) || cards.find((x) => !x.owner);
   if (!c) throw Error("Choose the pictured character first.");
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) {
+    // Server mode: the worker plans the next shot and uses this photo as a reference.
+    if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later to make the next shot on the server.");
+    if (chat !== chatId) throw Error("Open the chat this photo belongs to first.");
+    const caption = String(cleanCaption(row.prompt) || row.prompt || "the previous photo").slice(0, 600);
+    const queued = await queueServerScene(shared, chat, c, "The next photo in this series after the previous picture: same person, place and light; one step bolder in pose, framing or how much the outfit shows, within the tone.", { follow: { path, caption } });
+    note(queued ? "Next shot queued on the server (1 text + 1 image call)." : "Not queued.");
+    return;
+  }
   const heartRef = await cardReference(c.id);
   const state = await sceneState(chat);
   const ctx = { ...(await pictureContext(chat, [c])), tags: false };
@@ -7753,7 +7766,8 @@ async function serverModeGate() {
     }
     const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
     const progress=fresh["serverSetProgress/"+id];
-    if(request?.kind==="set"&&progress?.id===request.id)serverModeLine.textContent+=" Set frames: "+progress.completed+"/"+progress.total+".";
+    if(request?.kind==="set"&&progress?.id===request.id)serverModeLine.textContent+=" Set frames: "+progress.completed+"/"+progress.total+(typeof progress.cost==="number"?" · $"+progress.cost.toFixed(4):"")+".";
+    if(request?.kind==="set"&&progress?.id===request.id&&!request.receipt&&result?.id!==request.id&&progress.completed<progress.total)dockerProgress(id,"📷 Photo "+Math.min(progress.total,progress.completed+1)+" of "+progress.total+"…",60000);
     if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : request.receipt===true ? request.status : "queued")+".";
     const at = Number(status.results?.[id] || (status.resultChat === id ? status.resultAt : 0) || 0);
     if (id && at > (lastServerRefresh.get(id) || 0)) {
