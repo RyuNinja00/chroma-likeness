@@ -177,7 +177,7 @@ function recordWorkerJobs(status) {
       || !Number.isSafeInteger(j.at) || j.at<=0 || j.at>8640000000000000)continue;
     const key=j.id+"/"+j.status;
     if(workerEvents.has(key))continue;
-    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","set-plan","diagnostic","append","regenerate","replace"].includes(j.kind)?j.kind:"job";
+    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","set-plan","diagnostic","append","regenerate","replace","heart-description","outfit-learning","likeness-learning"].includes(j.kind)?j.kind:"job";
     const stage=workerStages.has(j.stage)?j.stage:j.status==="skipped"?"reason unavailable":"";
     const http=Number.isInteger(j.httpStatus)&&j.httpStatus>=100&&j.httpStatus<=599?" · HTTP "+j.httpStatus:"";
     // The writer’s own few words on why it declined (worker 0.6.2+), shown as plain text.
@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.34";
+const manifestVersion = "4.5.1-server.35";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3261,6 +3261,13 @@ async function rateOutfit(id, key, path, direction) {
   const patch = { votes: { [path]: direction } };
   if (direction === "up" && !item.picture) patch.picture = path;
   let msg = direction === "up" ? "Marked as a good picture of this outfit." : "Marked as a poor picture of this outfit.";
+  // Server mode: the vote is saved now and Docker rewrites the description from it.
+  const serverMode = serverStore && (await serverStore.get().catch(() => null))?.serverRuntime?.enabled;
+  if (serverMode) {
+    await writeCloset(id, { [key]: patch });
+    const queued = await queueCardVision(id, { kind: "outfit", key, path, direction });
+    return msg + " " + cardVisionText[queued || "paused"];
+  }
   if (modelFor("vision")) {
     const two = Boolean(item.picture && item.picture !== path);
     const blobs = two ? [await getPicture(item.picture), await getPicture(path)] : [await getPicture(path)];
@@ -3711,7 +3718,7 @@ const likenessRoute=label(serverSection,"Gallery likeness ratings for this sessi
 options(likenessRoute,[["auto","Automatic · on the server for solo server photos, otherwise in this browser"],["browser","Always in this browser"],["worker","Always on the server (solo server photos only)"]]);
 const likenessReceipt=node("small");
 serverSection.append(node("small","Server ratings compare the heart with a new solo worker photo. Confirm each comparison. The worker can finish after you close this tab."),likenessReceipt);
-let lastLikenessReceipt="";
+let lastLikenessReceipt="",lastCardVisionReceipt="";
 button(serverSection,"Cancel queued likeness comparison",async()=>{
   const chat=chatId,shared=await serverStore?.get(),vote=shared?.["serverLikeness/"+chat];
   if(!vote?.id||vote.revision!==shared.serverRuntime?.revision||shared["serverLikenessResult/"+chat]?.id===vote.id)
@@ -7523,6 +7530,33 @@ async function heartCheck(row) {
     return Boolean(found);
   } catch (e) { logStep("Upload check failed: " + e.message, "warn"); return false; }
 }
+// With server mode on, heart descriptions and outfit learning run on Docker (worker 0.10.0+),
+// with its vision key and allowance, instead of asking to spend from this browser. Returns null
+// in browser mode (the caller does the work here) or why the request did or didn’t go out.
+async function queueCardVision(person, fields) {
+  const shared = serverStore && await serverStore.get().catch(() => null), control = shared?.serverRuntime;
+  if (!control?.enabled) return null;
+  if (control.paused) return "paused";
+  const status = shared.serverWorkerStatus || {}, target = status.companion;
+  if (status.cardVision !== 1) return "update";
+  if (!status.likenessLearning || (target && !target.vision)) return "novision";
+  const chat = chatId;
+  if (!chat || control.scope !== "all" && !control.chatIds?.includes(chat)) return "scope";
+  const key = "serverCardVision/" + chat, pending = shared[key];
+  if (pending?.revision === control.revision && pending.id !== shared["serverCardVisionResult/" + chat]?.id && Date.now() - pending.at < 1800000) return "busy";
+  await serverStore.patch({ [key]: { id: uid(), at: Date.now(), revision: control.revision, person, confirm: true,
+    visionProvider: status.visionProvider === "redpill" ? "redpill" : "venice", ...(target?.vision?.model ? { visionModel: target.vision.model } : {}), ...fields } });
+  logStep("Docker · " + (fields.kind === "heart" ? "heart description" : "outfit learning") + " queued");
+  return "queued";
+}
+const cardVisionText = {
+  queued: "Docker will look at it; the result shows in the Activity log.",
+  paused: "Server jobs are paused, so nothing was sent. Resume them and rate again.",
+  update: "Update the Docker worker to 0.10.0 or later so it can do this (Unraid: run the update command).",
+  novision: "Docker has no vision model, so nothing was sent. Add one with manage.sh keys on Unraid.",
+  scope: "This chat isn’t monitored by Docker, so nothing was sent. Add it under Server-side automatic.",
+  busy: "Docker is still working on the last one; try again in a minute.",
+};
 async function heart(row) {
   const id = characterSelect.value;
   if (!id) throw Error("Choose the pictured character first.");
@@ -7534,6 +7568,14 @@ async function heart(row) {
     ref={blob:await getPicture(path),url:path,title:row.prompt||"Selected picture",revision:Date.now().toString(36)+Math.random().toString(36).slice(2),traits:ref?.manual?ref.traits:"",manual:ref?.manual||false,votes:ref?.votes||{}};
     ref=await writeAnchor(id,ref);
     if(ref.extras?.some(e=>e.url===path)) await toggleExtraHeart(id,path).catch(()=>{});
+  }
+  if(!ref.features){
+    if(ref.traits && ref.manual==null) await updateReference(id,ref,r=>({...r,manual:true}));
+    const queued=await queueCardVision(id,{kind:"heart",anchorRevision:ref.revision});
+    if(queued){
+      await autoShare(id);
+      await paint();note("Heart saved on the character card. "+cardVisionText[queued]+(queued==="queued"?"":" Heart the same picture to try again, or write the appearance notes yourself."));return;
+    }
   }
   if(!ref.features && !modelFor("vision")){
     await autoShare(id);
@@ -7822,6 +7864,18 @@ async function serverModeGate() {
         // As in the browser release, a saved rating keeps Marinara’s shared look in step.
         if(receipt.status==="saved")autoShare(vote.person).catch(()=>{});
         if(receipt.status==="saved"&&panel.open&&characterSelect.value===vote.person)paint().catch(()=>{});
+      }
+    }
+    const look=fresh["serverCardVision/"+chatId],seen=fresh["serverCardVisionResult/"+chatId];
+    if(look?.revision===control.revision&&seen?.id===look.id&&lastCardVisionReceipt!==seen.id){
+      const first=!lastCardVisionReceipt;lastCardVisionReceipt=seen.id;
+      refCache.delete(look.person);nativeWardrobeLoaded=null;
+      if(!first||Date.now()-Number(seen.at||0)<120000){
+        const what=look.kind==="heart"?"Heart description":"Outfit learning";
+        const detail=typeof seen.detail==="string"?seen.detail.replace(/[\u0000-\u001f]+/g," ").slice(0,200):"";
+        logStep("Docker · "+what+": "+String(seen.status).slice(0,40)+(detail?" · "+detail:""),seen.status==="saved"?"info":"warn");
+        if(seen.status==="saved"&&look.kind==="heart")autoShare(look.person).catch(()=>{});
+        if(seen.status==="saved"&&panel.open&&characterSelect.value===look.person)paint().catch(()=>{});
       }
     }
     const wardrobeReq=fresh["serverWardrobe/"+chatId],wardrobeResult=fresh["serverWardrobeResult/"+chatId];
