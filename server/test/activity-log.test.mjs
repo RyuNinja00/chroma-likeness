@@ -53,3 +53,13 @@ test("writer reasons and the worker version reach the Activity log as plain text
  version({runtime:"node"});
  assert.match(lines.at(-1).msg,/before 0\.6\.2 \(update the Docker worker/);
 });
+
+test("server.34: no check-in yet reads as version not reported, not as an old worker",()=>{
+  const src=readFileSync(new URL("../../extension/Chroma%20Likeness/extension.js",import.meta.url),"utf8");
+  const body=src.slice(src.indexOf("function workerVersionOf"),src.indexOf("\n}\n",src.indexOf("function workerVersionOf"))+3);
+  const env={};runInNewContext(body+"this.v=workerVersionOf;",env);
+  assert.equal(env.v({}),"version not reported yet");
+  assert.equal(env.v(undefined),"version not reported yet");
+  assert.equal(env.v({runtime:"node"}),"before 0.6.2");
+  assert.equal(env.v({runtime:"node",workerVersion:"0.9.1"}),"0.9.1");
+});

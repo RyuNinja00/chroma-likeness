@@ -1,6 +1,12 @@
 # Chroma Likeness server development handoff
 
-Updated December 18, 2026 · Client **4.5.1-server.33** · Native worker **0.9.1**
+Updated December 18, 2026 · Client **4.5.1-server.34** · Native worker **0.9.1**
+
+## Dares in Roleplay on the server (server.34, client only)
+
+- **Send dare** in Roleplay/Game with server mode on failed with "Choose a completed, visible character reply.": it posted the dare, then checked the newest message (the dare) as the reply to attach to. `setReplyFor(id, dare)` now finds her newest reply first; the button calls it before posting. Her reply may already have a picture: the worker's Roleplay sets attach with `append`, which `manualTarget()` allows. Ordinary sets still need the newest message to be her reply.
+- `workerVersionOf()` said "before 0.6.2" with no check-in at all; now "version not reported yet" unless a worker checked in without a version.
+- Tests: `photo-set-ui.test.mjs`, `activity-log.test.mjs` (fail on server.33). No worker change, so no Unraid update needed; only the ZIP.
 
 ## Review of the extension and worker (0.9.1 / server.33)
 
