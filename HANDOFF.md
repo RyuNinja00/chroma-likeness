@@ -1,6 +1,12 @@
 # Chroma Likeness server development handoff
 
-Updated December 21, 2026 · Client **4.5.1-server.37** · Native worker **0.11.0**
+Updated December 21, 2026 · Client **4.5.1-server.38** · Native worker **0.12.0**
+
+## Linked scene memory (0.12.0 / server.38)
+
+- The worker checks reciprocal, monitored scene links before planning from either side. It stores a hash per field in `nativeLink/<scene>` to protect edits in the original chat on return. Older links have no baseline for these fields.
+- The client edits location, time, date, weather and activity in `state/<chat>`. Save merges changed fields and checks for conflicting values. Marinara patches whole top-level keys, so simultaneous writes between the last read and the patch can still race.
+- Browser-only scene detection is unchanged. The extra cross-chat transfer is specific to Docker. See `server/test/context.test.mjs` and `tests/test_scene_memory.py`.
 
 ## Docker jobs and gallery recovery (0.11.0 / server.37)
 

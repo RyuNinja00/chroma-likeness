@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.37";
+const manifestVersion = "4.5.1-server.38";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2906,6 +2906,15 @@ function framingFor(json, ctx) {
 function videoEnabled() {
   return config.videoOn !== false && Boolean(modelFor("video")) && Boolean(spicyKey());
 }
+const sceneFields = {location:"Location",time:"Time of day",date:"Story date",weather:"Weather",activity:"Activity"};
+function sceneDetails(state) {
+  const details = {};
+  for (const key of Object.keys(sceneFields)) {
+    const value = state?.[key];
+    if (typeof value === "string" && value.trim()) details[key] = value.trim().slice(0,160);
+  }
+  return details;
+}
 async function sceneState(chat) {
   const st = (chat && (await store("settings", "get", "state/" + chat))) || { outfits: {}, mood: null };
   // An outfit worn from the wardrobe follows its saved description, which feedback may have improved.
@@ -2927,7 +2936,7 @@ function outfitsByName(state, people) {
   for (const p of people) if (state.outfits?.[p.id]) out[p.name] = state.outfits[p.id];
   return out;
 }
-const stateContract = '"outfits":{"<person name>":"<what they are wearing right now, in detail: each garment with colour and fabric, shoes and accessories; or what is left of it>"},"mood":{"level":<0-10, how charged the exchange is>,"note":"<2-4 words>"},"change":"<big when the picture needs a new place, outfit or a very different pose; small for a close variation>"';
+const stateContract = '"location":"<place>","time":"<time of day>","date":"<story date>","weather":"<conditions>","activity":"<current activity>","outfits":{"<person name>":"<what they are wearing right now, in detail: each garment with colour and fabric, shoes and accessories; or what is left of it>"},"mood":{"level":<0-10, how charged the exchange is>,"note":"<2-4 words>"},"change":"<big when the picture needs a new place, outfit or a very different pose; small for a close variation>"';
 // Wardrobe requests in the chat: "add this to your wardrobe", "put on the red dress".
 const closetContract = '"wardrobeAdd":[{"name":"<person name>","title":"<2-5 word name for the outfit>","outfit":"<the whole outfit in full detail: every garment with colour, fabric, cut and fit, plus shoes, accessories and jewellery>"}],"wear":{"<person name>":"<title from that person’s wardrobe>"}';
 const closetRule = 'Fill wardrobeAdd only when the user asks a character to save, keep or add an outfit to their wardrobe or closet, or the character clearly says they are keeping one; describe it from the conversation in full detail. Fill wear only when someone asks a character to put on an outfit from their wardrobe (the roster lists each wardrobe). Leave both out otherwise.';
@@ -2937,7 +2946,7 @@ function localTime() {
 }
 // The newest messages win over everything Likeness remembers (outfits, wardrobe, earlier pictures).
 const newestRule = 'Before writing the scene, read the newest message closely and list in "changes" every concrete thing it changes or shows: clothes put on, taken off, opened, pushed aside or swapped; where they are now; position, action and what their hands are doing; props; light and time; who is present. Then write the scene so it shows every item in "changes". The newest messages override currentOutfit, the wardrobe and any earlier picture. ';
-const wardrobeRule = "Light and clothing should suit localTime unless the story sets its own time. Wardrobe: start from currentOutfits. Keep each outfit unless the newest chat changes it (changing, undressing, putting something on, a new day or place). Report every pictured person's outfit after this moment.";
+const wardrobeRule = "Keep rememberedScene until the chat or tracker changes it. Newest messages win. Only report location, time, date, weather and activity when known, otherwise leave them empty. Light and clothing should suit localTime unless the story sets its own time. Wardrobe: start from currentOutfits. Keep each outfit unless the newest chat changes it (changing, undressing, putting something on, a new day or place). Report every pictured person's outfit after this moment.";
 // Take the outfits and mood a writer reported and remember them for this chat.
 async function absorbState(chat, people, result) {
   if (!chat || !result || typeof result !== "object") return null;
@@ -2979,7 +2988,7 @@ async function absorbState(chat, people, result) {
   const mood = Number.isFinite(level)
     ? { level: Math.max(0, Math.min(10, Math.round(level))), note: String(result.mood?.note || "").slice(0, 60) }
     : undefined;
-  const next = await saveSceneState(chat, { outfits, outfitKeys: keys, ...(mood ? { mood } : {}) });
+  const next = await saveSceneState(chat, { ...sceneDetails(result), outfits, outfitKeys: keys, ...(mood ? { mood } : {}) });
   for (const [id, outfit] of Object.entries(outfits)) addToCloset(id, outfit, true).catch(() => {});
   if (chat === chatId) paintState().catch(() => {});
   return next;
@@ -3351,7 +3360,7 @@ async function maybeDaily(w, chat = w.chat) {
   const ctx = await pictureContext(w.chat, [c]);
   const json = replyJson(await chatCompletion({ brief: modelBrief(ctx), model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'It is ' + slot + '. ' + c.name + ' sends a ' + (slot === "morning" ? "good-morning photo as she wakes up or gets ready" : "good-night photo as she gets ready for bed") + '. Return JSON only: {"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","caption":"<one short line she sends with it, in her voice>",' + stateContract + '}. ' + wardrobeRule + ' Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ localTime: localTime(), currentOutfits: outfitsByName(state, [c]), recentChat: await chatText(w.chat).catch(() => "") }) },
+    { role: "user", content: JSON.stringify({ localTime: localTime(), rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, [c]), recentChat: await chatText(w.chat).catch(() => "") }) },
   ] }));
   if (typeof json?.scene !== "string" || !json.scene.trim()) return false;
   const scene = composeScene(json.scene, json.shot, ref ? { ...ctx, tags: false } : ctx);
@@ -3424,7 +3433,7 @@ async function anotherShot(row, characterId) {
   note("Planning the next shot…");
   const json = replyJson(await chatCompletion({ brief: modelBrief(ctx), model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'Write the next ' + (ctx.arena === "conversation" ? "photo she sends" : "picture") + ' in this series. Return JSON only: {"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square",' + stateContract + '}. Same person, place and light as the previous picture; one step bolder in pose, framing or how much the outfit shows, within the tone. ' + wardrobeRule + ' Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), currentOutfits: outfitsByName(state, [c]), marinaraTrackers: await trackerSnapshot(chat).catch(() => undefined), recentChat: await chatText(chat).catch(() => "") }) },
+    { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, [c]), marinaraTrackers: await trackerSnapshot(chat).catch(() => undefined), recentChat: await chatText(chat).catch(() => "") }) },
   ] }));
   if (typeof json?.scene !== "string" || !json.scene.trim()) throw Error("The writing model did not describe a next shot.");
   const result = await render(composeScene(json.scene, json.shot, ctx), followOn(await getPicture(path)), framingFor(json, ctx), undefined, savedModel(true), traitsForEdit(heartRef), null, false, json.scene, null, [], c.id);
@@ -4377,7 +4386,7 @@ options(handoffSelect, [
 const serverSetsSelect = label(settings, "Server · Conversation photo sets", node("select"));
 options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two to four photos (one paid job each)"]]);
 const serverReturnSelect = label(settings, "Server · when a linked scene ends", node("select"));
-options(serverReturnSelect, [["off", "Return outfit and mood only"], ["on", "Also share the last scene photo in the original chat"]]);
+options(serverReturnSelect, [["off", "Return outfits, mood and scene details"], ["on", "Also share the last scene photo in the original chat"]]);
 const serverMemorySelect = label(settings, "Server · remember changes between photos", node("select"));
 options(serverMemorySelect, [
   ["off", "Photo checks, tracker updates and wardrobe commands only"],
@@ -5389,7 +5398,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     brief:modelBrief(ctx),model:modelFor("writer"),max_tokens:photosSeen>1 ? 3200 : 1800,temperature:0.3,
     messages:[{role:"system",content:
       opener + ' Return JSON only: {"pictured":["exact roster id"],"changes":["<each thing the newest messages change or show: clothing put on, taken off or moved, a new place, position or action, props, light, who is present>"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + ',' + peopleContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood.' + multiRule + ' If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + newestRule + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + peopleRule + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
-    {role:"user",content:JSON.stringify({localTime:localTime(),roster,speakerLabels:Object.keys(speakerLabels(turns)).length ? speakerLabels(turns) : undefined,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
+    {role:"user",content:JSON.stringify({localTime:localTime(),rememberedScene:sceneDetails(state),roster,speakerLabels:Object.keys(speakerLabels(turns)).length ? speakerLabels(turns) : undefined,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
   });
   let plan=replyJson(response,"pictured");
   // One id or name given as plain text, or as an object, instead of a list.
@@ -5489,7 +5498,7 @@ async function shotsFor(plan, turns, wanted, state) {
   const conversation = turns.slice(-4).map((m) => ({ role: m.role, text: String(m.content || "").slice(-2400) }));
   const answer = await chatCompletion({ model: modelFor("writer"), max_tokens: 3400, temperature: 0.3, messages: [
     { role: "system", content: 'The latest reply has ' + wanted + ' photos taken or sent. Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>","caption":"<what this photo shows>"}]} with exactly ' + wanted + ' entries, one per photo, in the order the text describes them. Follow what the text says each photo shows (pose, angle, framing, what is visible); where it says little, vary pose and angle naturally. Repeat the place, light and outfits in every scene so each stands alone. Do not describe face or hair. Pictured: ' + plan.people.map((p) => p.name).join(" and ") + '.' },
-    { role: "user", content: JSON.stringify({ firstPhoto: plan.scene, currentOutfits: outfitsByName(state, plan.people), conversation }) },
+    { role: "user", content: JSON.stringify({ firstPhoto: plan.scene, rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, plan.people), conversation }) },
   ] }).catch(() => null);
   const more = (Array.isArray(answer && replyJson(answer, "shots")?.shots) ? replyJson(answer, "shots").shots : [])
     .filter((x) => typeof x?.scene === "string" && x.scene.trim())
@@ -5817,12 +5826,100 @@ outfitInput.maxLength = 300;
 outfitInput.placeholder = "Filled in by drafts and contextual photos, or type it: black lace dress, heels, no jewelry";
 const moodLine = node("small");
 create.append(moodLine);
+async function saveTypedOutfit(chat,id,text) {
+  const current = await sceneState(chat);
+  if (text === (current.outfits?.[id] || "").trim()) return;
+  await saveSceneState(chat, { outfits: { [id]: text }, outfitKeys: { [id]: null } });
+}
 outfitInput.onchange = () => {
   const id = characterSelect.value;
-  if (chatId && id) saveSceneState(chatId, { outfits: { [id]: outfitInput.value.trim() } }).catch(() => {});
+  if (chatId && id) saveTypedOutfit(chatId,id,outfitInput.value.trim()).catch(fail);
 };
+// The worker and browser share the same five fields. Keep edits on screen while
+// polling, and merge only changed fields into the latest record for this chat.
+const settingBox = node("details",undefined,"scene-memory"), settingBody = node("div",undefined,"section");
+settingBox.append(node("summary","Scene memory"),settingBody);
+create.append(settingBox);
+const settingNote = node("small");
+settingNote.setAttribute("aria-live","polite");
+settingBody.append(node("small","Details for the target chat. Newer messages and tracker updates take priority. Leave a field blank to forget it."),settingNote);
+const settingInputs = {};
+let settingChat = "", settingBase = {};
+for (const [key,title] of Object.entries(sceneFields)) {
+  const input = label(settingBody,title,node("input"));
+  input.maxLength = 160;
+  input.autocomplete = "off";
+  input.oninput = () => { settingNote.textContent = "Unsaved details for this chat."; };
+  settingInputs[key] = input;
+}
+function changedSettings() {
+  return Object.keys(sceneFields).filter(k => settingInputs[k].value.trim() !== (settingBase[k] || ""));
+}
+function showSceneMemory(id,state,force=false) {
+  if (!force && id === settingChat && (changedSettings().length || settingBody.contains(document.activeElement))) return;
+  const values = sceneDetails(state);
+  if (!force && id === settingChat && JSON.stringify(values) === JSON.stringify(settingBase)) return;
+  settingChat = id;
+  settingBase = values;
+  for (const [k,input] of Object.entries(settingInputs)) {
+    input.disabled = !id;
+    input.value = values[k] || "";
+  }
+  settingNote.textContent = !id ? "Choose a target chat." : Object.keys(values).length ? "Remembered for this chat." : "No scene details yet.";
+}
+async function latestSceneRecord(id) {
+  const key = "state/" + id;
+  if (serverPending[key] !== undefined) await flushServer();
+  if (serverPending[key] !== undefined) throw Error("Could not sync this chat. Check the connection and try again.");
+  const shared = serverStore && await serverStore.get();
+  if (serverStore && !shared) throw Error("Marinara storage is unavailable.");
+  return shared ? shared[key] || {} : await sceneState(id);
+}
+async function writeSceneRecord(id,next) {
+  if (serverStore) await serverStore.patch({["state/" + id]:next});
+  await cacheSceneRecord(id,next);
+}
+async function cacheSceneRecord(id,next) {
+  const key = "state/" + id;
+  if (serverData) serverData[key] = copyOf(next);
+  await localStore("settings","put",key,next);
+}
+async function editSceneMemory(reload) {
+  const id = chatId;
+  if (!id || settingChat !== id) throw Error("Select a chat first.");
+  const changed = changedSettings();
+  if (!reload && !changed.length) { settingNote.textContent = "No changes to save."; return; }
+  if (reload && changed.length && !window.confirm("Discard unsaved scene details and reload this chat?")) return;
+  const current = await latestSceneRecord(id);
+  if (id !== chatId) return;
+  const latest = sceneDetails(current);
+  const conflict = changed.find(k => latest[k] !== settingBase[k] && latest[k] !== settingInputs[k].value.trim());
+  if (!reload && conflict) {
+    settingNote.textContent = sceneFields[conflict] + " changed elsewhere. Reload to see the latest details before editing.";
+    return;
+  }
+  const next = {...current};
+  if (!reload) {
+    for (const k of changed) next[k] = settingInputs[k].value.trim();
+    await writeSceneRecord(id,next);
+    logStep("Scene details saved for " + shortChat(id));
+  } else await cacheSceneRecord(id,next);
+  if (id !== chatId) return;
+  showSceneMemory(id,next,true);
+  settingNote.textContent = reload ? "Scene details reloaded." : "Scene details saved.";
+}
+const settingActions = node("div",undefined,"actions");
+settingBody.append(settingActions);
+for (const [title,reload] of [["Save scene details",false],["Reload scene details",true]]) {
+  button(settingActions,title,async () => {
+    try { await editSceneMemory(reload); }
+    catch (e) { settingNote.textContent = "Could not update scene details. " + e.message; throw e; }
+  });
+}
 async function paintState() {
-  const state = await sceneState(chatId);
+  const selected = chatId, state = await sceneState(selected);
+  if (selected !== chatId) return;
+  showSceneMemory(selected,state);
   const id = characterSelect.value;
   outfitInput.value = (id && state.outfits?.[id]) || "";
   outfitInput.disabled = !id;
@@ -5837,12 +5934,13 @@ create.append(stateControls);
 button(stateControls, "Save outfit now", async () => {
   const id = characterSelect.value;
   if (!chatId || !id) throw Error("Select a chat and character first.");
-  await saveSceneState(chatId, { outfits: { [id]: outfitInput.value.trim() } });
+  await saveTypedOutfit(chatId,id,outfitInput.value.trim());
   note("Outfit saved for this chat. Drafts, sets and contextual photos start from it.");
 });
 button(stateControls, "Reset outfits and mood", async () => {
   if (!chatId) throw Error("Select a chat first.");
-  await store("settings", "put", "state/" + chatId, { outfits: {}, mood: null });
+  const selected = chatId, state = await latestSceneRecord(selected);
+  await writeSceneRecord(selected,{ ...state, outfits: {}, outfitKeys: {}, mood: null });
   await paintState();
   note("Outfits and mood cleared for this chat.");
 });
@@ -6157,7 +6255,7 @@ button(create, "Draft from recent chat (1 text call)", async () => {
           content: JSON.stringify({
             pictured: people.map((p) => p.name),
             localTime: localTime(),
-            currentOutfits: outfitsByName(state, people),
+            rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, people),
             marinaraTrackers: await trackerSnapshot(chatId).catch(() => undefined),
             previousPictureScene:previousScene||"",
             appearance: config.appearanceMode === "guess" ? "" : c.appearance,
@@ -6406,7 +6504,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
   note("Planning a " + count + "-photo set…");
   const plan = replyJson(await chatCompletion({ brief: modelBrief(ctx), model: modelFor("writer"), max_tokens: 2000, messages: [
     { role: "system", content: 'Plan a set of ' + count + (ctx.arena === "conversation" ? ' photos sent one after another in this moment.' : ' pictures that follow this story moment as it unfolds, like frames of one scene.') + (dare ? ' The set answers this dare, playfully and fully within the tone: "' + dare.slice(0, 300) + '". Add "caption": one short line she sends with the set, in her voice.' : '') + ' Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>"}],"framing":"portrait|landscape|square",' + stateContract + '}. Same people, same place and lighting throughout. The set builds: each photo is a little bolder than the last (pose, framing, how much the outfit reveals), ending on the strongest image the tone allows. Repeat the location and outfit details in every scene so each stands alone. ' + wardrobeRule + ' Report the outfits as they are after the last photo. Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, currentOutfits: outfitsByName(state, people), marinaraTrackers: await trackerSnapshot(id).catch(() => undefined), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
+    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, people), marinaraTrackers: await trackerSnapshot(id).catch(() => undefined), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
   ] }));
   const shots = (Array.isArray(plan?.shots) ? plan.shots : []).filter((s) => typeof s?.scene === "string" && s.scene.trim()).slice(0, count);
   if (shots.length < 2) throw Error("The writing model did not return a usable photo set. Try again or choose another writer.");
@@ -7383,6 +7481,7 @@ async function selectChat(id) {
   if(chatId!==id){companion.value="";prompt.value="";draftShot="";draftFraming="";}
   chatId = id;
   showPhotoRecovery(serverData);
+  if (!id) showSceneMemory("",{},true);
   chatSelect.value = id;
   cards = [];
   rows = [];
@@ -8067,6 +8166,7 @@ async function serverModeGate() {
   catch { dockerStatus.textContent="Worker status unavailable. Check Marinara connectivity."; serverModeLine.textContent = "Could not verify server mode; automatic polling paused."; return false; }
   if (!fresh || typeof fresh !== "object") return false;
   serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
+  if (panel.open && chatId && serverData["state/"+chatId]) showSceneMemory(chatId,serverData["state/"+chatId]);
   showDockerStatus(fresh);
   showDiagnostic(fresh);
   showPortrait(fresh);

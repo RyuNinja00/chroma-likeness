@@ -200,3 +200,6 @@
 #chroma-likeness-panel .worker-jobs details[open] > * + * { margin-top: 8px; }
 #chroma-likeness-panel .worker-jobs button { min-height: 36px; }
 #chroma-likeness-panel .worker-jobs a { color: #ebc2f0; }
+
+#chroma-likeness-panel .scene-memory input { font-size: 16px; min-height: 38px; }
+#chroma-likeness-panel .scene-memory button { min-height: 38px; }

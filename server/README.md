@@ -6,7 +6,7 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 ## Recover saved photos
 
-**Server-side automatic photos → Recent Docker jobs** shows the last eight worker updates across chats, including provider errors, timestamps, reported costs and the last step. Filter by **In progress** or **Needs attention**. The Activity log keeps a longer history. Older workers can show their recent jobs. Recovery requires worker 0.11.0 and the server.37 client or later.
+**Server-side automatic photos → Recent Docker jobs** shows the last eight worker updates across chats, including provider errors, timestamps, reported costs and the last step. Filter by **In progress** or **Needs attention**. The Activity log keeps a longer history. Older workers can show their recent jobs. Recovery requires worker 0.11.0 or later and the server.37 client or later.
 
 1. Select the original **Target chat**. It must be in the worker’s monitoring scope. Pause server jobs and wait for Docker to finish the current job and acknowledge the pause.
 2. Open **Recover saved photos → Find saved photos**. This also finds older jobs outside the recent eight. Compare the job ID and timestamp. If Docker already knows the gallery location, use **Open gallery photo**.
@@ -17,7 +17,7 @@ The list covers pending review, cancelled after generation and gallery-only jobs
 
 ## Manual picture controls
 
-Use client **4.5.1-server.37** with worker **0.11.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.38** with worker **0.12.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -89,7 +89,11 @@ The panel shows key locations without credentials. A reported key has not been a
 
 ## Context and continuity
 
-Import server.28, open **Chroma Likeness → Settings** and click **Save settings** after changing the options below. All three new switches default off. Each extra writer call uses the worker's job and text allowance. Each generated image also uses image allowance.
+Select the **Target chat** and open **Generate a picture → Scene memory** in client server.38. Review the location, time of day, story date, weather and activity. Edit a field or clear it, then choose **Save scene details** before switching chats. If another device or Docker changed that field, **Reload scene details** shows the latest values and discards your unsaved edits after confirmation. Resetting outfits and mood leaves these details intact.
+
+Worker 0.12.0 fills missing details in a linked scene before planning the first picture, including a manual request. Both chats must be monitored, share a character and point to each other while the scene is active. Sharing a character alone never links two chats. When the scene ends, the worker brings details back one field at a time. If you changed the original location while the scene was open, the new location stays and the scene can still update the weather. Links opened by an older worker keep their original outfit and mood behavior until the next scene.
+
+Reviewing, saving and transferring details make no provider calls. The latest messages and tracker updates can change what the writer remembers. To change the options below, open **Chroma Likeness → Settings** and click **Save settings**. All three switches default off. Each extra writer call uses the worker's job and text allowance. Each generated image also uses image allowance.
 
 | Setting | When enabled |
 | --- | --- |
@@ -99,7 +103,7 @@ Import server.28, open **Chroma Likeness → Settings** and click **Save setting
 
 **Without additional writer calls** the worker can still read a matching Marinara tracker in Roleplay or Game, save state during normal photo checks and process simple wardrobe commands after a character replies. Try “Save this outfit as Winter” when the character has a known outfit, then “Wear Winter”. Use a unique saved title. A matching title is never overwritten. When a character changes one garment the writer is asked to keep the rest. The complete resulting description is stored. An exact match can restore the saved outfit key.
 
-The latest visible corrections take priority. A scene inherits shared characters’ outfits and mood, then returns them on conclusion while preserving newer changes in the original chat. “Another one please” and “Different angle” use the last worker photo description and cast. These requests still use the normal approved references. The existing photo text setting controls short writer-supplied messages in Conversation.
+The worker also carries mood and shared characters’ outfits between linked chats. “Another one please” and “Different angle” use the last worker photo description and cast. These requests still use the normal approved references. The existing photo text setting controls short writer-supplied messages in Conversation.
 
 With automatic friend discovery enabled, a proposed new person needs a known host and distinct visible replies with a matching speaker label such as “Tess:”. A mention alone is insufficient. Newly saved friends become available on the next plan. Marked group cards are excluded as individual subjects. A balanced Appearance(...) block on a card takes priority over backstory. Extracted and AI-imagined looks use separate caches keyed by the visible card input. A heart takes precedence.
 
@@ -110,7 +114,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.37 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.38 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.
