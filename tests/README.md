@@ -4,6 +4,7 @@ Headless-Chrome checks (Playwright for Python) that load `extension.js` into a p
 
 ```sh
 pip install playwright pillow && python -m playwright install chromium
+python tests/test_gallery.py "extension/Chroma Likeness" out-gallery.png
 python tests/test_full_flow.py "extension/Chroma Likeness" out-full.png
 python tests/test_arena.py     "extension/Chroma Likeness" out-arena.png
 python tests/test_roleplay.py  "extension/Chroma Likeness" out-rp.png
@@ -21,6 +22,7 @@ Each script prints its results and ends with `ERRORS: []` when the page threw no
 
 | Test | Covers |
 |---|---|
+| `test_gallery.py` | At 375 px, 84 items across two chats, duplicate and unrelated rows, search beyond item 80, ratings, hearts, video, favourites, edits and resetting on reopen. |
 | `test_full_flow.py` | Settings, test generation and editing, Generate and post, photo sets, Another, Animate, locked photos and Unlock, dares, the reaction loop, closet, album and morning photo (clock pinned to 08:15) |
 | `test_arena.py` | Conversation vs Roleplay detection, Auto-configure, the video switch |
 | `test_continuity.py` | Venice as picture provider (key, live lists, Seedream 5.5 Edit with the heart, safe mode off), Wardrobe thumbnails, the outfit folder, 👎 on an outfit photo (description rewritten, correction learned and used in the next picture, Undo), photos taken by side characters, keys saved in Marinara and restored in a fresh browser, Reload from Marinara, contextual photos starting on their own, wardrobe save and wear, a scene linked to its Chat (outfit and mood carried, first reply pictured, outfit photo as image 2), End scene (outfit back, scene photo posted in the Chat), status line, OpenUncensored (key pairing, a browser block explained, live model list, an edit request with references) |

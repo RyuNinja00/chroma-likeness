@@ -579,4 +579,5 @@ async def main():
         print("ERRORS:", await page.evaluate("__errors"))
         await page.screenshot(path=OUT, full_page=True)
         await b.close()
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
