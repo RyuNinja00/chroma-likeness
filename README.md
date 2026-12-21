@@ -1,18 +1,18 @@
 # Chroma Likeness
 
-**Unraid** · [Clone from GitHub, install the Docker worker and save provider keys](server/UNRAID.md). The standalone installer uses direct mode and preserves its appdata across upgrades.
+**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.1** · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
-**[Manual pictures and chat progress](server/README.md#manual-picture-controls)** · Add a second picture, keep alternatives or replace one attachment. [Comparison with the earlier browser release](server/MAIN-COMPARISON.md).
+This build adapts image prompts to the selected model and recovers from more prompt-length and image-size errors. When a fallback editor only accepts one photo, two-person requests can continue with written descriptions. [Review retry behavior and billing considerations](HANDOFF.md#prompt-recovery-in-server40-and-worker-0131).
 
-**[Docker companion settings](server/README.md#docker-companion-settings)** · Manage model choices, budgets and quiet hours in Chroma and check what the worker applied.
-
-**Current build** · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) supports browser mode and the optional Docker worker 0.13.1. [Review character memory, restore outfits and manage reference photos](server/README.md#character-memory). [Review scene memory and carry details between linked chats](server/README.md#context-and-continuity). [Check Docker jobs and recover saved photos](server/README.md#recover-saved-photos) from the panel. See [native installation and shared scheduling](server/README.md), [SpicyAPI edit prompting](server/README.md#spicyapi-image-editing), [card learning transfer](server/README.md#transfer-learning-to-a-new-card), [first portrait retry](server/README.md#retry-first-appearance), [server likeness ratings](server/README.md#server-likeness-ratings), [character clothing feedback](server/README.md#learning-from-character-clothing-ratings) and the [development handoff](HANDOFF.md). Shared media and ComfyUI require the optional derived Marinara image. Worker 0.6.0 waits through foreground cooldowns and verifies wardrobe photos again before approval. Rebuild the derived image for the scheduling update. Live integration is pending.
+- **Install or update** · [Browser extension](#install) · [Unraid](server/UNRAID.md) · [Docker Compose](server/README.md#install-or-upgrade) · [Shared scheduling and ComfyUI](server/README.md#shared-marinara-media-scheduling-and-comfyui)
+- **Manage photos** · [Manual controls](server/README.md#manual-picture-controls) · [Character memory](server/README.md#character-memory) · [Linked scenes](server/README.md#context-and-continuity) · [Docker jobs and recovery](server/README.md#recover-saved-photos)
+- **Configure Docker** · [Models and limits](server/README.md#docker-companion-settings) · [SpicyAPI edits](server/README.md#spicyapi-image-editing) · [Transfer learning](server/README.md#transfer-learning-to-a-new-card) · [First portrait retry](server/README.md#retry-first-appearance) · [Likeness](server/README.md#server-likeness-ratings) · [Wardrobe feedback](server/README.md#learning-from-character-clothing-ratings)
 
 A personal extension for [Marinara Engine](https://github.com/Pasta-Devs/Marinara-Engine). It keeps a character looking like themselves in every picture. You "heart" a picture that looks right, rate later pictures 👍/👎, and the extension uses the heart as the reference while pose, place, outfit and mood change.
 
 Pictures come from **Venice** (the default), **SpicyAPI**, **Runware**, **OpenUncensored** or **ComfyUI on your own PC** (picked in Settings); moving photos use SpicyAPI. For local pictures with FLUX.2 Klein (one setup script, shared with Handy Adaptive), follow [docs/LOCAL-COMFYUI.md](docs/LOCAL-COMFYUI.md). Text work (deciding when to take a photo, writing the picture prompt, describing the hearted picture) runs on **NanoGPT** (the default), **Venice** or a SpicyAPI text model.
 
-The features below describe browser mode. In server mode, Docker handles automatic photos and the extension provides the controls. See [the server handoff](HANDOFF.md) for differences. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
+The features below describe browser mode. In server mode, Docker handles automatic photos and the extension provides the controls. See [the earlier browser comparison](server/MAIN-COMPARISON.md) for historical differences. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
 
 ## What it does
 

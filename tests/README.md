@@ -13,6 +13,8 @@ python tests/test_arena.py     "extension/Chroma Likeness" out-arena.png
 python tests/test_roleplay.py  "extension/Chroma Likeness" out-rp.png
 python tests/test_continuity.py "extension/Chroma Likeness" out-cont.png
 node tests/test_prompts.js "extension/Chroma Likeness/extension.js"
+node tests/test_people.js "extension/Chroma Likeness/extension.js"
+node tests/test_venice.js "extension/Chroma Likeness/extension.js"
 node tests/test_models.js  "extension/Chroma Likeness/extension.js"
 node tests/test_comfy.js   "extension/Chroma Likeness/extension.js"
 node tests/test_picinfo.js "extension/Chroma Likeness/extension.js"
@@ -21,7 +23,7 @@ node tests/test_handy.js "extension/Chroma Likeness/extension.js"
 python tests/test_comfyui.py "extension/Chroma Likeness" out-comfy.png
 ```
 
-Each script prints its results and ends with `ERRORS: []` when the page threw nothing. The second argument is where it saves a screenshot.
+The JavaScript suites require Node.js. The browser scripts print `ERRORS: []` when the page threw nothing. The second argument is where it saves a screenshot.
 
 | Test | Covers |
 |---|---|

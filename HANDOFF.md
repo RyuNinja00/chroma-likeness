@@ -1,6 +1,39 @@
-# Chroma Likeness server development handoff
+# Chroma Likeness handoff
 
-Updated December 21, 2026 · Client **4.5.1-server.40** · Native worker **0.13.1**
+Updated December 21, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.1**
+
+## Where to resume
+
+**Start from [main](https://github.com/RyuNinja00/chroma-likeness/tree/main).** The browser and Docker work merged in [7ec9744](https://github.com/RyuNinja00/chroma-likeness/commit/7ec9744358e5f452c57c3a4a2eea2b52dbb896e9). Earlier instructions to stage through `server-side` or `feature/picture-test` are historical. The latest application build is [63bba19](https://github.com/RyuNinja00/chroma-likeness/commit/63bba19c98e4b3e81efe6bbc95dabbd9ac79aad7). The patch is already applied. No one-time patch script is needed.
+
+**Deployment status** · The code and client ZIP are on GitHub. This update did not change the live Marinara or Docker installation. Live image quality, recovery rates and provider billing still need verification.
+
+## Prompt recovery in server.40 and worker 0.13.1
+
+[The supplied patch](https://github.com/RyuNinja00/chroma-likeness/commit/f888f9b438825d5f63fe2195f3ab094318ae5f99) updated [provider handling](server/providers.mjs) and [shared prompts](server/spicy-prompts.mjs). The follow-up build corrected two-person wording in the browser and the worker’s retry log.
+
+| Area | Current behavior |
+| --- | --- |
+| Model prompts | FLUX.2 edits use positive wording with a 1,800-character target and up to 1,200 characters for the scene. Seedream distinguishes new outfits from local edits. Qwen preserves details outside a requested change. |
+| Reference limits | If the fallback editor only accepts one reference, a two-person request can switch to text generation. The browser explicitly requests two people and retains both sets of written traits. Likeness can vary without the photos. |
+| Direct worker | The worker remembers reported prompt limits and rebuilds long requests. Runware errors retain details. Venice can retry rejected dimensions using an aspect ratio or use suggested wording after a refusal. Shared Engine scheduling follows its own path. |
+| Retry accounting | The worker reserves a second image attempt for a recovery plan. Temporary HTTP errors on direct Venice and Runware calls can trigger up to three transport attempts within one reservation. After an ambiguous gateway response, check provider history and the gallery before manually retrying. |
+
+## Upgrade and verification
+
+1. **Browser only** · Replace the current extension with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
+2. **Docker installations** · Before replacing the extension, pause jobs, wait for the drained confirmation and back up Marinara and worker data. Upgrade the extension as above. Update the existing worker using [Unraid](server/UNRAID.md#upgrading-picture-controls) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
+3. **Before resuming** · Confirm the client version in the Activity log and worker 0.13.1 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
+
+**Checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).
+
+**Next check** · On staging, compare a solo edit, a two-person scene and a wardrobe change. Record the provider and model, whether references were used, the retry reason, output count and billed attempts. Check for a single delivery before repeating a request. Keep credentials, private prompts and photos out of shared reports.
+
+[Runtime and storage](#runtime-and-data-ownership) · [Provider routing](#provider-routing) · [Remaining staging checks](#next-work-in-priority-order)
+
+## Earlier milestones
+
+The sections below record previous builds. Use the versions, branch and upgrade instructions above for current work.
 
 ## Character memory (0.13.0 / server.39)
 
@@ -189,7 +222,7 @@ Worker 0.4.1 and client server.25 introduced [RedPill writing and optional visio
 
 The doctor stops at the first HTTP 401 and exits with code 41. The installer offers one explicit retry with just the Marinara login and the same image. A first-install failure saves settings for a rerun of the original clone command. The hosted Docker fixture now requires Basic authentication and checks that the corrected login survives key rotation. An HTTP 403 requires reviewing route permissions separately.
 
-See [the Unraid quick start](server/UNRAID.md) for direct mode. The default command clones `feature/picture-test` into a temporary directory, runs the interactive installer and removes the checkout. Reuse the same command for updates. A curl fallback is available without Git. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. It pairs with the existing server.27 client ZIP. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
+The [Unraid quick start](server/UNRAID.md) covers authenticated cloning of `main` and the GitHub ZIP option. Run `bash scripts/package-unraid.sh` to build the portable installer from a committed revision. The default appdata folder is `/mnt/user/appdata/chroma-likeness`. Run `bash /mnt/user/appdata/chroma-likeness/manage.sh keys` after pausing and draining to rotate credentials. Unraid keys stay in a private read-only mount. Existing Compose deployments keep their project and volume. Shared mode still requires the derived Engine setup.
 
 ## Context and continuity milestone
 
@@ -200,14 +233,11 @@ The 0.4.0 worker implements the first five intelligence tracks. Read [the settin
 - `server/continuity.mjs` follows reciprocal upstream scene metadata, retains newer home edits and checks prior successful delivery before another frame. Confirmed field names against Pasta-Devs/Marinara-Engine at `743be3a`. The return attachment links the scene gallery file. Deleting that file breaks the link.
 - Stage first with a single disposable Conversation and its linked Roleplay in scope. Try a tracker update, save and wear a named outfit, request two photos, interrupt a second set with a message and conclude the scene. Verify the actual writer returns structured state and that the origin can display the scene attachment. Remaining work includes ambiguous speaker resolution, additional natural language wardrobe commands, richer scene reference selection and a dedicated likeness history UI.
 
-## Where to resume
+### Earlier implementation notes
 
-- Develop on [server-side](https://github.com/RyuNinja00/chroma-likeness/tree/server-side). Verify the [workflow](https://github.com/RyuNinja00/chroma-likeness/actions/workflows/server-worker-check.yml) for the latest push before fast-forwarding [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test). Leave `main` at `3050c63` unless the owner approves a change.
 - [Scheduling and ComfyUI](https://github.com/RyuNinja00/chroma-likeness/commit/3f31de49ab2c1dc7cd24e29472dce92b99c0c12d) release the lane and permit during a background admission refusal. Only a typed Engine busy error before the attempt starts can re-enter the queue. The original deadline and single job claim still apply. Graph validation checks input values and rejects duplicate references that would shift slots.
 - [Character and clothing feedback](https://github.com/RyuNinja00/chroma-likeness/commit/cb4eb6b9dcae0e5c7ac10c2fd51b31c23a8e1f0a) checks gallery bytes again after vision and binds new wardrobe approvals to the contributing evidence. A refusal invalidates the affected observations. Existing proposals only have a primary photo hash. Earlier approvals and ratings remain readable. Reviews and subsequent prompts can emphasize specific colors, fabrics and patterns.
 - Paired prompts map each reference to its actual owner, including a lone second-person heart on compatible providers. Seedream and Qwen preserve local edit intent across writer paraphrases. Explicit wardrobe changes suppress stale outfit guidance. Picture requests follow main's Heat setting since 0.6.1.
-
-**Verified offline** on Node 24 with 229 tests, the reproducible source package and the client ZIP. Two simulated chats each received a single shared delivery across a restart. See the upstream check below. GitHub Actions checks Node 22 and the default worker Docker image. The derived image, installed Slurp, full Engine startup and live providers still need staging. No paid requests or production changes were made.
 
 ## Runtime and data ownership
 
@@ -216,7 +246,7 @@ The [worker guide](server/README.md) covers installation and upgrades. The appro
 - Keep the original Compose project name, persistent data volume, extension configuration and card data. Back up Marinara and the worker volume before upgrades. Use an isolated copy for staging. Keep credentials out of Git and the shared media volume.
 - Pause monitoring and drain active jobs before changing ownership or deployment settings. Start the worker with Compose or `npm start` so the exclusive lock is held. Never clear the ledger, lock or recovery files to force a restart.
 - [worker.mjs](server/worker.mjs) handles chat cursors, scheduling and delivery. [ledger.mjs](server/ledger.mjs) records job claims and allowances. [recovery.mjs](server/recovery.mjs) retains output for review. Inspect ambiguous submissions and partial deliveries before retrying. Replaying a request can duplicate a charge or a post.
-- Automatic monitoring covers selected chats, an explicit list or all eligible chats. Conversation photos post separately. Roleplay and Game photos attach to the intended reply. Native sets support two or three independent frames in Conversation only. Full scene continuity, broader set support and native video remain open.
+- Automatic monitoring covers selected chats, an explicit list or all eligible chats. Conversation photos post separately. Roleplay and Game photos attach to the intended reply. Manual sets support two to four frames in Conversation, Roleplay and Game. Automatic sets are available in Conversation. See [linked scene memory](server/README.md#context-and-continuity) for transfer rules.
 
 ## Provider routing
 
@@ -245,7 +275,7 @@ A new vision comparison sends full photos to the confirmed Venice or RedPill pro
 
 ## SpicyAPI editing
 
-[Native SpicyAPI](server/README.md#spicyapi-image-editing) requires direct mode, explicitly saved models and a separate `CHROMA_SPICYAPI_KEY` in the worker environment. It rejects shared mode. Seedream 5.0 Pro anchors identity to the first reference. Seedream 5.5 leads with the intended result and assigns numbered roles. Qwen Image Edit Spicy uses one source and text guidance for clothing. Pair edits require a compatible Seedream model.
+[Native SpicyAPI](server/README.md#spicyapi-image-editing) requires direct mode and explicitly saved models. A worker key in `CHROMA_SPICYAPI_KEY` takes precedence over a key saved in extension settings. Seedream 5.0 Pro anchors identity to the first reference. Seedream 5.5 leads with the intended result and assigns numbered roles. Qwen Image Edit Spicy uses one source and text guidance for clothing. Seedream and FLUX.2 can use two identity references.
 
 Edit [spicy-prompts.mjs](server/spicy-prompts.mjs) and run `node scripts/sync-spicy-prompts.mjs` to refresh the embedded client copy. [spicy-api.mjs](server/spicy-api.mjs) handles uploads and task polling. Mock tests cover prompt routing, trimming, reference order and transport. No paid provider calls were made for this checkpoint. Output quality, latency and signed download hosts still need live verification.
 
@@ -257,7 +287,7 @@ Use a staging copy and obtain authorization before any billable tests. Record th
 2. **ComfyUI.** Test a basic graph, then an authenticated reference graph with likeness first and approved clothing last. Verify missing slots fail before submission. Cancel a queued job and interrupt the worker during another render. Confirm completed output is recoverable without a second submission. Inspect upstream history if the Engine loses a prompt ID.
 3. **Character learning.** Rate positive and poor ordinary clothing examples. Repeat a comparison and check that cached evidence costs no extra text allowance. Dismiss a proposal, approve another, verify the worn selection and next prompt, then restore and revoke reuse. Reverse a likeness vote and change the heart during a pending comparison to check stale results are discarded.
 4. **Card lifecycle.** Test both transfer sources with an edited card under a new ID. Check destination conflicts, retained ratings, gallery links and large card limits. Try a primary character and a recurring friend for retry. Verify preview, acceptance and one-step restore without a chat post.
-5. **Editor fidelity.** Compare the same ordinary portrait and requested edit across the three editors. Check identity, clothing and framing against the source. Record any provider response or storage-host mismatch before changing the adapter.
+5. **Editor fidelity.** Compare the same ordinary portrait and requested edit across the configured editors. Check identity, clothing and framing against the source. Record any provider response or storage-host mismatch before changing the adapter.
 
 ## Reproduce the checks
 
@@ -265,11 +295,15 @@ Run from the repository root in a clean checkout. The worker packaging test read
 
 ```sh
 node --input-type=module --check < "extension/Chroma Likeness/extension.js"
-node --test server/test/*.test.mjs
+node scripts/sync-spicy-prompts.mjs --check
+(cd server && npm run check)
+for suite in tests/test_*.js; do
+  node "$suite" "extension/Chroma Likeness/extension.js" || exit 1
+done
 bash scripts/test-native-worker-package.sh
-mkdir -p releases
-sh scripts/package.sh
 ```
+
+See [browser test commands](tests/README.md) for the nine mocked scenarios. To rebuild the client after a code change, run `sh scripts/package.sh` from the root.
 
 For the optional upstream check, use Node 24 with a trusted Engine checkout.
 
@@ -279,4 +313,4 @@ node scripts/test-marinara-media.mjs /path/to/Marinara-Engine
 
 The expanded check against [Marinara 743be3a](https://github.com/Pasta-Devs/Marinara-Engine/tree/743be3a04298f1286cf2120dda72fd12ec5badc5) used the upstream queue, connection admission, image orchestration and ComfyUI code. It covered same-account serialization, foreground cooldown with a virtual clock, cancellation, the basic graph and an authenticated four-reference graph. Upload bytes, slot order, history polling and download were checked with mock transport. The GPU turn, credentials, storage and some service dependencies were simulated.
 
-Group related changes into atomic commits and push once per milestone. Check the latest remote heads and CI before promoting the integration branch.
+The [worker workflow](.github/workflows/server-worker-check.yml) runs on code pushes to `main` and `server-side`. The [browser workflow](.github/workflows/browser-tests.yml) runs on pull requests or manual dispatch. Both skip documentation-only changes on their branch triggers.
