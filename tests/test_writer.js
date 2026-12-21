@@ -9,7 +9,7 @@ let fails = 0;
 const check = (name, ok, extra = "") => { console.log((ok ? "✓ " : "✗ FAIL ") + name + (extra ? " | " + String(extra).slice(0, 300) : "")); if (!ok) fails++; };
 let negModels = new Set(["sdxl-with-negative"]);
 const sent = [];
-eval("function takesNegative(m){return negModels.has(m)}" + "function logStep(){}" + "function shapeRequest(b){return b}" + "async function sendChat(b){sent.push(b);return {choices:[{message:{content:'{}'}}]}}" + "function sleep(){}"
+eval("function takesNegative(m){return negModels.has(m)}" + "function imageProvider(){return globalThis.PROV||'spicyapi'}" + line("const anatomyBrief") + grab("function spicyEditProfile") + "function logStep(){}" + "function shapeRequest(b){return b}" + "async function sendChat(b){sent.push(b);return {choices:[{message:{content:'{}'}}]}}" + "function sleep(){}"
   + line("const hangingWord") + grab("function clipWords(") + grab("function familyWriterHint") + line("const briefFormats") + s.slice(s.indexOf("const briefFormats"), s.indexOf("function modelBrief")).split("\n").slice(1).join("\n")
   + grab("function modelBrief") + line("const changeStop") + grab("function changeWords") + grab("function coverChanges") + line("const clothesChangeWords") + grab("function outfitChangedNow") + grab("function clothesChanged") + grab("function headTail")
   + grab("async function chatCompletion")

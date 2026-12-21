@@ -1,10 +1,18 @@
 # Chroma Likeness
 
+**Unraid** · [Clone from GitHub, install the Docker worker and save provider keys](server/UNRAID.md). The standalone installer uses direct mode and preserves its appdata across upgrades.
+
+**[Manual pictures and chat progress](server/README.md#manual-picture-controls)** · Add a second picture, keep alternatives or replace one attachment. [Comparison with the earlier browser release](server/MAIN-COMPARISON.md).
+
+**[Docker companion settings](server/README.md#docker-companion-settings)** · Manage model choices, budgets and quiet hours in Chroma and check what the worker applied.
+
+**Current build** · [Client 4.5.1-server.39](releases/Chroma-Likeness-Marinara-4.5.1-server.39.zip) supports browser mode and the optional Docker worker 0.13.0. [Review character memory, restore outfits and manage reference photos](server/README.md#character-memory). [Review scene memory and carry details between linked chats](server/README.md#context-and-continuity). [Check Docker jobs and recover saved photos](server/README.md#recover-saved-photos) from the panel. See [native installation and shared scheduling](server/README.md), [SpicyAPI edit prompting](server/README.md#spicyapi-image-editing), [card learning transfer](server/README.md#transfer-learning-to-a-new-card), [first portrait retry](server/README.md#retry-first-appearance), [server likeness ratings](server/README.md#server-likeness-ratings), [character clothing feedback](server/README.md#learning-from-character-clothing-ratings) and the [development handoff](HANDOFF.md). Shared media and ComfyUI require the optional derived Marinara image. Worker 0.6.0 waits through foreground cooldowns and verifies wardrobe photos again before approval. Rebuild the derived image for the scheduling update. Live integration is pending.
+
 A personal extension for [Marinara Engine](https://github.com/Pasta-Devs/Marinara-Engine). It keeps a character looking like themselves in every picture. You "heart" a picture that looks right, rate later pictures 👍/👎, and the extension uses the heart as the reference while pose, place, outfit and mood change.
 
 Pictures come from **Venice** (the default), **SpicyAPI**, **Runware**, **OpenUncensored** or **ComfyUI on your own PC** (picked in Settings); moving photos use SpicyAPI. For local pictures with FLUX.2 Klein (one setup script, shared with Handy Adaptive), follow [docs/LOCAL-COMFYUI.md](docs/LOCAL-COMFYUI.md). Text work (deciding when to take a photo, writing the picture prompt, describing the hearted picture) runs on **NanoGPT** (the default), **Venice** or a SpicyAPI text model.
 
-Current version: **4.6.0**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
+The features below describe browser mode. In server mode, Docker handles automatic photos and the extension provides the controls. See [the server handoff](HANDOFF.md) for differences. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.md) for every change and the reasons behind it.
 
 ## What it does
 
@@ -26,9 +34,9 @@ Current version: **4.6.0**. See [docs/PROJECT-HISTORY.md](docs/PROJECT-HISTORY.m
 
 ## Install
 
-**Using the Docker companion?** Use the matching client ZIP from the [server-side branch](https://github.com/RyuNinja00/chroma-likeness/tree/server-side) for Docker controls and automatic jobs. The steps below cover the standalone browser extension.
+Use the current build for character memory, scene memory and Docker controls. The [standalone 4.6.0 ZIP](releases/Chroma-Likeness-Marinara-4.6.0.zip) includes photo search for users who prefer the earlier browser-only client. Choose one ZIP and replace your existing copy.
 
-1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.6.0.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
+1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.5.1-server.39.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
 2. Approve it. Marinara asks again after every change to the extension.
 3. Reload the browser tab. The Marinara server doesn't need restarting.
 4. Open the Likeness panel, add your Venice and NanoGPT keys (and SpicyAPI’s for moving photos), and press **Auto-configure**. Turn Illustrator off in your chats; Likeness makes the pictures.

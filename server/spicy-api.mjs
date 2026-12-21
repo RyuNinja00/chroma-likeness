@@ -1,0 +1,97 @@
+// Direct, opt-in worker adapter. No automatic replay or cross-provider fallback.
+import {randomUUID} from "node:crypto";
+import {setTimeout as delay} from "node:timers/promises";
+import {HttpError} from "./api.mjs";
+import {boundedBody,checkedImage,spicyGenerators} from "./providers.mjs";
+import {spicyEditProfile} from "./spicy-prompts.mjs";
+
+const api="https://api.spicyapi.ai/api/v1";
+// Storage requests must never carry the SpicyAPI bearer token or follow redirects.
+function storageUrl(value){
+  const url=new URL(value);
+  const trusted=/(^|\.)spicyapi\.ai$|\.r2\.cloudflarestorage\.com$|\.s3([.-][a-z0-9-]+)?\.amazonaws\.com$/.test(url.hostname);
+  if(!trusted||url.protocol!=="https:"||url.port||url.username||url.password)throw Error("Unexpected SpicyAPI media location");
+  return url.href;
+}
+export async function renderSpicy({model,prompt,references,ratio},key,fetcher=fetch,
+    {id=randomUUID(),wait=delay,allowed=async()=>true}={}){
+  const spec=spicyEditProfile(model);
+  if(!key||!prompt?.trim()||(spec?(!references.length||references.length>spec.refs||prompt.length>spec.limit):
+      (!spicyGenerators.has(model)||references.length)))throw Error("Invalid SpicyAPI input");
+  const deadline=Date.now()+360000;
+  async function request(url,opts,timeout=45000){
+    const left=deadline-Date.now();
+    if(left<=0)throw Error("SpicyAPI task timed out");
+    const response=await fetcher(url,{...opts,redirect:"error",signal:AbortSignal.timeout(Math.min(left,timeout))});
+    if(!response.ok)throw Object.assign(new HttpError(response.status,"SpicyAPI"),phase);
+    return response;
+  }
+  // Where a failure happened, so a fallback only follows a refused submission or a failed
+  // task, and never re-bills a finished render whose download failed.
+  let phase={};
+  async function call(path,body,headers={}){
+    const response=await request(api+path,{method:body?"POST":"GET",headers:{
+      authorization:"Bearer "+key,...(body?{"content-type":"application/json"}:{}),...headers},
+      body:body?JSON.stringify(body):undefined});
+    const result=JSON.parse((await boundedBody(response,512*1024)).toString());
+    if(result.code!=null&&Number(result.code)!==200)throw Error("SpicyAPI rejected request");
+    return result.data??result;
+  }
+  async function active(){
+    if(!await allowed())throw Object.assign(Error("SpicyAPI submission cancelled"),{cancelled:true});
+  }
+  async function upload(uri){
+    const m=/^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(uri);
+    if(!m||m[2].length>14*1024*1024)throw Error("Invalid SpicyAPI reference");
+    const bytes=Buffer.from(m[2],"base64");
+    const blob=await checkedImage(new Blob([bytes],{type:m[1]}));
+    if(bytes.length>10*1024*1024)throw Error("SpicyAPI reference too large");
+    const ticket=await call("/common/upload-url",{contentType:blob.type,bytes:bytes.length});
+    if(ticket.method!=="PUT"||!/^fil_[a-z0-9_-]+$/i.test(ticket.fileId)||bytes.length>ticket.maxBytes)
+      throw Error("Invalid SpicyAPI upload ticket");
+    const headers=new Headers(ticket.headers);
+    for(const name of headers.keys())if(!/^(content-type|content-length|content-md5|x-amz-[a-z0-9-]+)$/.test(name))
+      throw Error("Unexpected storage header");
+    await request(storageUrl(ticket.uploadUrl),{method:"PUT",headers,body:bytes});
+    const done=await call("/files/"+ticket.fileId+"/commit",{});
+    if(done.uri!=="spicy://f/"+ticket.fileId)throw Error("SpicyAPI reference unconfirmed");
+    return done.uri;
+  }
+  const refs=[];
+  for(const uri of references){await active();refs.push(await upload(uri));}
+  const input={prompt};
+  if(spec?.kind==="qwen")input.image_url=refs[0];
+  else if(spec)input.image_urls=refs;
+  if(model.startsWith("bytedance/seedream-")&&["1:1","3:4","4:3","9:16","16:9","2:3","3:2"].includes(ratio))input.aspect_ratio=ratio;
+  await active();
+  phase={submission:true};
+  let task=await call("/jobs/createTask",{model,input},{"Idempotency-Key":id});
+  const taskId=task?.taskId;
+  if(typeof taskId!=="string"||!/^job_[a-z0-9_-]+$/i.test(taskId))throw Error("Unconfirmed SpicyAPI submission");
+  phase={};
+  const word=x=>String(x??"").replace(/[^\w .:-]+/g," ").trim().slice(0,60);
+  for(;;){
+    if(task.taskId!==taskId)throw Error("SpicyAPI task changed");
+    if(task.state==="succeeded"){
+      const asset=task.output?.assets?.[0];
+      if(asset&&!asset.pending&&asset.url){
+        phase={afterRender:true};
+        const result=await request(storageUrl(asset.url),{method:"GET"},90000);
+        const bytes=await boundedBody(result,30*1024*1024);
+        const cost=Number(task.cost);
+        return {model,blob:await checkedImage(new Blob([bytes],{type:"image/png"})),...(Number.isFinite(cost)&&cost>=0&&cost<100?{cost}:{})};
+      }
+      if(!asset?.pending)throw Error("SpicyAPI returned no result");
+    }else if(!["queued","running"].includes(task.state)){
+      // Keep SpicyAPI's own state and error code (a refusal reads like CONTENT_POLICY) for the log.
+      const state=word(task.state),code=word(task.errorCode);
+      throw Object.assign(Error("SpicyAPI task did not complete"+(state?" ("+state+(code?", "+code:"")+")":"")),
+        {taskFailed:/fail/i.test(state),...(task.errorMessage?{detail:word(task.errorMessage)}:{})});
+    }
+    // Once submitted, finish collecting the result for the existing recovery
+    // spool. The worker checks pause/cancellation again before delivery.
+    if(Date.now()>=deadline)throw Error("SpicyAPI timed out");
+    await wait(3000);
+    task=await call("/jobs/recordInfo?taskId="+encodeURIComponent(taskId));
+  }
+}

@@ -2,7 +2,7 @@ name: Browser tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, server-side]
     # Docs, notes, setup scripts and release zips can't change test results.
     paths-ignore: ["**.md", "docs/**", "setup/**", "releases/**"]
   workflow_dispatch:
@@ -46,11 +46,17 @@ jobs:
             grep -Fx 'FAILS: []' "$log"
           fi
 
-      - name: Check character photo search on a phone
+      - name: Check photo search, Docker recovery, scene and character memory on a phone
         if: matrix.suite == 'continuity'
         run: |
           "$RUNNER_TEMP/browser-tests-venv/bin/python" -u tests/test_gallery.py \
             "extension/Chroma Likeness" "$RUNNER_TEMP/gallery.png"
+          "$RUNNER_TEMP/browser-tests-venv/bin/python" -u tests/test_jobs.py \
+            "extension/Chroma Likeness" "$RUNNER_TEMP/jobs.png"
+          "$RUNNER_TEMP/browser-tests-venv/bin/python" -u tests/test_scene_memory.py \
+            "extension/Chroma Likeness" "$RUNNER_TEMP/scene-memory.png"
+          "$RUNNER_TEMP/browser-tests-venv/bin/python" -u tests/test_character_memory.py \
+            "extension/Chroma Likeness" "$RUNNER_TEMP/character-memory.png"
 
   unit:
     name: Node unit tests

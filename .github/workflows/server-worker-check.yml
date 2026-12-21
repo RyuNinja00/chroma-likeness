@@ -1,0 +1,49 @@
+name: Server worker checks
+on:
+  push:
+    branches: [main, server-side]
+    paths-ignore: ["**.md", "docs/**", "setup/**", "releases/**"]
+  workflow_dispatch:
+    inputs:
+      publish_bundle:
+        description: Upload native worker source bundle (uses Actions storage)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check native modules and UI
+        run: |
+          for f in server/*.mjs; do node --check "$f"; done
+          node --input-type=module --check < "extension/Chroma Likeness/extension.js"
+          node --test server/test/*.test.mjs
+      - name: Package and verify native worker source bundle
+        run: |
+          bash scripts/test-native-worker-package.sh
+          bundle="$(bash scripts/package-native-worker.sh "${RUNNER_TEMP}/native-worker-release" "${GITHUB_SHA}")"
+          mkdir -p "${RUNNER_TEMP}/native-worker-unpacked"
+          tar -xzf "$bundle" -C "${RUNNER_TEMP}/native-worker-unpacked" --no-same-owner --no-same-permissions
+          { printf "### Native worker source bundle SHA-256\n\n"; sed 's/^/    /' "$bundle.sha256"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build native Docker image from packaged source and verify runtime
+        run: |
+          docker build -t chroma-worker-ci "${RUNNER_TEMP}/native-worker-unpacked/server"
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --version
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci flock --version
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check recovery.mjs
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check recover-photo.mjs
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges chroma-worker-ci node --check volume-audit.mjs
+      - name: Publish verified native worker source bundle (optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_bundle }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-worker-source-${{ github.sha }}
+          path: ${{ runner.temp }}/native-worker-release/*
+          if-no-files-found: error
+          retention-days: 14

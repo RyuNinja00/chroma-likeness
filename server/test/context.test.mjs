@@ -1,0 +1,326 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {plan,profile} from "../providers.mjs";
+import {sceneState,tracker,discover,wardrobeCommand,applyCommand,prepareLooks,rememberLooks} from "../context.mjs";
+import {Worker} from "../worker.mjs";
+import {Ledger} from "../ledger.mjs";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+
+const person={id:"p",name:"Ren",closet:[{key:"o1",title:"Rain",outfit:"Blue coat"}]};
+const reply={id:"a",characterId:"p",role:"assistant",content:"Hello",createdAt:new Date(2000).toISOString()};
+const user=content=>({role:"user",content,id:"u",createdAt:new Date(1500).toISOString()});
+const enabled=async()=>true;
+test("writer sees both ends of long replies, speaker and matched tracker only",async()=>{
+ const api={request:async()=>({data:{messageId:"a",location:"Pier",private:"hidden"}})};
+ const world=await tracker(api,{mode:"game"},reply,{});
+ assert.equal(await tracker(api,{mode:"game"},{id:"b"},{}),undefined);
+ const result=await plan({provider:"nanogpt"},[{...user("secret"),extra:{hiddenFromAICharacterIds:["p"]}},
+  {...reply,content:"Start"+"x".repeat(8000)+"Final correction"}],[person],"game",null,async(_,o)=>{
+    const body=JSON.parse(JSON.parse(o.body).messages[1].content);
+    assert.equal(body.recent.length,1);assert.equal(body.recent[0].speaker,"Ren");
+    assert.match(body.recent[0].content,/^Start.*Final correction$/);assert.equal(body.tracker.location,"Pier");
+    assert.doesNotMatch(JSON.stringify(body),/secret|hidden/);
+    return Response.json({choices:[{message:{content:'{"picture":false,"mood":{"level":7}}'}}]});
+ },{},false,null,{capture:true,tracker:world});
+ assert.equal(result.updates.mood.level,7);
+});
+test("tracker, exact wardrobe recognition and partial changes preserve unrelated people",()=>{
+ const st=sceneState({outfits:{q:"Hat"}},[person],{}, {presentCharacters:[{name:"Ren",outfit:"blue coat"}]});
+ assert.equal(st.outfitKeys.p,"o1");
+ const next=sceneState(st,[person],{mood:{level:18},outfits:{p:"Blue coat and red scarf",q:"Lost"}});
+ assert.equal(next.outfitKeys.p,undefined);assert.equal(next.outfits.q,"Hat");assert.equal(next.mood.level,10);
+});
+test("explicit save and wear operate on one speaker and never replace an item",async()=>{
+ const map={},api={character:async()=>({id:"p",data:{extensions:{chromaLikenessCloset:map}}}),request:async(_,m,b)=>Object.assign(map,b.data.extensions.chromaLikenessCloset)};
+ const cmd=text=>wardrobeCommand([user(text),reply]);
+ const before={outfits:{p:"Grey coat"}};
+ await applyCommand(api,cmd("Save this outfit as Winter"),[person],before,enabled);
+ await applyCommand(api,cmd("Save this outfit as Winter"),[person],{outfits:{p:"New coat"}},enabled);
+ assert.equal((await applyCommand(api,cmd("Wear winter"),[person],{},enabled)).outfits.p,"Grey coat");
+ assert.equal(cmd("Do not wear winter"),undefined);
+ assert.equal(await applyCommand(api,{action:"wear",title:"Winter"},[person,{id:"q"}],before,enabled),before);
+});
+test("main's wardrobe phrases: untitled saves, “wear your”, “please”",async()=>{
+ const map={},api={character:async()=>({id:"p",data:{extensions:{chromaLikenessCloset:map}}}),request:async(_,m,b)=>Object.assign(map,b.data.extensions.chromaLikenessCloset)};
+ const cmd=text=>wardrobeCommand([user(text),reply]);
+ for(const text of ["Add this to your wardrobe","add that outfit to your closet!","Save this outfit please","Keep this look"])assert.deepEqual(cmd(text),{action:"save",title:"",speaker:reply.characterId},text);
+ assert.equal(cmd("Wear your Winter outfit").title,"Winter");
+ assert.equal(cmd("Save it as Date night please").title,"Date night");
+ assert.equal(cmd("I like what you're wearing"),undefined);
+ const state=await applyCommand(api,cmd("Add this to your wardrobe"),[person],{outfits:{p:"Red silk dress, black heels"}},enabled);
+ const [key,item]=Object.entries(map)[0];
+ assert.equal(item.title,"Red silk dress");assert.equal(item.outfit,"Red silk dress, black heels");assert.equal(state.outfitKeys.p,key);
+ const again=await applyCommand(api,cmd("Add this to your wardrobe"),[person],{outfits:{p:"Red silk dress, black heels"}},enabled);
+ assert.equal(Object.keys(map).length,1,"the same outfit is not saved twice");assert.equal(again.outfitKeys.p,key);
+});
+test("discovery requires distinct visible speaker labels, a valid host and no suppression",async()=>{
+ const ext={},api={character:async()=>({data:{extensions:ext}}),request:async(_,m,b)=>Object.assign(ext,b.data.extensions)};
+ const add=(rows,config={})=>discover(api,config,{id:"chat"},[person],rows,[{host:"p",name:"Tess"}],enabled);
+ const a={...reply,content:"Tess: Hey"},b={...a,id:"b"};
+ await add([a,a,{...b,extra:{hiddenFromAI:true}}]);await add([a,b],{friendSkip:["p/tess"]});
+ assert.deepEqual(ext,{});await add([a,b]);assert.equal(Object.values(ext.chromaLikenessFriends)[0].name,"Tess");
+});
+test("balanced appearance block and stable imagined look invalidate on card changes",()=>{
+ const p=profile({id:"p",data:{name:"Ren",description:"Appearance(Green eyes (bright))\nBackstory"}});
+ assert.equal(p.appearance,"Green eyes (bright)");
+ const s={config:{appearanceMode:"guess"}},a={...p};prepareLooks([a],s);
+ Object.assign(s,rememberLooks([a],{p:"Dark hair"},s));const b={...p};prepareLooks([b],s);
+ assert.equal(b.appearance,"Dark hair");
+ const c={...p,appearance:"Updated"};prepareLooks([c],s);assert.ok(c.extract);
+});
+export async function fixture(run){
+ const dir=await mkdtemp(join(tmpdir(),"worker-context-"));
+ try{
+  const ledger=new Ledger(dir);await ledger.init();
+  const chat={id:"chat",mode:"conversation",characterIds:["p"]};
+  const s={config:{},serverRuntime:{enabled:true,protocol:"native-v1",scope:"all",enabledAt:1000,revision:"r"}};
+  const rows=[user("hello"),reply],deliveries=[];
+  const api={extension:async()=>({id:"e"}),storage:async()=>s,patch:async(_,patch)=>Object.assign(s,patch),
+    chats:async()=>[chat],chat:async()=>chat,turns:async()=>rows,character:async()=>({id:"p",name:"Ren"}),
+    upload:async()=>({id:"g",url:"/api/gallery/file/chat/g.png"}),deliver:async(...args)=>deliveries.push(args)};
+  const providers={validate:()=>({}),profile:()=>({...person,refs:[]}),image:async()=>({blob:new Blob(["x"]),model:"mock"})};
+  const worker=new Worker(api,ledger,providers);
+  await run({s,rows,providers,worker,deliveries,ledger,api,chat});
+ }finally{await rm(dir,{recursive:true,force:true});}
+}
+test("opt-in memory can never turn a non-photo turn into an image",()=>fixture(async({worker,s,deliveries,providers})=>{
+ s.config.serverMemory="on";
+ providers.plan=async()=>({characterId:"p",prompt:"garden",updates:{location:"Park",mood:{level:4}}});
+ await worker.tick();assert.equal(s["state/chat"].location,"Park");assert.equal(deliveries.length,0);
+}));
+
+import {syncScene,request} from "../continuity.mjs";
+test("explicit set persists across restarts, changes framing and stops at requested count",()=>fixture(async({worker,s,rows,providers,ledger,api,deliveries})=>{
+ s.config.serverSets="on";
+ rows[0]=user("Send me three photos at the pier");
+ const options=[];
+ providers.plan=async(...args)=>{options.push(args[9]);return {characterId:"p",prompt:"Pier "+options.length,text:"Hi"};};
+ await worker.tick();
+ assert.equal(deliveries.length,1);
+ const restarted=new Ledger(ledger.dir);await restarted.init();
+ const w=new Worker(api,restarted,providers);
+ await w.tick();await w.tick();await w.tick();
+ assert.deepEqual(options.map(o=>o.frame.index),[1,2,3]);
+ assert.equal(options[1].previousPhoto.scene,"Pier 1");
+ assert.equal(deliveries.length,3);assert.equal(new Set(deliveries.map(d=>d[5])).size,3);
+ assert.equal(restarted.usage().image,3);
+}));
+test("only explicit opt-in permits a set, later messages cancel remaining frames",()=>fixture(async({worker,s,rows,providers,deliveries})=>{
+ rows[0]=user("Send two photos");
+ assert.equal(request(rows,null,false).total,1);
+ assert.equal(request([user("Do not send two photos"),reply],null,true).total,undefined);
+ s.config.serverSets="on";providers.plan=async()=>({characterId:"p",prompt:"Garden"});
+ await worker.tick();rows.push({...user("stop"),id:"later",createdAt:new Date(4000).toISOString()});
+ await worker.tick();assert.equal(deliveries.length,1);
+}));
+test("follow-up keeps cast, photo text respects switch, mismatched cast stops before rendering",()=>fixture(async({worker,s,rows,providers,deliveries})=>{
+ s.config.photoText="off";s["nativeFrame/chat"]={cast:["p"],scene:"In the park"};
+ rows[0]=user("Another one please");
+ providers.plan=async(...args)=>({characterId:"p",prompt:args[9].previousPhoto.scene,text:"Hello"});
+ await worker.tick();assert.equal(deliveries[0][4],"In the park");assert.equal(deliveries[0][7],"");
+ rows.push({...user("Different angle"),id:"again",createdAt:new Date(3000).toISOString()},{...reply,id:"next",createdAt:new Date(4000).toISOString()});
+ providers.plan=async()=>({characterId:"q",prompt:"Different person"});
+ await worker.tick();assert.equal(deliveries.length,1);
+}));
+test("only reciprocal in-scope scenes carry shared state, preserve home edits and return one verified photo",()=>fixture(async({s,chat,api,ledger,deliveries})=>{
+ chat.metadata={activeSceneChatId:"scene"};chat.characterIds.push("q");
+ const scene={id:"scene",mode:"roleplay",characterIds:["p","q"],metadata:{sceneOriginChatId:"chat",sceneStatus:"active"}};
+ s["state/chat"]={outfits:{p:"Red coat",q:"Hat",z:"Private"},mood:{level:1}};
+ const sync=(chats=[chat,scene])=>syncScene(api,{},s,chats,scene,ledger,enabled);
+ await sync([scene]);assert.equal(s["state/scene"],undefined);
+ await sync();assert.deepEqual(s["state/scene"].outfits,{p:"Red coat",q:"Hat"});
+ s["state/scene"].outfits={p:"Blue coat",q:"New hat"};s["state/scene"].mood={level:4};
+ s["state/chat"].outfits.q="Home hat";
+ s.config.serverReturn="on";s["nativeFrame/scene"]={job:"j",cast:["p"]};
+ await ledger.claim("j",{chat:"scene",galleryUrl:"url",galleryId:"g"});await ledger.mark("j","done");
+ api.findMessage=async(_,check)=>check({extra:{chromaServerJob:"j",attachments:[{url:"url",galleryId:"g"}]}});
+ scene.metadata.sceneStatus="concluded";delete chat.metadata.activeSceneChatId;
+ await sync();await sync();
+ assert.equal(s["state/chat"].outfits.q,"Home hat");assert.equal(s["state/chat"].outfits.p,"Blue coat");
+ assert.equal(s["state/chat"].mood.level,4);assert.equal(deliveries.length,1);
+}));
+test("follow-ups recognise four photos and main's “More!”",()=>{
+  const t=u=>[{id:"u",role:"user",content:u},{id:"r",role:"assistant",content:"Here you go"}];
+  assert.equal(request(t("send me four photos"),null,true).total,4);
+  for(const u of ["More!","more please","one more","more pics"])assert.equal(request(t(u),{cast:["p"]},true).follow,true,u);
+  assert.deepEqual(request(t("no more"),{cast:["p"]},true),{});
+});
+test("Regenerate imagined appearance in the extension reaches the worker",()=>{
+  const p={id:"p",name:"Pat",appearance:"Card text"};
+  const s={config:{appearanceMode:"guess"},"nativeLook/guess/p":{fingerprint:"stale",text:"Old worker look"}};
+  const a={...p};prepareLooks([a],s);assert.ok(a.extract,"no shared look yet");
+  s["appearanceGuess/p"]={fingerprint:"x",text:"Freshly imagined: copper hair, freckles",at:Date.now()};
+  const b={...p};prepareLooks([b],s);assert.equal(b.appearance,"Freshly imagined: copper hair, freckles");assert.equal(b.extract,undefined);
+  Object.assign(s,rememberLooks([{...p,extract:{key:"nativeLook/guess/p",fingerprint:"f"}}],{p:"Newer worker look"},s));
+  s["nativeLook/guess/p"].at=Date.now()+1000;
+  const c={...p};prepareLooks([c],s);
+  assert.equal(c.appearance,"Freshly imagined: copper hair, freckles","a stale-fingerprint worker look never beats the shared one");
+  const e={...p};prepareLooks([e],{config:{appearanceMode:"guess"},"appearanceGuess/p":{text:"Shared look",at:1},"nativeLook/guess/p":{fingerprint:e.extract?.fingerprint,text:"x"}});
+  const valid={...p};prepareLooks([valid],{config:{appearanceMode:"guess"}});
+  const newer={...p};prepareLooks([newer],{config:{appearanceMode:"guess"},"appearanceGuess/p":{text:"Shared look",at:1},"nativeLook/guess/p":{fingerprint:valid.extract.fingerprint,text:"Newer worker look",at:5}});
+  assert.equal(newer.appearance,"Newer worker look","a newer, valid worker look wins");
+});
+
+function linkedFixture(home,api,s) {
+  home.metadata={activeSceneChatId:"scene"};
+  const scene={id:"scene",mode:"roleplay",characterIds:'["p","guest"]',
+    metadata:{sceneOriginChatId:home.id,sceneStatus:"active"}};
+  const chats=[home,scene];
+  api.chats=async()=>chats;
+  api.chat=async id=>chats.find(c=>c.id===id);
+  api.storage=async()=>structuredClone(s);
+  s["state/chat"]={location:"Station",weather:"Rain",date:"Friday",time:"Dusk",activity:"Buying a ticket",
+    outfits:{p:"Blue coat",visitor:"Hoodie"},outfitKeys:{p:"o1"},mood:{level:3},private:"Not shared"};
+  const end=()=>{scene.metadata.sceneStatus="concluded";home.metadata={};};
+  return {scene,chats,end};
+}
+test("scene details fill only gaps and return per field without erasing newer home edits",()=>fixture(async({s,chat,api,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  s["state/scene"]={location:"Platform",outfits:{guest:"Green shirt"}};
+  const sync=()=>syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  await sync();
+  assert.deepEqual(s["state/scene"],{location:"Platform",weather:"Rain",date:"Friday",time:"Dusk",
+    activity:"Buying a ticket",outfits:{p:"Blue coat",guest:"Green shirt"},outfitKeys:{p:"o1"},mood:{level:3}});
+  const stale=structuredClone(s);
+  Object.assign(s["state/scene"],{location:"Harbour",weather:"Sunny",date:"Saturday",activity:"",time:"Noon"});
+  Object.assign(s["state/chat"],{location:"Cafe",time:"Evening"});
+  end();
+  await syncScene(api,{},stale,chats,scene,ledger,enabled);
+  assert.deepEqual(s["state/chat"],{location:"Cafe",time:"Evening",weather:"Sunny",date:"Saturday",activity:"",
+    outfits:{p:"Blue coat",visitor:"Hoodie"},outfitKeys:{p:"o1"},mood:{level:3},private:"Not shared"});
+  s["state/scene"].date="Sunday";
+  await sync();
+  assert.equal(s["state/chat"].date,"Saturday");
+}));
+test("first manual scene picture and first home picture both see the correct setting",()=>fixture(async({worker,chat,s,api,providers,ledger})=>{
+  const {scene,end}=linkedFixture(chat,api,s);
+  const seen=[];
+  providers.plan=async(...args)=>{seen.push(args[6]);return {picture:false};};
+  s["serverManual/scene"]={id:"first",revision:"r",kind:"scene",replyId:reply.id,scene:"On the platform",at:Date.now(),characterIds:["p"]};
+  await worker.tick();
+  assert.equal(seen[0].location,"Station");
+  assert.equal(seen[0].outfitKeys.p,"o1");
+  assert.equal(seen[0].private,undefined);
+  end();
+  s["state/scene"].location="Terminal";
+  s["serverManual/chat"]={id:"next",revision:"r",kind:"scene",scene:"At the gate",at:Date.now(),characterIds:["p"]};
+  const restarted=new Worker(api,ledger,providers);
+  await restarted.tick();
+  assert.equal(seen[1].location,"Terminal");
+  assert.ok(s["nativeLink/scene"].returned);
+  assert.equal(ledger.usage().image,0);
+}));
+test("one-off manual requests outside scope do not transfer state",()=>fixture(async({worker,chat,s,api,providers})=>{
+  linkedFixture(chat,api,s);
+  Object.assign(s.serverRuntime,{scope:"selected",chatIds:["chat"]});
+  s["serverManual/scene"]={id:"once",once:true,revision:"r",kind:"scene",replyId:reply.id,scene:"Portrait",at:Date.now(),characterIds:["p"]};
+  let memory;
+  providers.plan=async(...args)=>{memory=args[6];return {picture:false};};
+  await worker.tick();
+  assert.equal(memory.location,undefined);
+  assert.equal(s["nativeLink/scene"],undefined);
+}));
+test("old links, unshared casts and nonreciprocal scenes never import stale surroundings",()=>fixture(async({s,chat,api,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  const sync=()=>syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  chat.metadata={};await sync();assert.equal(s["state/scene"],undefined);
+  chat.metadata.activeSceneChatId="scene";scene.characterIds=["guest"];
+  await sync();assert.equal(s["state/scene"],undefined);
+  scene.characterIds=["p"];await sync();
+  delete s["nativeLink/scene"].setting;
+  s["state/scene"].location="Harbour";
+  s["state/scene"].outfits.p="Green coat";
+  end();await sync();
+  assert.equal(s["state/chat"].location,"Station");
+  assert.equal(s["state/chat"].outfits.p,"Green coat");
+}));
+test("a later scene supersedes a pending older return",()=>fixture(async({s,chat,api,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  const sync=()=>syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  await sync();end();
+  s["state/scene"].location="Old scene";
+  s["nativeLink/later"]={origin:"chat",at:s["nativeLink/scene"].at+1,returned:Date.now()};
+  await sync();
+  assert.equal(s["state/chat"].location,"Station");
+  assert.ok(s["nativeLink/scene"].superseded);
+}));
+test("manual corrections made during a writer call win without dropping independent changes",()=>fixture(async({worker,api,s,providers})=>{
+  s.config.serverMemory="on";
+  api.storage=async()=>structuredClone(s);
+  s["state/chat"]={location:"Station",weather:"Rain"};
+  providers.plan=async()=>{
+    s["state/chat"].location="Cafe";
+    return {picture:false,updates:{location:"Harbour",weather:"Clear"}};
+  };
+  await worker.tick();
+  assert.equal(s["state/chat"].location,"Cafe");
+  assert.equal(s["state/chat"].weather,"Clear");
+}));
+
+import {rememberOutfits} from "../character-memory.mjs";
+test("outfit history is distinct, bounded and stays with each chat",()=>{
+  let state={outfits:{p:"First",q:"Coat"},outfitKeys:{q:"o7"}};
+  for(let i=0;i<10;i++)state=rememberOutfits(state,{...state,outfits:{...state.outfits,p:"Suit "+i}});
+  assert.deepEqual(state.outfitHistory.map(h=>h.outfit),["Suit 8","Suit 7","Suit 6","Suit 5","Suit 4"]);
+  state=rememberOutfits(state,{...state,outfits:{...state.outfits,p:"Suit 7",q:"Parka"}});
+  assert.deepEqual(state.outfitHistory.filter(h=>h.person==="p").map(h=>h.outfit),["Suit 9","Suit 8","Suit 6","Suit 5","Suit 4"]);
+  assert.equal(state.outfitHistory[0].person,"q");
+  for(let i=0;i<25;i++){
+    const id="other"+i;
+    state=rememberOutfits({...state,outfits:{[id]:"Coat"}},{...state,outfits:{[id]:"Dress"}});
+  }
+  assert.equal(state.outfitHistory.length,12);
+});
+test("linked outfit preference is independent for a friend, both ways, and read fresh",()=>fixture(async({s,api,chat,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  const friend="p~friend~f1";
+  const stale=structuredClone(s);
+  s["characterMemory/p"]={carryOutfit:false};
+  s["state/chat"].outfits[friend]="Green jumper";
+  s["state/chat"].outfitHistory=[{person:friend,outfit:"Private"}];
+  await syncScene(api,{},stale,chats,scene,ledger,enabled);
+  assert.deepEqual(s["state/scene"].outfits,{[friend]:"Green jumper"});
+  assert.deepEqual(s["state/scene"].outfitKeys,{});
+  assert.equal(s["state/scene"].outfitHistory,undefined);
+  assert.equal(s["state/scene"].weather,"Rain");
+  end();
+  s["state/scene"].outfits={p:"New coat",[friend]:"Dress"};
+  s["characterMemory/"+friend]={carryOutfit:false};
+  await syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  assert.equal(s["state/chat"].outfits.p,"Blue coat");
+  assert.equal(s["state/chat"].outfits[friend],"Green jumper");
+}));
+test("pinned text overrides cached descriptions but never a main reference or group",()=>{
+  const s={config:{appearanceMode:"guess"},"characterMemory/p":{appearance:"Copper hair"},"appearanceGuess/p":{text:"Old text"}};
+  const p={id:"p",name:"Ren",appearance:"Short hair",explicitLook:true};
+  const people=[{...p},{...p,refs:["ref"]},{...p,group:true}];
+  prepareLooks(people,s);
+  assert.deepEqual(people.map(x=>x.appearance),["Copper hair","Short hair","Short hair"]);
+  assert.equal(people[0].extract,undefined);
+  s["characterMemory/p"].appearance="x".repeat(601);
+  const other={...p};prepareLooks([other],s);assert.equal(other.appearance,"Old text");
+});
+test("a worker photo records the prior outfit once and exposes the manager capability",()=>fixture(async({worker,s,rows,providers,deliveries})=>{
+  s["state/chat"]={outfits:{p:"Old coat"}};
+  rows[0]=user("Send me a photo");
+  providers.plan=async()=>({characterId:"p",prompt:"Walk",updates:{outfits:{p:"New coat"}},outfits:{p:"New coat"}});
+  await worker.tick();
+  assert.equal(deliveries.length,1);
+  assert.equal(s.serverWorkerStatus.characterMemory,1);
+  assert.deepEqual(s["state/chat"].outfitHistory.map(h=>h.outfit),["Old coat"]);
+  assert.equal(s["state/chat"].outfits.p,"New coat");
+}));
+for(const stage of ["plan","image"])test("outfit restored during "+stage+" survives photo delivery",()=>fixture(async({worker,s,rows,api,providers,deliveries})=>{
+  api.storage=async()=>structuredClone(s);
+  s["state/chat"]={outfits:{p:"Old coat"}};
+  const restore=()=>{s["state/chat"]={outfits:{p:"Restored dress"},outfitKeys:{p:"o2"}};};
+  rows[0]=user("Send me a photo");
+  providers.plan=async()=>{if(stage==="plan")restore();return {characterId:"p",prompt:"Walk",updates:{outfits:{p:"New coat"}},outfits:{p:"New coat"}};};
+  providers.image=async()=>{if(stage==="image")restore();return {blob:new Blob(["x"]),model:"mock"};};
+  await worker.tick();
+  assert.equal(deliveries.length,1);
+  assert.equal(s["state/chat"].outfits.p,"Restored dress");
+  assert.equal(s["state/chat"].outfitKeys.p,"o2");
+}));

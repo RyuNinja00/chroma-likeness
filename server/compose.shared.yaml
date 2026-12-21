@@ -1,0 +1,10 @@
+services:
+  chroma-worker:
+    environment:
+      CHROMA_SHARED_MEDIA: "1"
+    volumes:
+      - chroma-media:/chroma-media
+volumes:
+  chroma-media:
+    external: true
+    name: chroma-media

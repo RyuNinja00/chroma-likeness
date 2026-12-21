@@ -23,8 +23,12 @@ def seed_gallery():
                     gallery[3]["url"]: {"direction": "down", "keys": []}},
     }
     state["storage"].update({
+        "serverRuntime": {"enabled": True, "protocol": "native-v1", "scope": "all", "revision": "r1"},
+        "serverWorkerStatus": {"runtime": "node", "workerVersion": "0.10.0"},
+        "serverPortrait/c1": {"person": "ch1", "galleryId": "p81", "path": gallery[81]["url"], "anchorRevision": "v1"},
         "photos/ch1": [{"id": "p0", "chat": "c1", "path": gallery[0]["url"]},
-                       {"id": "lake", "chat": "c2", "path": "/api/gallery/file/c2/lake.png", "caption": "Lake house"}],
+                       {"id": "lake", "chat": "c2", "learnId": "job-1", "anchorRevision": "v1",
+                        "path": "/api/gallery/file/c2/lake.png", "caption": "Lake house"}],
         "picinfo/p81": {"title": "Sunrise", "tags": ["golden hour"], "notes": "Window light",
                         "caption": "Balcony", "fields": {"model": "Klein"},
                         "extra": [{"key": "City", "value": "Naples"}]},
@@ -61,6 +65,7 @@ async def main():
         await query.fill("SUNRISE #golden Naples window balcony klein 81")
         await expect(cards).to_have_count(1)
         await expect(cards.locator("img")).to_have_attribute("src", "/api/gallery/file/c1/p81.png")
+        await expect(cards.get_by_text("Use fresh look")).to_be_visible()
         await query.fill("sunrise original")
         await expect(count).to_have_text("No matching photos.")
         await folder.get_by_text("Clear filters").click()
@@ -94,6 +99,9 @@ async def main():
         await tile.click()
         await expect(query).to_have_value("")
         await expect(count).to_have_text("Showing 24 of 84 photos")
+        # A picture info edit must not overwrite the worker's shared photo list.
+        assert state["storage"]["picinfo/lake"]["title"] == "Lake at dusk"
+        assert not any("photos/ch1" in line for line in state["log"] if line.startswith("STORAGE "))
         errors = await page.evaluate("__errors")
         print("ERRORS:", errors)
         assert not errors

@@ -14,6 +14,10 @@ let watch = null,
   lastNote = "",
   targetImage = null;
 const own = "chroma-likeness";
+// Native Node worker is independently deployed. This client owns UI and manual jobs.
+let serverGateBusy = false;
+const lastServerRefresh = new Map();
+const workerEligible = c => c?.id && ["conversation", "roleplay", "game"].includes(c.mode) && !(parse(c.metadata,{})||{}).internalAssistant;
 const parse = (x, fallback) => {
   if (typeof x !== "string") return x ?? fallback;
   try {
@@ -71,7 +75,7 @@ async function localStore(table, op, key, value) {
 const serverStore = typeof marinara.storage?.get === "function" && typeof marinara.storage?.patch === "function" ? marinara.storage : null;
 let serverData = null, serverError = "", serverPending = {}, serverTimer = 0;
 function syncedKey(key) {
-  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|picinfo|copied|appearanceGuess|appearanceExtract)\//.test(key));
+  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|picinfo|copied|appearanceGuess|appearanceExtract|daily|characterMemory)\//.test(key));
 }
 function copyOf(v) {
   return v === undefined || v === null ? v : JSON.parse(JSON.stringify(v));
@@ -128,7 +132,7 @@ async function migrateToServer() {
     if (there === undefined || there === null) { serverData[key] = copyOf(value); serverPending[key] = copyOf(value); moved++; }
     else if (key === "config" && typeof there === "object") {
       // Keys typed in this browser fill gaps in Marinara's copy.
-      for (const k of ["spicyKey", "nanoKey"]) if (!there[k] && value[k]) { there[k] = value[k]; serverPending.config = copyOf(there); moved++; }
+      for (const k of ["spicyKey", "nanoKey", "redpillKey"]) if (!there[k] && value[k]) { there[k] = value[k]; serverPending.config = copyOf(there); moved++; }
     }
   }
   if (moved) await flushServer();
@@ -141,14 +145,71 @@ const logLines = [];
 let logBox = null, logSaveTimer = 0;
 function redact(text) {
   let out = String(text);
-  for (const k of [config?.spicyKey, config?.nanoKey]) if (k && k.length > 6) out = out.split(k).join("•••");
+  for (const k of [config?.spicyKey, config?.nanoKey, config?.redpillKey, config?.veniceKey, config?.runwareKey, config?.ouKey]) if (k && k.length > 6) out = out.split(k).join("•••");
   return out.replace(/(Bearer\s+|x-api-key[:=]\s*)[\w.\-]+/gi, "$1•••");
 }
-function logStep(message, level = "info") {
-  logLines.push({ t: Date.now(), level, msg: redact(message).slice(0, 700) });
+function logStep(message, level = "info", timestamp = Date.now()) {
+  logLines.push({ t: timestamp, level, msg: redact(message).slice(0, 700) });
   if (logLines.length > 400) logLines.splice(0, logLines.length - 400);
   if (logBox?.isConnected) paintLog();
   if (!logSaveTimer) logSaveTimer = marinara.setTimeout(() => { logSaveTimer = 0; localStore("settings", "put", "activityLog", logLines).catch(() => {}); }, 1500);
+}
+// Recent worker snapshots are newest first. Only copy known fields into the exportable log.
+const workerStates = new Set("claimed planning generating rendered uploading uploaded delivering done skipped cancelled cancelled-after-generation gallery-only needs-review".split(" "));
+const workerStages = new Set([...workerStates, "writer declined photo", "writer declined requested photo", "state update only", "prompt rejected by validation",
+  "no usable photo plan", "no character selected", "cast not in chat", "ineligible portrait", "heart changed",
+  "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
+  "Marinara generation restarted", "conversation changed", "recovered shared image", "saved outfit missing",
+  "provider reservation active", "not a garment-only product image"]);
+const workerEvents = new Set();
+function recordWorkerJobs(status) {
+  if(status?.runtime!=="node" || !Array.isArray(status.recentJobs))return;
+  const events=[];
+  for(const job of status.recentJobs.slice(0,8)){
+    if(!job)continue;
+    for(const [step,at] of [["planning",job.textAt],["generating",job.imageAt]]){
+      if(at && at<=job.at && job.status!==step)events.push({id:job.id,kind:job.kind,status:step,at});
+    }
+    events.push(job);
+  }
+  for(const j of events.sort((a,b)=>a.at-b.at)){
+    if(typeof j?.id!=="string" || !/^[a-f0-9]{12}$/.test(j.id) || !workerStates.has(j.status)
+      || !Number.isSafeInteger(j.at) || j.at<=0 || j.at>8640000000000000)continue;
+    const key=j.id+"/"+j.status;
+    if(workerEvents.has(key))continue;
+    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","set-plan","diagnostic","append","regenerate","replace","heart-description","outfit-learning","likeness-learning"].includes(j.kind)?j.kind:"job";
+    const stage=workerStages.has(j.stage)?j.stage:j.status==="skipped"?"reason unavailable":"";
+    const http=Number.isInteger(j.httpStatus)&&j.httpStatus>=100&&j.httpStatus<=599?" · HTTP "+j.httpStatus:"";
+    // The writer’s own few words on why it declined (worker 0.6.2+), shown as plain text.
+    const why=typeof j.writerReason==="string"?j.writerReason.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,120):"";
+    // Worker 0.7.0+: a recovery retry (shorter prompt or uncensored model) and the provider’s cost.
+    const recovery=typeof j.recovery==="string"?j.recovery.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,80):"";
+    const cost=typeof j.cost==="number"&&Number.isFinite(j.cost)&&j.cost>=0?" · $"+j.cost.toFixed(4):"";
+    // Worker 0.9.1+: what went wrong when a job needs review (for example a refused SpicyAPI task).
+    const error=typeof j.error==="string"?j.error.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,160):"";
+    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"")+(recovery?" · retried: "+recovery:"")+(error?" · "+error:"")+cost;
+    workerEvents.add(key);
+    if(workerEvents.size>400)workerEvents.delete(workerEvents.values().next().value);
+    if(logLines.some(l=>l.msg===msg))continue;
+    const level=j.status==="needs-review"?"error":/^(skipped|cancelled|gallery-only)/.test(j.status)?"warn":"info";
+    logStep(msg,level,j.at);
+  }
+}
+// Which worker is answering (0.6.2+ reports it): lets you confirm an Unraid upgrade took effect.
+let loggedWorkerVersion = "";
+function workerVersionOf(status) {
+  if(typeof status?.workerVersion==="string"&&/^[0-9A-Za-z.+-]{1,32}$/.test(status.workerVersion))return status.workerVersion;
+  // Only a worker that checked in without a version is really older than 0.6.2. With no
+  // check-in at all (just started, or not running) the version simply isn’t known yet.
+  return status?.runtime==="node"?"before 0.6.2":"version not reported yet";
+}
+function logWorkerVersion(status) {
+  if(status?.runtime!=="node")return;
+  const version=workerVersionOf(status);
+  if(version===loggedWorkerVersion)return;
+  loggedWorkerVersion=version;
+  if(version==="version not reported yet")return;
+  logStep("Docker worker version "+version+(version==="before 0.6.2"?" (update the Docker worker to get the latest picture fixes)":""));
 }
 function logText() {
   return logLines.map((l) => new Date(l.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + (l.level === "error" ? " ✖ " : l.level === "warn" ? " ⚠ " : "   ") + l.msg).join("\n");
@@ -159,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.6.0";
+const manifestVersion = "4.5.1-server.39";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -193,6 +254,10 @@ async function request(url, opts = {}) {
       err = [message, typeof details === "string" ? details : details && JSON.stringify(details)]
         .filter(Boolean).join(" — ");
     } catch {}
+    if (new URL(url, location.href).origin === "https://api.redpill.ai") {
+      // Avoid echoing provider errors that could include credentials or chat data.
+      err = ""; body = undefined;
+    }
     const failure = "HTTP " + r.status + (err ? " — " + String(err).slice(0, 750) : "") + " (" + new URL(url, location.href).pathname + ")";
     logStep((opts.method || "GET") + " " + new URL(url, location.href).pathname + " failed: " + failure, "error");
     throw Object.assign(Error(failure), { status: r.status, body });
@@ -230,12 +295,173 @@ const spicyChatUrl = "https://api.spicyapi.ai/v1/chat/completions";
 const spicyPublicCatalog = "https://api.spicyapi.ai/console/v1/catalog/models?locale=en";
 const roleNames = { gen: "generation", edit: "reference editing", writer: "writing", vision: "vision", video: "video" };
 // Known-good picks, used until the live catalogue loads and as defaults.
+// BEGIN shared SpicyAPI prompts
+// Shared by the native worker and Marinara's single-script client.
+// Run node scripts/sync-spicy-prompts.mjs after changing this module.
+// Per-model limits and budgets. limit: SpicyAPI's hard prompt limit. budget: how long the
+// whole prompt should be (ByteDance recommends Seedream prompts under 600 English words,
+// past which "the model drops detail"; BFL calls 80–300+ words "long" for FLUX.2 and says
+// it weighs earlier words more). scene: how long the writer's scene may be.
+// The writer hints ask for the concrete things that keep anatomy right in an edit: where
+// each hand is and what it touches, which limbs are visible, body orientation, framing,
+// camera height and distance, and the light. Vague quality words give these models nothing to draw.
+const anatomyBrief="State body orientation, which limbs are visible and where each hand is and what it touches; give the shot size (close-up, waist-up, full body), camera height and distance, and one named light source with its direction; name each garment's fabric and colour.";
+function spicyEditProfile(model) {
+  switch (model) {
+    case "bytedance/seedream-5.0-pro/edit":
+      return {kind:"pro", refs:10, limit:5000, budget:3300, scene:1400, label:"Seedream 5.0 Pro · source, target, edit and retained details, then look and limits",
+        writer:"Locate the subject and describe the exact edit in short, concrete sentences. For a local edit, name the item and its position. For a new setting or pose, describe the finished photo: "+anatomyBrief+" Omit identity descriptions and image numbers."};
+    case "bytedance/seedream-5.5/edit":
+      return {kind:"five", refs:10, limit:5000, budget:3300, scene:1400, label:"Seedream 5.5 · requested result with separate reference roles, then look and limits",
+        writer:"Lead with the requested result in short, concrete sentences. Name each person with their own action and clothing; for two people give distinct positions and keep their limbs apart. "+anatomyBrief+" Describe the shared setting once. Omit identity descriptions and image numbers."};
+    case "black-forest-labs/flux-2-pro/edit":
+    case "black-forest-labs/flux-2-dev/edit":
+      // SpicyAPI: three source images, 5,000 characters, no negative prompt.
+      return {kind:"flux", refs:3, limit:5000, budget:2400, scene:1200, label:"FLUX.2 · subject and action first, then setting, camera and look, all in positive terms",
+        writer:"Write natural sentences, most important first: who is shown and what they are doing, then the outfit, the place, the light and the camera. "+anatomyBrief+" Describe only what should be visible: this model has no negative prompt, so say \"sharp focus\" rather than \"no blur\". Omit identity descriptions and image numbers."};
+    case "alibaba/qwen-image-spicy-edit/edit":
+      // Local brevity target, not a published API limit.
+      return {kind:"qwen", refs:1, limit:800, budget:800, scene:450, label:"Qwen Image Edit Spicy · one source, change then preserve",
+        writer:"Use one concise edit instruction for one person. Put the main change first, including the visible clothing details when relevant. Only describe pose, framing, background or light if changing them. Omit reference numbers and camera boilerplate."};
+    default: return null;
+  }
+}
+
+// What a finished photo should look like, written as things a camera sees, and the limits
+// these models need written in (none of them has a negative-prompt input). Seedream reads a
+// leave-out list; FLUX.2 asks for positive wording only. Pairs name both people's anatomy.
+function spicyQuality(kind,count=1,scene=""){
+  // Qwen reads about 800 characters: its room goes to the change and the keep list.
+  if(kind==="qwen")return {look:"",limits:""};
+  const people=count===2?"exactly two people, each with":"exactly one person with";
+  const look="Photorealistic photograph: natural skin texture with visible pores and soft natural shadows, individual hair strands, real fabric weave and folds"+
+    (/\b(?:\d{2,3} ?mm|lens|f\/\d|shot on|camera|selfie|phone|close-up|waist-up|full[- ]body|wide shot)\b/i.test(scene)?"":", eye-level natural perspective")+", sharp focus on the face.";
+  const limits=kind==="flux"
+    ?"Natural, correct anatomy: "+people+" one head, two arms, two legs and five separate fingers on each visible hand; hands rest naturally against clearly separate objects. A clean photograph showing only the people described."
+    :"Correct anatomy: "+people+" one head, two arms, two legs and five fingers on each visible hand; hands rest naturally and never merge with objects or clothing. Leave out text, captions, watermarks, logos, borders, extra limbs, duplicated body parts and anyone not described.";
+  return {look,limits};
+}
+
+function spicyLocalEdit(scene) {
+  return /^(?:please )?(?:change|replace|remove|add|recolor|adjust|swap|make|turn|move|update|switch)\b/i.test(String(scene).trim());
+}
+
+function spicyWardrobeChange(scene) {
+  // Look at the object of the edit. A lighting change followed by "keep
+  // the blue coat" should retain the approved coat and its reference.
+  const garment=/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|raincoat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers|belt|cardigan|shorts|blazer)\b/i;
+  return String(scene||"").split(/[.!?;\n]/).some(clause=>{
+    const edit=clause.match(/\b(?:change|replace|remove|add|recolor|adjust|swap|make|turn|move|update|switch|put on|wear|dress (?=the subject|him|her|them|\w+ in))\b/i);
+    if(!edit||/\b(?:do not|don't|never)\s*$/i.test(clause.slice(0,edit.index)))return false;
+    const target=clause.slice(edit.index).split(/\b(?:keep|keeping|retain|retaining|preserve|preserving|leave|leaving|without changing)\b/i)[0];
+    return garment.test(target)&&!/^wear (?:the |their |his |her )?same\b/i.test(target);
+  });
+}
+
+// follow: the last angle image is an earlier photo to continue from ("Another 📸"), not a
+// view for identity.
+function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=false,local=false,follow=false,anchor="",limit=Infinity}) {
+  const spec=spicyEditProfile(model);
+  local=local||spicyLocalEdit(scene);
+  if(!spec)throw Error("Unknown SpicyAPI editor.");
+  const qwen=spec.kind==="qwen",pair=people.length===2;
+  const images=people.length+angles+garments.filter(g=>g.photo).length;
+  if(![1,2].includes(people.length)||images>spec.refs||angles<0||pair&&angles)
+    throw Error("Reference layout does not fit this editor.");
+  const compact=text=>String(text||"").replace(/\s+/g," ").trim();
+  const cut=(text,n)=>{
+    const s=compact(text);
+    if(s.length<=n)return s;
+    const head=s.slice(0,n).replace(/[\uD800-\uDBFF]$/,"");
+    const words=head.replace(/\s+\S*$/,"").replace(/[\s,;:.-]+$/,"");
+    return words.length>=n/2?words:head;
+  };
+  const names=people.map((p,i)=>cut(p.name,48)||"person "+(i+1));
+  if(pair&&names[0]===names[1])names.forEach((n,i)=>names[i]=n+" ("+(i+1)+")");
+  const roles=[],details=[],focus=[];
+  if(!qwen){
+    people.forEach((p,i)=>roles.push("Image "+(i+1)+" supplies "+(pair?names[i]+"'s":"the subject's")+" identity."));
+    for(let i=0;i<angles;i++)roles.push(follow&&i===angles-1
+      ?"Image "+(people.length+i+1)+" is the previous photo: continue its place, light and outfit; identity comes from Image 1."
+      :"Image "+(people.length+i+1)+" is another angle of the same person in Image 1.");
+  }
+  let ref=people.length+angles;
+  for(const g of garments){
+    if(!people[g.index])throw Error("Missing outfit owner.");
+    const owner=pair?names[g.index]:"the subject";
+    if(g.photo)roles.push("Image "+(++ref)+" supplies only "+owner+"'s garments and accessories. Match their cut, material and colors.");
+    const corrections=(g.corrections||[]).slice(0,3).map(compact).filter(Boolean);
+    if(corrections.length)focus.push([pair?owner+" — Preserve ":"Preserve ",corrections.join(", ")]);
+    const clothing=[g.description,...(corrections.length?[]:(g.notes||[]).slice(0,3))].map(compact).filter(s=>s&&!compact(scene).toLowerCase().includes(s.toLowerCase()));
+    if(clothing.length)details.push([pair?"Match "+owner+"'s outfit — ":"Match the outfit — ",clothing.join(", ")]);
+  }
+  for(const [i,p] of people.entries()){
+    const [base,learned]=compact(p.traits).split(/Match (?:these details of the reference especially closely|reference details):\s*/i);
+    const prefix=pair?names[i]+" — ":"";
+    const emphasis=compact(learned||p.focus?.join(", ")).replace(/[.]+$/,"");
+    if(emphasis)focus.push([prefix+"Match ",emphasis]);
+    if(base.trim()&&!compact(scene).toLowerCase().includes(base.toLowerCase()))details.push([prefix+"Retain ",base.trim()]);
+  }
+  const target=compact(scene);
+  if(!target)throw Error("Enter a visible change for the edit.");
+  const pov=target.search(/\bfirst-person (?:pov|point-of-view)\b/i);
+  const main=pov>0?target.slice(0,pov).trim():target;
+  const camera=pov>0?cut(target.slice(pov),100):"";
+  const keep=qwen?"Preserve identity. Keep face, hair, build, pose, framing, setting and light except for the requested change.":
+    (pair?"Keep both identities distinct, each with their own face, hair and build.":
+     local?"Preserve the subject's identity.":"Keep the same face, hair, build and identifying marks.")+
+    (continuing?" Continue Image 1's moment, setting, light and clothing except where changed.":
+     local&&!pair?" Preserve all other details of Image 1.":
+     " Use the requested pose, framing and setting. Match perspective and lighting across the whole frame.");
+  const task=continuing?"Continue the same moment. ":qwen||local&&!pair?"":
+    pair?"Place both people together in one photograph. ":"Photograph the same person in this scene. ";
+  // Order follows the guides: the change (sources first on Seedream 5.0 Pro), the camera,
+  // how the photo looks, notes, what to keep, then limits and the adult anchor last.
+  const quality=spicyQuality(spec.kind,people.length,target);
+  let look=quality.look,limits=quality.limits;
+  const render=(body,notes)=>{
+    const change=task+body+(/[^.!?]$/.test(body)?".":"");
+    const sources=roles.join(" ");
+    return [spec.kind==="pro"?sources:change,spec.kind==="pro"?change:sources,camera,
+      look,...notes,keep,limits,anchor].filter(Boolean).join(qwen?" ":"\n");
+  };
+  const budget=Math.floor(Math.min(spec.limit,spec.budget||Infinity,limit));
+  // Under a tight limit the look line goes first, then the limits line; the change and the
+  // reference map never go.
+  for(const drop of ["look","limits"]){
+    if(budget-render("",[]).length-1>=Math.min(main.length,48)+40)break;
+    if(drop==="look")look="";else limits="";
+  }
+  const space=budget-render("",[]).length-1;
+  const minScene=Math.min(main.length,Math.max(48,Math.floor(space*0.53)));
+  if(space<minScene)throw Error("Prompt limit too short for this edit and its reference roles.");
+  // Preserve the change and the complete reference map. Share room across
+  // both people's feedback before spending spare space on descriptive prose.
+  let room=space-minScene;
+  const notes=[];
+  function allocate(items,cap){
+    for(const [i,[prefix,value]] of items.entries()){
+      const n=Math.min(cap,Math.floor(room/(items.length-i))-prefix.length-2);
+      if(n<Math.min(value.length,12))continue;
+      const note=prefix+cut(value,n).replace(/[.\s]+$/,"")+".";
+      room-=note.length+1;
+      notes.push(note);
+    }
+  }
+  allocate(focus,qwen?95:240);
+  allocate(details,qwen?135:500);
+  const result=render(cut(main,minScene+room),notes);
+  if(result.length>budget)throw Error("Edit prompt exceeds the model limit.");
+  return result;
+}
+// END shared SpicyAPI prompts
 const spicyKnown = [
   ["alibaba/z-image-spicy-pro/text-to-image", "Z-Image Spicy Pro", { gen: true, edit: false, nsfw: true }],
   ["alibaba/z-image-spicy/text-to-image", "Z-Image Spicy", { gen: true, edit: false, nsfw: true }],
   ["bytedance/seedream-5.0-pro/text-to-image", "Seedream 5.0 Pro", { gen: true, edit: false, nsfw: true }],
-  ["bytedance/seedream-5.0-pro/edit", "Seedream 5.0 Pro Edit", { gen: false, edit: true, maxInputs: 10, nsfw: true }],
-  ["alibaba/qwen-image-spicy-edit/edit", "Qwen Image Edit Spicy", { gen: false, edit: true, nsfw: true }],
+  ["bytedance/seedream-5.0-pro/edit", "Seedream 5.0 Pro Edit", { gen: false, edit: true, maxInputs: 10, maxPrompt: 5000, nsfw: true }],
+  ["bytedance/seedream-5.5/edit", "Seedream 5.5 Edit", { gen: false, edit: true, maxInputs: 10, maxPrompt: 5000, nsfw: true }],
+  ["alibaba/qwen-image-spicy-edit/edit", "Qwen Image Edit Spicy", { gen: false, edit: true, maxInputs: 1, nsfw: true }],
   ["alibaba/z-image-turbo-lora/edit", "Z-Image Turbo · repaints the heart", { gen: false, edit: true, nsfw: true }],
   ["alibaba/z-image-base-lora/edit", "Z-Image Base · repaints the heart", { gen: false, edit: true, nsfw: true }],
   ["alibaba/wan-2.2-spicy/image-to-video", "Wan 2.2 Spicy · image to video", { image: false, gen: false, edit: false, video: true, nsfw: true }],
@@ -370,15 +596,48 @@ function veniceKey() {
 // Venice text models for writing and vision (GET /models?type=text).
 const veniceTextCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
 const veniceTextDefaults = { writer: "venice-uncensored", vision: "" };
-// Writing and vision run on NanoGPT (default), Venice or SpicyAPI.
+// Writing and vision run on NanoGPT (default), RedPill, Venice or SpicyAPI.
+const redpillApi = "https://api.redpill.ai/v1";
+const redpillCatalog = { ready:false, meta:new Map(), lists:{writer:[],vision:[]}, error:"", visionKnown:false };
+function isRedpillConnection(c) {
+  return [c.provider,c.source,c.service,c.baseUrl,c.endpoint,c.url].some(v => {
+    if (typeof v !== "string") return false;
+    if (/^redpill$/i.test(v)) return true;
+    try { return new URL(v).origin === "https://api.redpill.ai"; } catch { return false; }
+  });
+}
+async function loadRedpillCatalog(force=false) {
+  if (redpillCatalog.ready && !force) return;
+  const meta=new Map(), lists={writer:[],vision:[]};
+  let error="";
+  try {
+    const rows=listOf(await publicJson(redpillApi+"/models",textKey("redpill")));
+    for (const m of rows) {
+      const id=typeof m==="string"?m:m?.id;
+      if (typeof id!=="string"||!id.trim()||meta.has(id)) continue;
+      const inputs=m.architecture?.input_modalities??m.input_modalities;
+      const outputs=m.architecture?.output_modalities??m.output_modalities;
+      if (Array.isArray(outputs)&&!outputs.includes("text")) continue;
+      const vision=Array.isArray(inputs)?inputs.includes("image"):undefined;
+      meta.set(id,{vision});
+      const item=[id,typeof m.name==="string"?m.name+" · "+id:id];
+      lists.writer.push(item);
+      if (vision!==false) lists.vision.push(item);
+    }
+    if (!lists.writer.length) throw Error("Empty catalogue");
+  } catch {
+    error="RedPill models unavailable. Enter the exact model ID under Custom model id.";
+  }
+  Object.assign(redpillCatalog,{ready:true,meta,lists,error,visionKnown:[...meta.values()].every(m=>m.vision!==undefined)});
+}
 const nanoApi = "https://api.nano-gpt.com";
-const textProviderNames = { nanogpt: "NanoGPT", venice: "Venice", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI" };
+const textProviderNames = { redpill: "RedPill", nanogpt: "NanoGPT", venice: "Venice", spicyapi: "SpicyAPI", runware: "Runware", openuncensored: "OpenUncensored", comfyui: "ComfyUI" };
 let textProviderOverride = null; // the provider shown in Settings before it is saved
 function textProvider() {
   return textProviderOverride || config.textProvider || "nanogpt";
 }
 function textKey(provider = textProvider()) {
-  return provider === "nanogpt" ? config.nanoKey || "" : provider === "venice" ? config.veniceKey || "" : spicyKey();
+  return provider === "redpill" ? config.redpillKey || "" : provider === "nanogpt" ? config.nanoKey || "" : provider === "venice" ? config.veniceKey || "" : spicyKey();
 }
 function providerOf(role) {
   return imageRoles.has(role) ? imageProvider() : role === "video" ? "spicyapi" : textProvider();
@@ -389,7 +648,7 @@ function providerName(role) {
 const nanoCatalog = { ready: false, meta: new Map(), lists: { writer: [], vision: [] }, error: "", visionKnown: true };
 function catFor(role) {
   const provider = providerOf(role);
-  return provider === "nanogpt" ? nanoCatalog : provider === "venice" ? (imageRoles.has(role) ? veniceCatalog : veniceTextCatalog) : provider === "runware" ? runwareCatalog : provider === "openuncensored" ? ouCatalog : provider === "comfyui" ? comfyCatalog : catalog;
+  return provider === "redpill" ? redpillCatalog : provider === "nanogpt" ? nanoCatalog : provider === "venice" ? (imageRoles.has(role) ? veniceCatalog : veniceTextCatalog) : provider === "runware" ? runwareCatalog : provider === "openuncensored" ? ouCatalog : provider === "comfyui" ? comfyCatalog : catalog;
 }
 function isNanoConnection(c) {
   return /nano-?gpt/.test([c.provider, c.source, c.service, c.baseUrl, c.endpoint, c.url]
@@ -445,7 +704,7 @@ function connModels(c) {
 function marinaraModels(role) {
   const kind = role === "video" ? "video" : imageRoles.has(role) ? "image" : "text", out = new Map();
   if (providerOf(role) === "comfyui") return [];
-  const matches = providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "venice" ? isVeniceConnection : providerOf(role) === "runware" ? isRunwareConnection : providerOf(role) === "openuncensored" ? isOuConnection : isSpicyConnection;
+  const matches = providerOf(role) === "redpill" ? isRedpillConnection : providerOf(role) === "nanogpt" ? isNanoConnection : providerOf(role) === "venice" ? isVeniceConnection : providerOf(role) === "runware" ? isRunwareConnection : providerOf(role) === "openuncensored" ? isOuConnection : isSpicyConnection;
   for (const c of connections) {
     if (!c || !matches(c) || connKind(c) !== kind) continue;
     for (const m of connModels(c)) {
@@ -466,6 +725,7 @@ function modelFor(role, ignoreSaved = false) {
   const saved = ignoreSaved ? undefined : onVenice ? config.veniceModels?.[role] : onRunware ? config.runwareModels?.[role] : onOu ? config.ouModels?.[role] : onComfy ? config.comfyModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[textProvider()]?.[role];
   if (saved !== undefined && saved !== null && (saved || role === "vision" || role === "video")) return saved;
   const cat = catFor(role);
+  if (cat === redpillCatalog) return role === "writer" ? marinaraModels(role)[0]?.[0] || "" : "";
   // ComfyUI: the same checkpoint makes new pictures and hearted ones (IPAdapter holds the face). Lustify first.
   if (onComfy) {
     const gen = config.comfyModels?.gen;
@@ -498,7 +758,7 @@ function seedreamVersion(id) {
 }
 let seedreamNoted = "";
 function newerSeedream(model, role) {
-  if (imageProvider() !== "spicyapi" || role !== "edit" || model !== defaultModels.edit || !catalog.live.size) return model;
+  if (config.models?.edit || imageProvider() !== "spicyapi" || role !== "edit" || model !== defaultModels.edit || !catalog.live.size) return model;
   const best = (catalog.lists.edit || []).map(([id]) => id).filter((id) => catalog.live.has(id) && /\/edit$|edit/i.test(id))
     .sort((a, b) => seedreamVersion(b) - seedreamVersion(a))[0];
   if (!best || seedreamVersion(best) <= seedreamVersion(model)) return model;
@@ -780,6 +1040,7 @@ function refCapacity(model) {
     const known = (imageProvider() === "runware" ? runwareCatalog : imageProvider() === "venice" ? veniceCatalog : ouCatalog).meta.get(model);
     return known ? { max: known.maxInputs || 0, stated: true } : { max: 1, stated: false };
   }
+  if (spicyEditProfile(model)?.kind === "qwen") return {max:1,stated:true};
   const meta = catalog.meta.get(model) || {};
   const props = catalog.schemas.get(model)?.properties || {}, names = Object.keys(props);
   const many = names.find((n) => props[n]?.type === "array" && /image|ref/i.test(n) && !/mask/i.test(n));
@@ -845,11 +1106,22 @@ function capacityText(model) {
     " · sent for one person: " + alone + " · two people: " + (max >= 2 ? "each main heart" + (max >= 3 ? " + outfit pictures as room allows" : "") : "not possible with this model");
 }
 function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
+  const editor = spicyEditProfile(model);
+  if (editor && (!refs.length || refs.length > editor.refs)) throw Error("Invalid number of SpicyAPI edit references.");
+  if (editor && prompt.length > Math.min(editor.limit, promptLimit(model, schema?.properties?.prompt?.maxLength) || Infinity))
+    throw Error("Shorten the prompt to fit the selected editor.");
+  if (editor?.kind === "qwen") {
+    const seed=schema?.properties?.seed;
+    const input={prompt,image_url:refs[0]};
+    if(seed?.type==="integer"&&seed.maximum>0)input.seed=Math.floor(Math.random()*Math.min(2147483647,seed.maximum));
+    return input;
+  }
   const isVideo = !!catalog.meta.get(model)?.video;
   const props = schema?.properties || {}, names = Object.keys(props);
   if (!names.length) {
-    const input = { prompt: isVideo || !negativePrompt() ? prompt : prompt + anatomyHint };
+    const input = { prompt: editor || isVideo || !negativePrompt() ? prompt : prompt + anatomyHint };
     if (refs.length) input.image_urls = refs;
+    if (editor && ratio) input.aspect_ratio=ratio;
     return input;
   }
   const input = {};
@@ -858,7 +1130,7 @@ function buildInput(model, schema, { prompt, refs, ratio, width, height }) {
   const negKey = names.find((n) => /negative/i.test(n) && props[n]?.type !== "boolean");
   const negative = negativePrompt();
   if (negKey && negative && !isVideo) input[negKey] = negativeFor(model, negative, props[negKey].maxLength || 2000);
-  else if (!negKey && negative && !isVideo && !/five fingers|natural anatomy/.test(prompt) && prompt.length + anatomyHint.length <= (promptLimit(model, props[promptKey]?.maxLength) || Infinity))
+  else if (!editor && !negKey && negative && !isVideo && !/five fingers|natural anatomy/.test(prompt) && prompt.length + anatomyHint.length <= (promptLimit(model, props[promptKey]?.maxLength) || Infinity))
     input[promptKey] = prompt + anatomyHint;
   if (refs.length) {
     const many = names.find((n) => props[n]?.type === "array" && /image|ref/i.test(n) && !/mask/i.test(n));
@@ -1727,7 +1999,7 @@ function replyJson(data, key = "") {
 }
 // Model-aware requests: JSON mode where the model supports it, more room and no temperature for reasoning models.
 function shapeRequest(body, provider) {
-  const meta = (provider === "nanogpt" ? nanoCatalog : catalog).meta.get(body.model) || {};
+  const meta = (provider === "redpill" ? redpillCatalog : provider === "nanogpt" ? nanoCatalog : catalog).meta.get(body.model) || {};
   const text = JSON.stringify(body.messages || []);
   const shaped = { ...body };
   if (meta.structured && /Return JSON only|requested JSON/.test(text)) shaped.response_format = { type: "json_object" };
@@ -1746,6 +2018,7 @@ async function chatCompletion(body, key = textKey(), provider = textProvider()) 
     body = rest;
   }
   const shaped = shapeRequest(body, provider);
+  if (provider === "redpill") return sendChat(shaped, key, provider);
   try {
     return await sendChat(shaped, key, provider).catch(async (e) => {
       if (!/Could not reach/.test(e.message)) throw e;
@@ -1762,14 +2035,36 @@ async function chatCompletion(body, key = textKey(), provider = textProvider()) 
     throw e;
   }
 }
+// While server mode is on, the Docker worker owns spending: its pause switch and
+// usage limits don’t reach buttons that still call providers from this browser.
+// Every browser-side paid call goes through this gate: refused while server jobs
+// are paused, and confirmed once per button press (or two minutes) otherwise.
+let browserSpendUntil = 0;
+async function browserSpendGate(kind) {
+  if (!serverStore) return;
+  let control;
+  try { control = (await serverStore.get())?.serverRuntime; } catch { control = serverData?.serverRuntime; }
+  if (!control?.enabled) return;
+  if (control.paused) {
+    logStep("Not sent: server jobs are paused, so browser-side " + kind + " calls are paused too", "warn");
+    throw Error("Server jobs are paused, so buttons that call a paid provider from this browser are paused too. Resume server jobs first.");
+  }
+  if (Date.now() < browserSpendUntil) return;
+  if (!window.confirm("This " + kind + " runs in this browser, not on your server. It uses the keys saved in this browser and isn’t counted in the Docker usage limits. Continue?")) {
+    throw Error("Cancelled: nothing was sent to the provider.");
+  }
+  browserSpendUntil = Date.now() + 120000;
+  logStep("Browser-side " + kind + " approved while server mode is on (not counted in Docker limits)", "warn");
+}
 async function sendChat(body, key, provider) {
+  await browserSpendGate(Array.isArray(body.messages?.at(-1)?.content) ? "vision call" : "writing call");
   const name = textProviderNames[provider];
   if (!key) throw Error("Enter your " + name + " key in Settings and save it.");
   if (!body.model) throw Error("Choose a " + name + " " + (Array.isArray(body.messages?.at(-1)?.content) ? "vision" : "writing") + " model in Settings and save it.");
-  const url = provider === "nanogpt" ? nanoApi + "/api/v1/chat/completions" : provider === "venice" ? veniceApi + "/chat/completions" : spicyChatUrl;
+  const url = provider === "redpill" ? redpillApi + "/chat/completions" : provider === "nanogpt" ? nanoApi + "/api/v1/chat/completions" : provider === "venice" ? veniceApi + "/chat/completions" : spicyChatUrl;
   // Venice adds its own system prompt unless told not to; Likeness’s instructions must stand alone.
   const extra = provider === "venice" ? { venice_parameters: { include_venice_system_prompt: false } } : {};
-  const r = await request(provider === "venice" ? url : viaRelay(url), {
+  const r = await request(provider === "venice" || provider === "redpill" ? url : viaRelay(url), {
     method: "POST", credentials: "omit", redirect: "error",
     headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
     body: JSON.stringify({ ...body, ...extra, stream: false }),
@@ -1891,9 +2186,7 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
     "Keep the same person as in " + img + " 1 (face, eyes, hair colour, haircut, body type and permanent markings), and keep " + img + " 1’s place, lighting and outfit wherever the scene does not change them. Take the new pose, expression and camera framing from the scene." + look,
     leaveOut,
   ].filter(Boolean).join(" ");
-  // Qwen Image Edit (Qwen Edit Uncensored on Venice, Qwen Image Edit Spicy on SpicyAPI) edits rather than redraws:
-  // it keeps image 1’s pose, place and framing unless told to change them, so the prompt names the changes with
-  // verbs, gives each picture its job, and stays short (its guides: clear change-and-keep instructions, 1–3 pictures).
+  // Generic Qwen editors on other providers. SpicyAPI uses its single-source builder.
   if (family === "qwen") return [
     roles,
     sceneText && "Edit " + img + " 1: change the pose, expression, clothing, background and lighting to show this: " + sceneText,
@@ -1951,7 +2244,8 @@ function modelBrief(ctx = {}) {
   const family = ctx.tags ? "tags" : ctx.family || "natural";
   const model = ctx.model || "the image model";
   const negative = Boolean(ctx.model) && (() => { try { return takesNegative(ctx.model); } catch { return false; } })();
-  const style = (briefFormats[family] || familyWriterHint(family, ctx.hearted).trim() || briefFormats.natural);
+  const editor = ctx.hearted && imageProvider()==="spicyapi" && spicyEditProfile(model);
+  const style = editor?.writer || (briefFormats[family] || familyWriterHint(family, ctx.hearted).trim() || briefFormats.natural);
   return [
     "PICTURE MODEL BRIEF. Read this before the chat: it decides how you write every \"scene\".",
     "- Model: " + model + (ctx.hearted
@@ -1963,7 +2257,7 @@ function modelBrief(ctx = {}) {
       ? "this model has no negative prompt and draws the words it reads, so never write what to leave out (no “no …”, “without …”, “not …” about things to avoid) and name only what should be visible."
       : "Likeness sends this model a separate negative prompt, so leave avoid-lists out of the scene and describe only what should be visible."),
     "- Never use weight syntax such as (word:1.3) or [word], quality tags such as masterpiece, best quality or 8k, or artist names.",
-    "- Say how many people are visible and where each one is in the frame.",
+    editor?.kind==="qwen" ? "- The input is a solo portrait. Describe the requested edit only." : "- Say how many people are visible and where each one is in the frame.",
   ].join("\n");
 }
 // What the chat says now beats what was true before. The writer lists what the newest messages changed, and any
@@ -2019,6 +2313,52 @@ function costText(result) {
 // ---------- In-chat marker while a picture is being made ----------
 // A small pill just above the message box: "📷 Taking a photo…", gone once the picture is posted.
 // A picture that is made but not posted clears it after a minute, so it never sticks.
+// Reuse main's chat marker and toast. Never show another chat's activity here.
+let dockerMarker=0,dockerMarkerChat="",dockerMarkerTimer=0;
+const photoSessionStart=Date.now(),photoNotices=new Set();
+function stopDockerMarker(){
+  if(dockerMarker)markerEnd(dockerMarker);
+  if(dockerMarkerTimer)marinara.clearTimeout(dockerMarkerTimer);
+  dockerMarkerTimer=0;dockerMarker=0;dockerMarkerChat="";
+}
+function dockerProgress(id,text,ttl){
+  if(!alive||!id||id!==currentChat()||ttl<=0)return stopDockerMarker();
+  if(dockerMarkerChat&&dockerMarkerChat!==id)stopDockerMarker();
+  if(dockerMarker)markerUpdate(dockerMarker,text);
+  else dockerMarker=markerStart(text);
+  dockerMarkerChat=id;
+  if(dockerMarkerTimer)marinara.clearTimeout(dockerMarkerTimer);
+  dockerMarkerTimer=marinara.setTimeout(stopDockerMarker,ttl);
+}
+function showPhotoActivity(shared){
+  const c=shared?.serverRuntime,status=shared?.serverWorkerStatus,id=currentChat();
+  if(!id||!c?.enabled||status?.runtime!=="node")return stopDockerMarker();
+  const now=Date.now(),a=status.photoActivity;
+  const here=a?.chat===id&&a.revision===c.revision&&Number.isFinite(a.at);
+  const request=shared["serverManual/"+id],result=shared["serverManualResult/"+id];
+  const queued=request?.revision===c.revision&&!request.receipt&&request.id!==result?.id&&now-request.at<30000;
+  if(here){
+    const phase=a.phase;
+    const text={planning:"📷 Planning the photo…",generating:"📷 Taking a photo…",posting:a.kind==="retry"?"📷 Saving the portrait…":"📷 Posting the photo…"}[phase];
+    const ttl=Math.max(Number(status.busyUntil)||0,a.at+60000)-now;
+    if(typeof text==="string"&&ttl>0)return dockerProgress(id,text,ttl);
+    const key=a.id+"/"+phase;
+    if(a.at>=photoSessionStart&&now-a.at<30000&&!photoNotices.has(key)){
+      const notice=phase==="done"?(a.kind==="retry"?"Portrait ready in Gallery.":a.kind==="replace"?"Picture replaced. Original saved in Gallery.":"📷 Photo posted."):
+        phase==="needs-review"?"Picture needs review. Check the Activity log.":
+        phase==="skipped"&&a.manual?"Picture skipped. Check the Activity log.":
+        phase==="gallery-only"?"Picture saved to Gallery only.":"";
+      if(notice){
+        photoNotices.add(key);
+        if(photoNotices.size>100)photoNotices.delete(photoNotices.values().next().value);
+        toastResult(notice);
+        if(panel.open&&chatId===id)note(notice);
+      }
+    }
+  }
+  if(queued&&!c.paused&&(!here||request.at>a.at))return dockerProgress(id,"📷 Photo queued…",30000-(now-request.at));
+  stopDockerMarker();
+}
 const markerJobs = new Map();
 let markerEl = null, markerTimer = 0, markerSeq = 0;
 function markerStart(text = "📷 Taking a photo…") {
@@ -2034,6 +2374,7 @@ function markerEnd(token) {
   if (markerJobs.delete(token)) paintMarker();
 }
 function placeMarker() {
+  if(dockerMarkerChat&&dockerMarkerChat!==currentChat())stopDockerMarker();
   if (!markerEl) return;
   const composer = document.querySelector("[data-chat-composer]");
   const r = composer?.getBoundingClientRect();
@@ -2260,6 +2601,7 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
 }
 async function renderPictureOnce(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras, who = "") {
   if (!model) throw Error("Choose a " + imageProviderNames[imageProvider()] + " image model in Settings and save it.");
+  if (imageProvider() !== "comfyui") await browserSpendGate("picture");
   const clean = prompt.trim();
   if (!clean) throw Error("Enter an image prompt.");
   // ComfyUI started after Marinara (or a model was added): its list is out of date, so read it again first.
@@ -2286,8 +2628,9 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   if (reference && meta?.edit === false)
     throw Error(model + " makes new pictures only. Choose a reference editing model in Settings.");
   // Never send more pictures than the model takes (see refCapacity and the note under the editing model).
-  if (reference && imageProvider() === "spicyapi") await modelSchema(model).catch(() => null);
-  const cap = reference ? refCapacity(model).max : 0;
+  if (reference && imageProvider() === "spicyapi") await modelSchema(model,token).catch(() => null);
+  const editor = reference && !raw && imageProvider()==="spicyapi" && spicyEditProfile(model);
+  const cap = reference ? Math.min(refCapacity(model).max, editor?.refs || Infinity) : 0;
   if (reference && cap < 1) throw Error(model + " does not take reference pictures. Choose an editing model in Settings.");
   if (pair && cap < 2)
     throw Error(model + " takes only one reference picture, so it cannot picture two saved people together.");
@@ -2300,13 +2643,15 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
   // 2nd extra heart; two people get both main hearts, then their outfit pictures.
   let left = cap - (pair ? 2 : 1);
   const moreHearts = [], extras = [];
+  const changingClothes=editor && spicyWardrobeChange(clean);
+  if (changingClothes)outfitRef=null;
   if (reference && !raw && !pair) {
     const hearts = (heartExtras || []).filter(Boolean);
     if (hearts[0] && left > 0) { moreHearts.push(hearts[0]); left--; }
     if (outfitRef?.blob && left > 0) { extras.push(outfitRef); left--; }
     if (hearts[1] && left > 0) { moreHearts.push(hearts[1]); left--; }
-  } else if (reference && !raw && pair) {
-    for (const [i, o] of (pair.outfits || []).entries()) if (o?.blob && left > 0) { extras.push({ ...o, who: i ? pair.second : pair.first }); left--; }
+  } else if (reference && !raw && pair && !changingClothes) {
+    for (const [i, o] of (pair.outfits || []).entries()) if (o?.blob && left > 0) { extras.push({ ...o, index:i, who: i ? pair.second : pair.first }); left--; }
   }
   const firstExtra = (pair ? 3 : 2) + moreHearts.length;
   const heartNote = moreHearts.length ? "Images 1 " + (moreHearts.length > 1 ? "to " : "and ") + (1 + moreHearts.length) + " all show the same person from different angles: use them together for the face, hair and build." : "";
@@ -2338,18 +2683,33 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       ? sceneText.replace(/[.\s]*$/, ".") + " " + seedreamSkin + (noNegative ? " " + leaveOutLine : "")
       : !raw && family === "zimage"
       ? sceneText.replace(/[.\s]*$/, ".") + " " + (alone ? zimageSolo : zimageOpen)
+      : !raw && family === "natural" && /flux-2/i.test(model) && imageProvider() === "spicyapi"
+      ? (q => sceneText.replace(/[.\s]*$/, ".") + " " + q.look + " " + q.limits)(spicyQuality("flux", 1, sceneText))
       : sceneText;
     if (raw) return body;
     return (tagged ? (resolvedAge(who).minor ? "adults only, adult, mature, young adult, " : "adults only, adult, mature, ") : ageHead(who, alone) + " ") + body + (tagged ? "" : " " + ageTail(who, alone));
   };
-  let submitted = compose(clean, traits, pair?.traits);
-  if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + promptFamilyNames[family]);
+  let submitted = editor ? "" : compose(clean, traits, pair?.traits);
+  if (family) logStep("Prompt style for " + model + ": " + (pair ? "two people, " : "") + (editor?.label || promptFamilyNames[family]));
   // Klein gets its anatomy sentence added after this, inside the same 1900 characters: keep room for it here, so
   // nothing is cut off the end of the prompt (where the adults-only line is) later.
   // A model Likeness has no limit for: Runware reads 3000 characters (and its call cuts at 2900); others get a roomy guess, and a limit the provider states in an error is learned.
   const unknownLimit = imageProvider() === "runware" ? 2900 : reference ? 3000 : 4000;
   const limit = (promptLimit(model, meta?.maxPrompt) || unknownLimit) - (onKlein && !/two arms, two legs/.test(submitted) ? kleinAnatomy.length : 0);
-  if (submitted.length > limit) {
+  if (editor) {
+    const people = pair ? [{name:pair.first,traits},{name:pair.second,traits:pair.traits}] : [{traits}];
+    const garments = extras.map(o=>({index:o.index||0,photo:true,description:o.description,notes:o.notes}));
+    // A single-source editor can still use the approved clothing description.
+    // A direct wardrobe change takes precedence over the previous outfit.
+    if (!pair && !extras.length && outfitRef && !clothesChanged(clean)) {
+      garments.push({index:0,description:outfitRef.description||outfitRef.title,notes:outfitRef.notes});
+    }
+    const max = Math.min(editor.limit,limit,catalog.schemas.get(model)?.properties?.prompt?.maxLength||Infinity);
+    const local = sceneChangeOf(clean)==="small" || spicyLocalEdit(clean);
+    const scene = local ? withoutSelfieNote(clean) : editScene(clean) || withoutSelfieNote(clean);
+    submitted = spicyEditPrompt({model,scene,people,angles:moreHearts.length,garments,local,
+      continuing:followOnRefs.has(reference),anchor:ageHead(who,!pair)+" "+ageTail(who,!pair),limit:max});
+  } else if (submitted.length > limit) {
     // Too long: keep the instructions, the image jobs and the likeness details that ratings taught whole;
     // shorten the scene (where long outfit descriptions sit) first, then the general appearance notes.
     const cut = (t, n) => t.length <= n ? t : n < 40 ? "" : clipWords(t, n, "");
@@ -2468,10 +2828,14 @@ async function pictureContext(chat, people = []) {
   const meta = modelMeta(model) || {};
   // How long the scene may be depends on how the model reads: Qwen Edit likes a few short sentences, Z-Image long detail.
   const family = promptFamily(model, hearted);
-  const styleMax = { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
-  // What the prompt spends before the scene: Qwen and repaint wording is short, the others add long keep lists.
-  const wording = hearted ? { qwen: 500, restyle: 450 }[family] || 900 : 300;
-  const maxScene = Math.max(250, Math.min(styleMax, (promptLimit(model, meta.maxPrompt) || 4000) - wording));
+  // SpicyAPI editors carry their own scene length (spicyEditProfile): Seedream and FLUX.2 read
+  // long, concrete scenes well, and the extra room goes to pose, hands, camera and light.
+  const editor = hearted && imageProvider()==="spicyapi" && spicyEditProfile(model);
+  const styleMax = editor ? editor.scene : { qwen: 450, restyle: 700, seedream: 750, zimage: 1100, minimax: 1100, tags: 600 }[family] || 900;
+  // What the prompt spends before the scene: Qwen and repaint wording is short, the others add long keep lists
+  // (and, on Seedream and FLUX.2 edits, the look and anatomy lines).
+  const wording = editor?.kind==="qwen" ? 350 : editor ? 1100 : hearted ? { qwen: 500, restyle: 450 }[family] || 900 : 300;
+  const maxScene = Math.max(250, Math.min(styleMax, Math.min(promptLimit(model, meta.maxPrompt) || 4000, editor?.budget || Infinity) - wording));
   return { arena, style: styleFor(arena), model, hearted, tags: !hearted && wantsTags(model), maxScene, family };
 }
 function styleGuide(ctx = { arena: "conversation", style: styleFor("conversation") }) {
@@ -2526,6 +2890,8 @@ function styleSuffix(shot, ctx = { style: styleFor("conversation") }) {
   return lead + words[style];
 }
 function composeScene(scene, shot, ctx) {
+  if (ctx?.hearted && imageProvider()==="spicyapi" && spicyEditProfile(ctx.model) && !shot &&
+      spicyLocalEdit(scene))return String(scene).trim();
   return [String(scene || "").trim().replace(/[.,]$/, ""), styleSuffix(shot, ctx)].filter(Boolean).join(ctx?.tags ? ", " : ". ");
 }
 // Framing: a fixed choice from Settings, else what the writer asked for, else what suits the chat.
@@ -2540,6 +2906,15 @@ function framingFor(json, ctx) {
 function videoEnabled() {
   return config.videoOn !== false && Boolean(modelFor("video")) && Boolean(spicyKey());
 }
+const sceneFields = {location:"Location",time:"Time of day",date:"Story date",weather:"Weather",activity:"Activity"};
+function sceneDetails(state) {
+  const details = {};
+  for (const key of Object.keys(sceneFields)) {
+    const value = state?.[key];
+    if (typeof value === "string" && value.trim()) details[key] = value.trim().slice(0,160);
+  }
+  return details;
+}
 async function sceneState(chat) {
   const st = (chat && (await store("settings", "get", "state/" + chat))) || { outfits: {}, mood: null };
   // An outfit worn from the wardrobe follows its saved description, which feedback may have improved.
@@ -2549,10 +2924,26 @@ async function sceneState(chat) {
   }
   return st;
 }
+// Mirrored in server/character-memory.mjs. History stays with its chat. Never put photos,
+// card data or the other chat's history in the shared scene record.
+function rememberOutfits(before, next) {
+  let history = Array.isArray(before.outfitHistory) ? before.outfitHistory : [];
+  for (const [person, value] of Object.entries(next.outfits || {})) {
+    const old = before.outfits?.[person];
+    if (typeof old !== "string" || !old.trim() || typeof value !== "string" || old.trim() === value.trim()) continue;
+    const outfit = old.trim().slice(0, 600);
+    let count = 0;
+    const entry = { person, outfit, at: Date.now() };
+    history = [entry, ...history.filter(h => h && (h.person !== person ||
+      (h.outfit !== outfit && h.outfit !== value.trim() && ++count < 5)))].slice(0, 12);
+  }
+  return history.length ? { ...next, outfitHistory: history } : next;
+}
+
 async function saveSceneState(chat, patch) {
   const current = await sceneState(chat);
   const keys = Object.fromEntries(Object.entries({ ...(current.outfitKeys || {}), ...(patch.outfitKeys || {}) }).filter(([, v]) => v));
-  const next = { ...current, ...patch, outfits: { ...current.outfits, ...(patch.outfits || {}) }, outfitKeys: keys };
+  const next = rememberOutfits(current,{ ...current, ...patch, outfits: { ...current.outfits, ...(patch.outfits || {}) }, outfitKeys: keys });
   await store("settings", "put", "state/" + chat, next);
   return next;
 }
@@ -2561,7 +2952,7 @@ function outfitsByName(state, people) {
   for (const p of people) if (state.outfits?.[p.id]) out[p.name] = state.outfits[p.id];
   return out;
 }
-const stateContract = '"outfits":{"<person name>":"<what they are wearing right now, in detail: each garment with colour and fabric, shoes and accessories; or what is left of it>"},"mood":{"level":<0-10, how charged the exchange is>,"note":"<2-4 words>"},"change":"<big when the picture needs a new place, outfit or a very different pose; small for a close variation>"';
+const stateContract = '"location":"<place>","time":"<time of day>","date":"<story date>","weather":"<conditions>","activity":"<current activity>","outfits":{"<person name>":"<what they are wearing right now, in detail: each garment with colour and fabric, shoes and accessories; or what is left of it>"},"mood":{"level":<0-10, how charged the exchange is>,"note":"<2-4 words>"},"change":"<big when the picture needs a new place, outfit or a very different pose; small for a close variation>"';
 // Wardrobe requests in the chat: "add this to your wardrobe", "put on the red dress".
 const closetContract = '"wardrobeAdd":[{"name":"<person name>","title":"<2-5 word name for the outfit>","outfit":"<the whole outfit in full detail: every garment with colour, fabric, cut and fit, plus shoes, accessories and jewellery>"}],"wear":{"<person name>":"<title from that person’s wardrobe>"}';
 const closetRule = 'Fill wardrobeAdd only when the user asks a character to save, keep or add an outfit to their wardrobe or closet, or the character clearly says they are keeping one; describe it from the conversation in full detail. Fill wear only when someone asks a character to put on an outfit from their wardrobe (the roster lists each wardrobe). Leave both out otherwise.';
@@ -2571,7 +2962,7 @@ function localTime() {
 }
 // The newest messages win over everything Likeness remembers (outfits, wardrobe, earlier pictures).
 const newestRule = 'Before writing the scene, read the newest message closely and list in "changes" every concrete thing it changes or shows: clothes put on, taken off, opened, pushed aside or swapped; where they are now; position, action and what their hands are doing; props; light and time; who is present. Then write the scene so it shows every item in "changes". The newest messages override currentOutfit, the wardrobe and any earlier picture. ';
-const wardrobeRule = "Light and clothing should suit localTime unless the story sets its own time. Wardrobe: start from currentOutfits. Keep each outfit unless the newest chat changes it (changing, undressing, putting something on, a new day or place). Report every pictured person's outfit after this moment.";
+const wardrobeRule = "Keep rememberedScene until the chat or tracker changes it. Newest messages win. Only report location, time, date, weather and activity when known, otherwise leave them empty. Light and clothing should suit localTime unless the story sets its own time. Wardrobe: start from currentOutfits. Keep each outfit unless the newest chat changes it (changing, undressing, putting something on, a new day or place). Report every pictured person's outfit after this moment.";
 // Take the outfits and mood a writer reported and remember them for this chat.
 async function absorbState(chat, people, result) {
   if (!chat || !result || typeof result !== "object") return null;
@@ -2613,7 +3004,7 @@ async function absorbState(chat, people, result) {
   const mood = Number.isFinite(level)
     ? { level: Math.max(0, Math.min(10, Math.round(level))), note: String(result.mood?.note || "").slice(0, 60) }
     : undefined;
-  const next = await saveSceneState(chat, { outfits, outfitKeys: keys, ...(mood ? { mood } : {}) });
+  const next = await saveSceneState(chat, { ...sceneDetails(result), outfits, outfitKeys: keys, ...(mood ? { mood } : {}) });
   for (const [id, outfit] of Object.entries(outfits)) addToCloset(id, outfit, true).catch(() => {});
   if (chat === chatId) paintState().catch(() => {});
   return next;
@@ -2757,6 +3148,7 @@ async function animatePicture(row, character) {
 async function animatePictureNow(row, character) {
   const model = modelFor("video");
   if (!videoEnabled()) throw Error("Moving photos are switched off in Settings.");
+  await browserSpendGate("moving photo (1 text call + 1 video)");
   const path = imgPath(row.url);
   if (!path) throw Error("Unsupported image address.");
   const chat = row.chatId || decodeURIComponent(path.split("/")[4]);
@@ -2808,9 +3200,9 @@ function closetExt(id, map) {
   const [owner, slot] = id.split("~friend~");
   return { owner, extensions: slot ? { chromaLikenessFriends: { [slot]: { closet: map } } } : { chromaLikenessCloset: map } };
 }
-async function readCloset(id) {
+async function readCloset(id, row) {
   const [owner, slot] = id.split("~friend~");
-  const raw = parse((await host("/characters/" + enc(owner))).data, {});
+  const raw = parse((row || await host("/characters/" + enc(owner))).data, {});
   const ext = (raw.data ?? raw).extensions || {};
   const map = slot ? ext.chromaLikenessFriends?.[slot]?.closet : ext.chromaLikenessCloset;
   return Object.entries(map || {}).filter(([, v]) => v && typeof v.outfit === "string")
@@ -2878,10 +3270,12 @@ async function outfitReference(id, item, likes) {
 // The outfit's reference picture (and what feedback taught it), for the edit model.
 async function outfitPicture(chat, id) {
   const item = await wornItem(chat, id).catch(() => null);
+  if (item && imageProvider()==="spicyapi" && spicyEditProfile(savedModel(true))?.refs===1)
+    return {description:item.outfit,title:item.title,notes:item.notes||[]};
   const path = item && (await outfitReference(id, item).catch(() => item.picture));
   if (!path) return null;
   const blob = await getPicture(path).catch(() => null);
-  return blob ? { blob, title: item.title || "the saved outfit", notes: item.notes || [] } : null;
+  return blob ? { blob, description:item.outfit, title: item.title || "the saved outfit", notes: item.notes || [] } : null;
 }
 // 👍/👎 on a photo of an outfit: the vision model compares it with the outfit's reference picture and
 // rewrites the description so later pictures get the clothes right, keeping a short correction.
@@ -2892,6 +3286,13 @@ async function rateOutfit(id, key, path, direction) {
   const patch = { votes: { [path]: direction } };
   if (direction === "up" && !item.picture) patch.picture = path;
   let msg = direction === "up" ? "Marked as a good picture of this outfit." : "Marked as a poor picture of this outfit.";
+  // Server mode: the vote is saved now and Docker rewrites the description from it.
+  const serverMode = serverStore && (await serverStore.get().catch(() => null))?.serverRuntime?.enabled;
+  if (serverMode) {
+    await writeCloset(id, { [key]: patch });
+    const queued = await queueCardVision(id, { kind: "outfit", key, path, direction });
+    return msg + " " + cardVisionText[queued || "paused"];
+  }
   if (modelFor("vision")) {
     const two = Boolean(item.picture && item.picture !== path);
     const blobs = two ? [await getPicture(item.picture), await getPicture(path)] : [await getPicture(path)];
@@ -2975,7 +3376,7 @@ async function maybeDaily(w, chat = w.chat) {
   const ctx = await pictureContext(w.chat, [c]);
   const json = replyJson(await chatCompletion({ brief: modelBrief(ctx), model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'It is ' + slot + '. ' + c.name + ' sends a ' + (slot === "morning" ? "good-morning photo as she wakes up or gets ready" : "good-night photo as she gets ready for bed") + '. Return JSON only: {"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","caption":"<one short line she sends with it, in her voice>",' + stateContract + '}. ' + wardrobeRule + ' Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ localTime: localTime(), currentOutfits: outfitsByName(state, [c]), recentChat: await chatText(w.chat).catch(() => "") }) },
+    { role: "user", content: JSON.stringify({ localTime: localTime(), rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, [c]), recentChat: await chatText(w.chat).catch(() => "") }) },
   ] }));
   if (typeof json?.scene !== "string" || !json.scene.trim()) return false;
   const scene = composeScene(json.scene, json.shot, ref ? { ...ctx, tags: false } : ctx);
@@ -3032,13 +3433,23 @@ async function anotherShot(row, characterId) {
   const chat = row.chatId || decodeURIComponent(path.split("/")[4]);
   const c = cards.find((x) => x.id === characterId) || cards.find((x) => x.id === targetFor(row)) || cards.find((x) => !x.owner);
   if (!c) throw Error("Choose the pictured character first.");
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) {
+    // Server mode: the worker plans the next shot and uses this photo as a reference.
+    if (shared.serverWorkerStatus?.sceneFollow !== 1) throw Error("Update the Docker worker to 0.8.0 or later to make the next shot on the server.");
+    if (chat !== chatId) throw Error("Open the chat this photo belongs to first.");
+    const caption = String(cleanCaption(row.prompt) || row.prompt || "the previous photo").slice(0, 600);
+    const queued = await queueServerScene(shared, chat, c, "The next photo in this series after the previous picture: same person, place and light; one step bolder in pose, framing or how much the outfit shows, within the tone.", { follow: { path, caption } });
+    note(queued ? "Next shot queued on the server (1 text + 1 image call)." : "Not queued.");
+    return;
+  }
   const heartRef = await cardReference(c.id);
   const state = await sceneState(chat);
   const ctx = { ...(await pictureContext(chat, [c])), tags: false };
   note("Planning the next shot…");
   const json = replyJson(await chatCompletion({ brief: modelBrief(ctx), model: modelFor("writer"), max_tokens: 1400, messages: [
     { role: "system", content: 'Write the next ' + (ctx.arena === "conversation" ? "photo she sends" : "picture") + ' in this series. Return JSON only: {"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square",' + stateContract + '}. Same person, place and light as the previous picture; one step bolder in pose, framing or how much the outfit shows, within the tone. ' + wardrobeRule + ' Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), currentOutfits: outfitsByName(state, [c]), marinaraTrackers: await trackerSnapshot(chat).catch(() => undefined), recentChat: await chatText(chat).catch(() => "") }) },
+    { role: "user", content: JSON.stringify({ previousPicture: cleanCaption(row.prompt) || String(row.prompt || "").slice(0, 600), localTime: localTime(), rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, [c]), marinaraTrackers: await trackerSnapshot(chat).catch(() => undefined), recentChat: await chatText(chat).catch(() => "") }) },
   ] }));
   if (typeof json?.scene !== "string" || !json.scene.trim()) throw Error("The writing model did not describe a next shot.");
   const result = await render(composeScene(json.scene, json.shot, ctx), followOn(await getPicture(path)), framingFor(json, ctx), undefined, savedModel(true), traitsForEdit(heartRef), null, false, json.scene, null, [], c.id);
@@ -3171,6 +3582,7 @@ function fail(e) {
 async function action(fn) {
   if (busy || initializing) return;
   busy = true;
+  browserSpendUntil = 0;
   form.querySelector("fieldset").disabled = true;
   try {
     await fn();
@@ -3178,6 +3590,7 @@ async function action(fn) {
     fail(e);
   } finally {
     busy = false;
+    browserSpendUntil = 0;
     form.querySelector("fieldset").disabled = false;
   }
 }
@@ -3226,7 +3639,485 @@ function button(parent, title, fn) {
 function options(select, items) {
   select.replaceChildren(...items.map(([id, text]) => new Option(text, id)));
 }
+const serverSection = section("Server-side automatic photos");
+const serverModeLine = node("small", "Checking shared server mode…");
+serverSection.append(serverModeLine);
+const serverJobLine = node("small");
+serverJobLine.style.whiteSpace = "pre-line";
+serverSection.append(serverJobLine);
+// Recent worker snapshots are global. The gallery recovery controls below are chat-specific.
+const jobPanel = node("div", undefined, "worker-jobs");
+const jobHeading = node("strong","Recent Docker jobs");
+const jobView = node("select"), jobRows = node("div", undefined, "job-list");
+jobView.setAttribute("aria-label","Filter Docker jobs");
+options(jobView,[["all","All recent jobs"],["attention","Needs attention"],["active","In progress"]]);
+const jobHeader = node("div", undefined, "actions");
+jobHeader.append(jobHeading,jobView);
+jobPanel.append(jobHeader,node("small","Last 8 jobs across all chats"),jobRows);
+serverSection.append(jobPanel);
+jobPanel.hidden = true;
+jobPanel.setAttribute("aria-label","Docker jobs across all monitored chats");
+let lastJobView = "";
+jobView.onchange = () => showWorkerJobs(serverData?.serverWorkerStatus);
+
+const jobLabels = {
+  claimed:"Starting", planning:"Planning", generating:"Generating", rendered:"Rendered", uploading:"Uploading",
+  uploaded:"Uploaded", delivering:"Posting", done:"Complete", skipped:"Skipped", cancelled:"Cancelled",
+  "cancelled-after-generation":"Cancelled after rendering", "gallery-only":"In gallery", "needs-review":"Needs review",
+};
+const jobKinds = {
+  reply:"Reply", manual:"Manual photo", scene:"Scene", daily:"Daily photo", retry:"First portrait",
+  "auto-frame":"Next frame", "set-frame":"Set photo", "set-plan":"Set plan", diagnostic:"Test",
+  append:"Extra photo", regenerate:"Alternative", replace:"Replacement", "heart-description":"Heart description",
+  "outfit-learning":"Outfit feedback", "likeness-learning":"Likeness feedback",
+};
+function jobAdvice(job) {
+  const tips = [];
+  if (job.status === "needs-review") {
+    if ([401,403].includes(job.httpStatus)) tips.push("Check access and credentials for the failed step.");
+    if (job.httpStatus === 429) tips.push("Rate limited. Check the provider allowance before starting another job.");
+    if (job.stage === "delivering") tips.push("Check the chat and gallery first. Docker checks for an existing post automatically.");
+    if (job.stage === "generating" && !job.recoverablePhoto)
+      tips.push("The provider may have billed this request. Check its history before generating again.");
+    if (!tips.length && !job.recoverablePhoto) tips.push("Check the Activity log before starting another job.");
+  }
+  if (job.status === "gallery-only") tips.push("The image was saved without posting a new message.");
+  if (job.mirrorFailed) tips.push("The character gallery copy failed. Check the chat gallery.");
+  if (job.postDeliveryWarning) tips.push("Delivery finished, but some follow-up updates failed.");
+  if (job.spoolCleanupWarning) tips.push("Docker could not clean up its saved file.");
+  if (job.recoverablePhoto && ["needs-review","cancelled-after-generation","gallery-only"].includes(job.status))
+    tips.push("Docker has a saved copy. Use Recover saved photos below.");
+  return tips.join(" ");
+}
+function showWorkerJobs(status) {
+  const jobs = status?.runtime === "node" && Array.isArray(status.recentJobs) ?
+    status.recentJobs.slice(0,8).filter(j => /^[a-f0-9]{12}$/.test(j?.id) && workerStates.has(j.status)) : [];
+  const stale = !Number.isFinite(status?.at) || Date.now() - status.at >= 120000;
+  const key = JSON.stringify([jobView.value,stale,jobs]);
+  if (key === lastJobView) return;
+  lastJobView = key;
+  jobRows.replaceChildren();
+  for (const j of jobs) {
+    const active = ["claimed","planning","generating","rendered","uploading","uploaded","delivering"].includes(j.status);
+    const warning = j.status === "needs-review" || j.mirrorFailed || j.spoolCleanupWarning || j.postDeliveryWarning ||
+      (j.status === "cancelled-after-generation" && j.recoverablePhoto);
+    if ((jobView.value === "attention" && !warning) || (jobView.value === "active" && !active)) continue;
+    const item = node("article",undefined,warning ? "warn" : active ? "working" : "");
+    const kind = Object.hasOwn(jobKinds,j.kind) ? jobKinds[j.kind] : "Job";
+    const phase = workerStages.has(j.stage) && j.stage !== j.status ? " · " + j.stage : "";
+    const code = Number.isInteger(j.httpStatus) && j.httpStatus >= 100 && j.httpStatus <= 599 ? " · HTTP " + j.httpStatus : "";
+    const cost = Number.isFinite(j.cost) && j.cost >= 0 ? " · $" + j.cost.toFixed(4) : "";
+    const time = Number.isSafeInteger(j.at) && j.at > 0 && j.at < 8640000000000000 ? new Date(j.at).toLocaleString() + " · " : "";
+    item.append(node("strong",kind + " · " + jobLabels[j.status] + phase + code),
+      node("small",time + j.id + cost));
+    if (active && stale) item.append(node("small","Last known step. Waiting for Docker to check in."));
+    for (const [prefix,value] of [["",j.error],["Writer · ",j.writerReason],["Retried · ",j.recovery]]) {
+      if (typeof value === "string" && value.trim()) item.append(node("small",prefix + redact(value).replace(/[\u0000-\u001f\u007f]+/g," ").slice(0,160)));
+    }
+    const advice = jobAdvice(j);
+    if (advice) item.append(node("small",advice));
+    jobRows.append(item);
+  }
+  if (!jobRows.childElementCount) jobRows.append(node("small",jobs.length ? "No recent jobs match this filter." : "No recent jobs reported."));
+}
+
+const recoveryBox = node("details"), recoveryHint = node("small"), recoveryRows = node("div",undefined,"job-list");
+recoveryBox.append(node("summary","Recover saved photos"),recoveryHint);
+recoveryHint.setAttribute("aria-live","polite");
+const recoveryList = button(recoveryBox,"Find saved photos",() => requestPhotoRecovery("list"));
+recoveryBox.append(recoveryRows);
+jobPanel.append(recoveryBox);
+let lastRecoveryView = "";
+function recoveryPending(shared) {
+  const r = shared?.serverPhotoRecovery, c = shared?.serverRuntime;
+  return !!(r?.id && c?.paused && r.revision === c.revision && r.pauseToken === c.pauseToken &&
+    shared.serverPhotoRecoveryResult?.id !== r.id && Number.isSafeInteger(r.at) && Date.now()-r.at < 300000 && r.at <= Date.now()+30000);
+}
+function recoveryReady(shared,chat) {
+  const c = shared?.serverRuntime;
+  return !!(chat && c?.enabled && c.protocol === "native-v1" && serverDrained(shared) &&
+    shared.serverWorkerStatus.galleryRecovery === 1 && (c.scope === "all" || c.chatIds?.includes(chat)));
+}
+async function requestPhotoRecovery(action, job, offset=0) {
+  const chat = chatId, shared = await serverStore.get(), c = shared?.serverRuntime;
+  if (chat !== chatId || !recoveryReady(shared,chat) || recoveryPending(shared)) throw Error("Wait for Docker to pause and finish pending requests.");
+  if (action === "restore") {
+    const listed = shared.serverPhotoRecoveryResult;
+    if (listed?.id !== shared.serverPhotoRecovery?.id || shared.serverPhotoRecovery?.pauseToken !== c.pauseToken ||
+        listed?.chat !== chat || listed?.status !== "listed" || !listed.photos?.some(p => p.id === job && !p.path && !p.uncertain))
+      throw Error("The saved photo list changed. Find saved photos again.");
+    const name = chats.find(x => x.id === chat)?.name || chat;
+    if (!window.confirm("Restore " + job + " to the gallery for “" + name + "”? Check the gallery first in case the original upload succeeded. This can create a duplicate. No provider call or chat message.")) return;
+  }
+  const req = {id:uid(),at:Date.now(),revision:c.revision,pauseToken:c.pauseToken,chat,action,
+    ...(action === "restore" ? {job,confirm:true} : {offset})};
+  await serverStore.patch({serverPhotoRecovery:req});
+  showPhotoRecovery({...shared,serverPhotoRecovery:req});
+  logStep("Docker · " + (job ? "Gallery recovery requested for " + job : "Requested saved photo list"));
+}
+function showPhotoRecovery(shared) {
+  const chat = chatId, req = shared?.serverPhotoRecovery, c = shared?.serverRuntime;
+  const supported = shared?.serverWorkerStatus?.galleryRecovery === 1;
+  const ready = recoveryReady(shared,chat), pending = recoveryPending(shared);
+  const current = req?.chat === chat && req?.revision === c?.revision && req?.pauseToken === c?.pauseToken;
+  const result = current && req?.id && shared.serverPhotoRecoveryResult?.id === req.id &&
+    shared.serverPhotoRecoveryResult.chat === chat ? shared.serverPhotoRecoveryResult : null;
+  const name = chats.find(x => x.id === chat)?.name || chat;
+  const key = JSON.stringify([chat,name,supported,ready,pending,c?.paused,current,result]);
+  if (key === lastRecoveryView) return;
+  lastRecoveryView = key;
+  recoveryRows.replaceChildren();
+  recoveryList.disabled = !ready || pending;
+  recoveryHint.textContent = !supported ? "Recovery needs Docker worker 0.11.0 or later." :
+    !chat ? "Select a target chat first." : !c?.paused ? "Pause server jobs, then find saved photos for the target chat." :
+    pending ? "Waiting for Docker. Keep jobs paused until the check finishes." :
+    !ready ? "Choose a monitored target chat and wait for Docker to confirm the pause." :
+    "Target chat · " + name + ". Recovery only saves to its gallery. No generation or chat post.";
+  if (!ready || pending) return;
+  if (!result) {
+    if (current && req?.id) recoveryRows.append(node("small","Request expired. Check the gallery and refresh the list."));
+    return;
+  }
+  const link = (parent,path) => {
+    let safe;
+    try { safe = imgPath(path); if (!safe || decodeURIComponent(safe.split("/")[4]) !== chat) return; }
+    catch { return; }
+    const a = node("a","Open gallery photo");
+    a.href = safe; a.target = "_blank"; a.rel = "noopener noreferrer";
+    parent.append(a);
+  };
+  if (result.status === "listed" && Array.isArray(result.photos)) {
+    if (!result.photos.length) recoveryRows.append(node("small","No saved photos found for this chat."));
+    for (const photo of result.photos.slice(0,12)) {
+      if (!/^[a-f0-9]{12}$/.test(photo?.id)) continue;
+      const row = node("article");
+      row.append(node("strong",photo.id),node("small",new Date(photo.at).toLocaleString() + " · " + Math.ceil(photo.bytes/1024) + " KB"));
+      if (photo.path) {
+        link(row,photo.path);
+        if (!row.querySelector("a")) row.append(node("small","The saved link does not match this gallery."));
+      }
+      else if (photo.uncertain) row.append(node("small","Upload unconfirmed. Check the gallery or export the saved file on Docker."));
+      else button(row,"Restore to gallery",() => requestPhotoRecovery("restore",photo.id));
+      recoveryRows.append(row);
+    }
+    if (result.offset > 0) button(recoveryRows,"Newer photos",() => requestPhotoRecovery("list",null,Math.max(0,result.offset-12)));
+    if (result.offset+12 < result.total) button(recoveryRows,"Older photos",() => requestPhotoRecovery("list",null,result.offset+12));
+  } else {
+    const messages = {restored:"Photo restored to the gallery.",existing:"Photo already in the gallery.",
+      uncertain:"Docker could not confirm the upload. Check the gallery. The saved copy is still on Docker.",
+      unreadable:"Docker could not verify the saved file. Check the data volume.",
+      expired:"The request expired or the pause changed. Refresh the list.",
+      unavailable:"The photo or chat is unavailable. Check the monitoring scope and refresh the list."};
+    recoveryRows.append(node("small",messages[result.status] || "Refresh the list and try again."));
+    if (result.path) link(recoveryRows,result.path);
+  }
+}
+const serverPauseButton = button(serverSection, "Pause / resume server jobs", async () => {
+  if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
+  const shared=await serverStore.get(), control=shared?.serverRuntime;
+  if(!control?.enabled || control.protocol!=="native-v1")throw Error("Enable native server monitoring first.");
+  if(recoveryPending(shared))throw Error("Wait for the saved photo request before resuming.");
+  if(control.paused&&pendingWardrobe(shared))throw Error("Wait for wardrobe maintenance acknowledgement before resuming.");
+  if(control.paused&&Object.entries(shared).some(([key,req])=>key.startsWith("serverReset/")&&req?.revision===control.revision&&req.pauseToken===control.pauseToken&&shared["serverResetResult/"+key.slice(12)]?.id!==req.id))throw Error("Wait for pending backlog reset acknowledgement before resuming.");
+  const next={...control,paused:!control.paused,pauseRequestedAt:control.paused?null:Date.now(),pauseToken:control.paused?null:uid()};
+  await serverStore.patch({serverRuntime:next});
+  if(serverData)serverData.serverRuntime=next;
+  note(next.paused?"Pause requested. The current job may finish; browser automatic jobs remain disabled.":"Server jobs resumed.");
+});
+button(serverSection,"Cancel pending manual request for selected chat",async()=>{
+  if(!serverStore||!chatId)throw Error("Select a chat and enable shared storage.");
+  const shared=await serverStore.get(), request=shared["serverManual/"+chatId], result=shared["serverManualResult/"+chatId];
+  if(!shared.serverRuntime?.enabled||!request||request.revision!==shared.serverRuntime.revision||result?.id===request.id)throw Error("No pending request for this chat.");
+  await serverStore.patch({["serverManualCancel/"+chatId]:{id:request.id,at:Date.now()}});
+  note("Cancellation requested. If image generation already started it may complete. Automatic monitoring is unaffected.");
+});
+serverSection.append(node("small", "Monitor one chat, an explicit list, or all eligible chats. New work is processed sequentially on the server. Manual controls remain here. Wait for existing jobs before changing modes."));
+button(serverSection,"Skip selected chat's automatic backlog (paused worker only)",async()=>{
+  if(!serverStore||!chatId)throw Error("Select a chat first.");
+  const shared=await serverStore.get(), control=shared?.serverRuntime;
+  if(!control?.enabled||!serverDrained(shared))throw Error("Pause and wait for the worker to drain first.");
+  if(control.scope!=="all"&&!control.chatIds?.includes(chatId))throw Error("Chat is outside server scope.");
+  const id=chatId, rows=await recentTurns(id), last=rows.at(-1);
+  if(!last?.id||!Number.isFinite(Date.parse(last.createdAt)))throw Error("No valid message boundary found.");
+  if(!window.confirm("Skip pending automatic pictures through the selected chat's latest message? Messages, galleries and manual requests will not be deleted."))return;
+  const key="serverReset/"+id, result=shared["serverResetResult/"+id], old=shared[key];
+  if(old?.pauseToken===control.pauseToken&&result?.id!==old.id)throw Error("Backlog reset already queued.");
+  await serverStore.patch({[key]:{id:uid(),revision:control.revision,pauseToken:control.pauseToken,messageId:last.id,createdAt:last.createdAt}});
+  note("Backlog reset queued; keep the worker paused until it acknowledges the request.");
+});
+const serverScopeSelect = label(serverSection, "Server monitoring scope", node("select"));
+options(serverScopeSelect, [["selected","Selected target chat only"],["list","Selected chat IDs"],["all","All eligible chats (including new chats)"]]);
+// Start on the narrowest scope. serverModeGate() puts the saved scope back into
+// the form as soon as it reads shared storage, unless the user has changed it.
+serverScopeSelect.value = "selected";
+let serverScopeTouched = false;
+const serverIdsInput = label(serverSection, "Chat IDs for list mode (comma separated)", node("textarea"));
+serverScopeSelect.addEventListener("change", () => { serverScopeTouched = true; });
+serverIdsInput.addEventListener("input", () => { serverScopeTouched = true; });
+function showSavedScope(control) {
+  if (serverScopeTouched || !control?.enabled) return;
+  if (["selected", "list", "all"].includes(control.scope)) serverScopeSelect.value = control.scope === "selected" ? "list" : control.scope;
+  if (control.scope !== "all" && Array.isArray(control.chatIds)) serverIdsInput.value = control.chatIds.join(", ");
+}
+serverSection.append(node("small", "All mode checks Conversation, Roleplay and Game chats; each new reply may use your configured text model. Existing replies are baselined, not replayed. Choose list mode to limit usage."));
+function pendingWardrobe(shared){
+  const c=shared?.serverRuntime;
+  return Object.entries(shared||{}).some(([key,req])=>key.startsWith("serverWardrobe/")&&!req?.receipt&&req?.revision===c?.revision&&req?.pauseToken===c?.pauseToken&&shared["serverWardrobeResult/"+key.slice("serverWardrobe/".length)]?.id!==req.id);
+}
+function serverDrained(shared){
+  const control=shared?.serverRuntime, status=shared?.serverWorkerStatus;
+  return control?.paused===true&&status?.runtime==="node"&&status.drainedRevision===control.revision&&
+    typeof control.pauseToken==="string"&&status.drainedToken===control.pauseToken&&
+    Date.now()-Number(status.at||0)>=0&&Date.now()-Number(status.at||0)<120000&&!pendingWardrobe(shared)&&!recoveryPending(shared);
+}
+button(serverSection, "Enable / update server monitoring", async () => {
+  if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
+  if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
+  const scope = serverScopeSelect.value;
+  const list = (await host("/chats")).filter(workerEligible);
+  const requested = scope === "selected" ? [chatId] : scope === "list" ? serverIdsInput.value.split(/[\s,]+/).filter(Boolean) : list.map(c => c.id);
+  const ids = [...new Set(requested)];
+  if (!ids.length || ids.some(id => !list.some(c => c.id === id))) throw Error("Choose at least one valid Conversation, Roleplay or Game chat.");
+  const saved = await serverStore.get();
+  if (!saved?.config) throw Error("Save provider settings in Marinara before enabling server mode.");
+  if(saved.serverRuntime?.enabled&&!serverDrained(saved))throw Error("Pause server jobs and wait for the drained confirmation before changing scope.");
+  const before=saved.serverRuntime?.enabled?saved.serverRuntime:null;
+  const widening=scope==="all"?before?.scope!=="all":before&&before.scope!=="all"&&ids.some(id=>!before.chatIds?.includes(id));
+  if(widening&&!window.confirm("Monitor "+ids.length+" chat"+(ids.length===1?"":"s")+(scope==="all"?" (all eligible chats, including new ones)":"")+" on the server? Each new reply in them may use your writing model. Currently monitored: "+(before?(before.scope==="all"?"all chats":(before.chatIds?.length||0)+" chats"):"none")+"."))return;
+  if (!modelFor("writer")) throw Error("Save the writing model first. Provider keys can be configured in the native worker environment.");
+  const baselines = {};
+  // enabledAt is the baseline for all mode; do not read every chat during activation.
+  if(scope!=="all")for (const id of ids) baselines[id] = (await recentTurns(id)).at(-1)?.id || "";
+  await flushServer();
+  const control = { enabled: true, protocol: "native-v1", scope, chatIds: scope==="all"?[]:ids, baselines, enabledAt: Date.now(), revision: uid() };
+  await serverStore.patch({ serverRuntime: control });
+  if (serverData) serverData.serverRuntime = control;
+  serverScopeTouched = false;
+  serverModeLine.textContent = "Server mode enabled for " + ids.length + " chats; local automatic polling is paused.";
+  note("Server monitoring enabled. Check the worker's heartbeat; no automatic browser fallback.");
+});
+button(serverSection, "Disable server monitoring (return to browser)", async () => {
+  if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
+  if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
+  const shared=await serverStore.get();
+  if(shared.serverRuntime?.enabled&&!serverDrained(shared))throw Error("Pause server jobs and wait for the drained confirmation before returning to browser mode.");
+  const control = { enabled: false, revision: uid() };
+  await serverStore.patch({ serverRuntime: control });
+  if (serverData) serverData.serverRuntime = control;
+  serverModeLine.textContent = "Browser mode selected.";
+  note("Server monitoring disabled. Re-enable contextual photos in this browser if needed.");
+});
+const likenessRoute=label(serverSection,"Gallery likeness ratings for this session",node("select"));
+options(likenessRoute,[["auto","Automatic · on the server for solo server photos, otherwise in this browser"],["browser","Always in this browser"],["worker","Always on the server (solo server photos only)"]]);
+const likenessReceipt=node("small");
+serverSection.append(node("small","Server ratings compare the heart with a new solo worker photo. Confirm each comparison. The worker can finish after you close this tab."),likenessReceipt);
+let lastLikenessReceipt="",lastCardVisionReceipt="";
+button(serverSection,"Cancel queued likeness comparison",async()=>{
+  const chat=chatId,shared=await serverStore?.get(),vote=shared?.["serverLikeness/"+chat];
+  if(!vote?.id||vote.revision!==shared.serverRuntime?.revision||shared["serverLikenessResult/"+chat]?.id===vote.id)
+    throw Error("No pending comparison in this chat.");
+  await serverStore.patch({["serverLikenessCancel/"+chat]:{id:vote.id}});
+  note("Cancellation requested. A comparison already submitted may still incur a charge.");
+});
+const nativeWardrobeBox=section("Server wardrobe administration");
+nativeWardrobeBox.append(node("small","Select a chat and character in the normal selector. Pause and drain the native worker before making changes. Only confirmed learning actions send photos to the configured vision provider for analysis."));
+const nativeWardrobeStatus=node("small","Load the selected character's wardrobe.");
+nativeWardrobeBox.append(nativeWardrobeStatus);
+const nativeWardrobeItems=label(nativeWardrobeBox,"Saved outfit",node("select"));
+const nativeWardrobeTitle=label(nativeWardrobeBox,"Outfit title",node("input"));
+nativeWardrobeTitle.maxLength=60;
+const nativeWardrobeText=label(nativeWardrobeBox,"Clothing description",node("textarea"));
+nativeWardrobeText.maxLength=1200;
+const nativeRefGallery=label(nativeWardrobeBox,"Gallery still image (current chat)",node("select"));
+options(nativeRefGallery,[["","Load current chat gallery first"]]);
+let nativeRefGalleryChat=null;
+const nativeGalleryFilter=label(nativeWardrobeBox,"Filter image IDs",node("input"));
+nativeGalleryFilter.maxLength=100;
+let nativeGalleryRows=[];
+function renderNativeGallery(){
+ const term=nativeGalleryFilter.value.trim().toLowerCase(),previous=nativeRefGallery.value;
+ const rows=nativeGalleryRows.filter(r=>r.id.toLowerCase().includes(term)).slice(0,250);
+ options(nativeRefGallery,[["","Select gallery image"],...rows.map(r=>[r.id,r.label])]);
+ if(rows.some(r=>r.id===previous))nativeRefGallery.value=previous;
+}
+nativeGalleryFilter.oninput=renderNativeGallery;
+button(nativeWardrobeBox,"Load current chat gallery",async()=>{
+ const chat=chatId;if(!chat)throw Error("Select a chat first.");
+ const rows=await host("/gallery/"+enc(chat));
+ if(!Array.isArray(rows))throw Error("Unexpected gallery response");
+ const found=[];
+ for(const row of rows){
+  if(typeof row?.id!=="string"||typeof row.url!=="string"||(row.mediaType&&row.mediaType!=="image"))continue;
+  try{
+   const url=new URL(row.url,location.origin),p=url.pathname.split("/");
+   if(url.origin!==location.origin||p.length!==6||p[1]!=="api"||p[2]!=="gallery"||p[3]!=="file"||decodeURIComponent(p[4])!==chat||!/\.(png|jpe?g|webp)$/i.test(p[5])||url.search||url.hash)continue;
+   found.push({id:row.id,label:(Number.isFinite(Date.parse(row.createdAt))?new Date(row.createdAt).toLocaleString()+" · ":"")+row.id});
+  }catch{}
+ }
+ if(chatId!==chat)throw Error("Chat changed; reload gallery.");
+ nativeRefGalleryChat=chat;nativeGalleryRows=found;
+ nativeGalleryFilter.value="";renderNativeGallery();
+ note(found.length+" local still-image records. Filter by ID if more than 250. Inspect the image in your gallery before linking.");
+});
+const nativeRefItems=label(nativeWardrobeBox,"Clothing reference",node("select"));
+const nativeRefInfo=node("small");nativeWardrobeBox.append(nativeRefInfo);
+const nativeRefSummary=node("small");nativeRefSummary.style.whiteSpace="pre-line";nativeWardrobeBox.append(nativeRefSummary);
+const nativeRefNote=label(nativeWardrobeBox,"Clothing reference note",node("textarea"));nativeRefNote.maxLength=240;
+const nativeRefRating=label(nativeWardrobeBox,"Reference rating",node("select"));
+options(nativeRefRating,[["unrated","Unrated"],["up","Good clothing reference"],["down","Poor clothing reference"]]);
+const nativeReview=node("small");nativeReview.style.whiteSpace="pre-line";
+let nativeWardrobeLoaded=null;
+function refreshNativeRefs(item){
+ const proposal=item?.nativeProposal,comparison=proposal?.comparison;
+ const traits=list=>(list||[]).map(g=>[g.color,g.pattern,g.fabric,g.category].filter(v=>v!=="unknown").join(" ")).join(", ")||"None";
+ nativeReview.textContent=[
+   item?.nativeConditioning?"Approved clothing image enabled for "+item.nativeConditioning.provider+".":"",
+   item?.nativeOutfitHistory?.length?"Previous description · "+item.nativeOutfitHistory[0].description:"",
+   proposal?"Original · "+proposal.previous+"\nProposed · "+proposal.description+"\nPositive gallery image · "+proposal.galleryId:"No pending correction.",
+   proposal?.summary?proposal.summary.positive+" positive · "+proposal.summary.negative+" poor · "+proposal.summary.newPhotos+" newly analyzed":"",
+   proposal?.summary?.disagreements?.length?"Check conflicting details · "+proposal.summary.disagreements.join(", "):"",
+   proposal?.summary?.corrections?.length?"Keep these details · "+proposal.summary.corrections.map(c=>c.category+" "+c.field+" = "+c.value).join(", "):"",
+   proposal?.summary?.emphasis?.length?"Details to reinforce · "+proposal.summary.emphasis.map(e=>e.category+" ("+e.count+")").join(", "):"",
+   comparison?"Only in the target · "+traits(comparison.onlyTarget)+"\nOnly in the "+(comparison.rating==="down"?"poor":"second positive")+" example · "+traits(comparison.onlyExample):""
+ ].filter(Boolean).join("\n");
+ const lib=item?.nativeOutfitReferences||{},rows=Array.isArray(lib.items)?lib.items:[];
+ options(nativeRefItems,[["","Select reference"],...rows.map((r,i)=>[r.id,"Reference "+(i+1)+(r.id===lib.preferredId?" · preferred":"")+" · "+r.rating])]);
+ nativeRefInfo.textContent=rows.length+" linked references. Existing gallery images are not modified.";
+ nativeRefNote.value="";nativeRefRating.value="unrated";
+ nativeRefSummary.textContent=rows.map((r,i)=>"Reference "+(i+1)+(r.id===lib.preferredId?" (preferred)":"")+" · "+r.rating+(r.note?" · "+r.note:"")).join("\n");
+}
+nativeRefItems.onchange=()=>{
+ const item=nativeWardrobeLoaded?.items.find(x=>x.key===nativeWardrobeItems.value);
+ const r=item?.nativeOutfitReferences?.items?.find(x=>x.id===nativeRefItems.value);
+ nativeRefNote.value=r?.note||"";nativeRefRating.value=r?.rating||"unrated";
+ nativeRefInfo.textContent=r?"Gallery ID: "+r.galleryId:"Select a reference";
+};
+async function loadNativeWardrobe(){
+  const chat=chatId,person=characterSelect.value;
+  if(!chat||!person)throw Error("Select a chat and character first.");
+  const old=nativeWardrobeLoaded,selected=old?.chat===chat&&old?.person===person?nativeWardrobeItems.value:"",selectedRef=selected?nativeRefItems.value:"";
+  const items=await readCloset(person);
+  if(chatId!==chat||characterSelect.value!==person)throw Error("Selection changed while loading; reload wardrobe.");
+  nativeWardrobeLoaded={chat,person,items};
+  if(nativeRefGalleryChat!==chat){nativeRefGalleryChat=null;nativeGalleryRows=[];nativeGalleryFilter.value="";renderNativeGallery();}
+  options(nativeWardrobeItems,[["","Select outfit"],...items.map(x=>[x.key,x.title||x.key])]);
+  if(selected&&items.some(x=>x.key===selected)){
+    nativeWardrobeItems.value=selected;nativeWardrobeItems.onchange();
+    if([...nativeRefItems.options].some(x=>x.value===selectedRef)){nativeRefItems.value=selectedRef;nativeRefItems.onchange();}
+  }else{nativeWardrobeTitle.value="";nativeWardrobeText.value="";refreshNativeRefs(null);}
+  nativeWardrobeStatus.textContent=items.length+" saved outfits. Select an item to edit.";
+}
+nativeWardrobeItems.onchange=()=>{
+  const item=nativeWardrobeLoaded?.items.find(x=>x.key===nativeWardrobeItems.value);
+  nativeWardrobeTitle.value=item?.title||"";nativeWardrobeText.value=item?.outfit||"";refreshNativeRefs(item);
+};
+button(nativeWardrobeBox,"Load / refresh wardrobe",loadNativeWardrobe);
+button(nativeWardrobeBox,"Review all outfit references",async()=>{
+ const chat=chatId,person=characterSelect.value;
+ if(!chat||!person)throw Error("Select a chat and character first.");
+ const items=await readCloset(person);
+ if(chatId!==chat||characterSelect.value!==person)throw Error("Selection changed; reload wardrobe.");
+ const lines=[];
+ let count=0;
+ for(const item of items){
+  const lib=item.nativeOutfitReferences;
+  if(!lib)continue;
+  if(lib.version!==1||!Array.isArray(lib.items)){lines.push((item.title||item.key)+": unreadable catalog");continue;}
+  count+=lib.items.length;
+  lines.push((item.title||item.key)+": "+lib.items.length+" linked");
+  for(const [i,r] of lib.items.entries())lines.push("  "+(i+1)+". "+(r.id===lib.preferredId?"Preferred · ":"")+r.rating+(r.note?" · "+r.note:""));
+ }
+ nativeRefSummary.textContent=lines.length?lines.join("\n"):"No catalog references yet.";
+ nativeWardrobeStatus.textContent=items.length+" outfits · "+count+" linked references. Review only; no changes made.";
+});
+async function queueWardrobe(actionName){
+  const chat=chatId,person=characterSelect.value,loaded=nativeWardrobeLoaded;
+  if(!loaded||loaded.chat!==chat||loaded.person!==person)throw Error("Load the wardrobe for the current selection first.");
+  const shared=await serverStore?.get(),c=shared?.serverRuntime;
+  if(!c?.enabled||!serverDrained(shared))throw Error("Pause server jobs and wait for drain (and any earlier maintenance).");
+  if(c.scope!=="all"&&!c.chatIds?.includes(chat))throw Error("Chat is outside server scope.");
+  const key=nativeWardrobeItems.value,isRef=actionName.startsWith("reference-");
+  const latest=actionName==="learn-latest";
+  if(latest)actionName="rate-learn";
+  const visual=["learn","learn-batch","rate-learn","refresh-learning","restore-description","forget-learning","approve","approve-photo","reject","stop-conditioning"].includes(actionName);
+  if((visual||isRef||["edit","remove","wear"].includes(actionName))&&!loaded.items.some(x=>x.key===key))throw Error("Select a saved outfit first.");
+  if(actionName==="remove"&&!window.confirm("Remove the selected saved outfit? Existing gallery pictures are not deleted."))return;
+  let refId=nativeRefItems.value;
+  if(isRef&&!["reference-add","reference-clear-preferred","reference-audit","reference-prune"].includes(actionName)&&!refId)throw Error("Select a reference first.");
+  if(actionName==="reference-add"){
+    if(nativeRefGalleryChat!==chat||!nativeRefGallery.value)throw Error("Load the current chat gallery and select an image.");
+    if(!window.confirm("Link this existing ordinary clothing reference image?"))return;
+  }
+  if(actionName==="reference-prune"&&!window.confirm("Remove only links missing from the current chat gallery? Existing images and links in other chats will not be deleted."))return;
+  if(actionName==="reference-remove"&&!window.confirm("Remove this reference link only?"))return;
+  const extra={};
+  if(visual){
+    const item=loaded.items.find(row=>row.key===key),lib=item.nativeOutfitReferences,proposal=item.nativeProposal;
+    Object.assign(extra,{key,confirm:true});
+    if(actionName==="learn"||actionName==="learn-batch"||actionName==="rate-learn"||actionName==="refresh-learning"){
+      const local=(lib?.items||[]).filter(r=>r.chatId===chat).map(r=>({...r}));
+      if(latest){
+        const photo=shared["photos/"+person]?.find(r=>r.chat===chat&&r.outfitKey===key);
+        if(!photo?.id)throw Error("No recent solo server photo for this outfit. Link an existing gallery image instead.");
+        refId=local.find(r=>r.galleryId===photo.id)?.id;
+        if(!refId){
+          refId="recent-"+photo.id;extra.galleryId=photo.id;
+          local.push({id:refId,galleryId:photo.id});
+        }
+      }
+      if(actionName==="rate-learn")for(const r of local)if(r.id===refId)r.rating=nativeRefRating.value;
+      const rated=local.find(r=>r.id===refId),good=local.find(r=>r.id===lib?.preferredId&&r.rating==="up")||local.find(r=>r.rating==="up");
+      if(!rated||rated.rating==="unrated"||!good)throw Error("Select a rated photo from this chat. A poor example needs a separate positive reference.");
+      const examples=good===rated?[good]:[good,rated];
+      if(actionName==="learn-batch")examples.push(...local.filter(r=>r.rating!=="unrated"&&!examples.includes(r)).slice(0,4-examples.length));
+      const requestText=actionName==="refresh-learning"?"Reanalyze both the target and any comparison photo.":"Reuse saved observations and analyze new or changed photos.";
+      const target=shared.serverWorkerStatus?.companion;
+      if(target&&(!target.vision||target.revision!==(shared.config?.companion?.revision||null)))throw Error("Wait for Docker to confirm a server vision model.");
+      if(target)extra.visionModel=target.vision.model;
+      extra.visionProvider=shared.serverWorkerStatus?.visionProvider==="redpill"?"redpill":"venice";
+      if(!window.confirm(requestText+" Confirm the rating and any new link. Each image must show one fully clothed adult in an ordinary setting. Allow one paid "+(extra.visionProvider==="redpill"?"RedPill":"Venice")+(extra.visionModel?" ("+extra.visionModel+")":"")+" request with the full photos if needed? Review changes before applying them.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
+      Object.assign(extra,{referenceId:refId,rating:rated.rating,evidence:examples.map(r=>[r.id,r.galleryId,r.rating])});
+    }else if(actionName==="restore-description"){
+      const prior=item.nativeOutfitHistory?.[0];
+      if(!prior)throw Error("No previous learned description is available.");
+      if(!window.confirm("Restore “"+prior.description+"”? This removes the current proposal and stops approved photo reuse."))return;
+      Object.assign(extra,{historyAt:prior.at,outfit:prior.description,currentDescription:item.outfit});
+    }else if(actionName==="forget-learning"){
+      if(!window.confirm("Clear this chat’s saved clothing observations and stop this outfit’s prompt guidance and photo reuse? Its ratings, description and history stay saved."))return;
+    }else if(actionName==="stop-conditioning"){
+      if(!window.confirm("Stop using the approved clothing photo for this outfit?"))return;
+    }else{
+      if(!proposal?.id||proposal.chat!==chat)throw Error("Refresh and review the proposal in its original chat first.");
+      extra.proposalId=proposal.id;
+      if(actionName==="approve-photo"){
+        extra.conditionProvider=shared.config?.imageProvider;
+        if(extra.conditionProvider==="spicyapi"&&!(spicyEditProfile(shared.config?.models?.edit)?.refs>1))
+          throw Error("Use approval without photo reuse for a single-image editor.");
+        if(!["venice","runware","comfyui","spicyapi"].includes(extra.conditionProvider))throw Error("Choose a supported image provider first.");
+      }
+      const confirmation=actionName==="reject"?"Dismiss this proposal?":"Replace the saved description with “"+proposal.description+"”?"+
+        (extra.conditionProvider?" Future single-character images of this outfit in this chat will send the full positive photo to "+extra.conditionProvider+".":"");
+      if(!window.confirm(confirmation))return;
+    }
+  }
+  const req={id:uid(),revision:c.revision,pauseToken:c.pauseToken,at:Date.now(),person,action:actionName==="approve-photo"?"approve":actionName,...extra,
+    ...((isRef||["edit","remove","wear"].includes(actionName))?{key}:{}),
+    ...(isRef?{referenceId:refId,galleryId:nativeRefGallery.value.trim(),rating:nativeRefRating.value,note:nativeRefNote.value.trim()}:{}),
+    ...(["save","edit"].includes(actionName)?{title:nativeWardrobeTitle.value.trim(),outfit:nativeWardrobeText.value.trim()}:{}),
+    ...(["remove","reference-add","reference-remove","reference-prune"].includes(actionName)?{confirm:true}:{})};
+  if(["save","edit"].includes(actionName)&&req.outfit.length<4)throw Error("Enter a clothing description.");
+  await serverStore.patch({["serverWardrobe/"+chat]:req});
+  nativeWardrobeStatus.textContent="Maintenance queued. Keep worker paused until acknowledged, then refresh wardrobe.";
+}
+for(const [actionName,labelText] of [["save","Save new outfit"],["edit","Save selected outfit edits"],["wear","Select worn outfit"],["clear","Clear worn outfit"],["remove","Remove selected outfit"],["audit","Audit wardrobe consistency"],["repair","Repair wardrobe consistency"]])
+  button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
+for(const [actionName,labelText] of [["reference-add","Link gallery clothing reference"],["reference-prefer","Mark preferred reference"],["reference-clear-preferred","Clear preferred reference"],["reference-rate","Save reference rating"],["reference-note","Save reference note"],["reference-remove","Remove reference link"],["reference-audit","Check reference availability"],["reference-prune","Remove missing gallery links"]])
+  button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
+nativeWardrobeBox.append(node("small","Learning combines analyzed ratings for this outfit in this chat. A preferred positive sets the target. Poor examples highlight mismatches only. Refresh after the worker finishes."),nativeReview);
+for(const [actionName,labelText] of [["learn-latest","Rate latest solo outfit photo and learn"],["rate-learn","Save rating and learn"],["learn","Learn from saved rating"],["learn-batch","Compare up to four rated photos"],["refresh-learning","Reanalyze selected photos"],["approve","Approve description only"],["approve-photo","Approve and use positive photo"],["reject","Dismiss proposal"],["stop-conditioning","Stop using clothing photo"],["restore-description","Restore previous description"],["forget-learning","Forget clothing observations"]])
+  button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 const settings = section("Settings and diagnostics", true);
+settings.append(node("small","In native server mode ComfyUI uses the worker’s shared Marinara connection. The local ComfyUI address below applies to browser jobs."));
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
 options(imageProviderSelect, [["venice", "Venice (venice.ai)"], ["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["openuncensored", "OpenUncensored (openuncensored.com)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
 const keyInput = label(settings, "API key for the picture provider above", node("input"));
@@ -3278,21 +4169,24 @@ function comfyFormOptions() {
   return { speed: comfySpeedSelect.value, likeness: Number(comfyLikenessSelect.value), detail: comfyDetailSelect.value, klein: comfyKleinSelect.value };
 }
 function imageFormSettings() {
-  const prov = imageProviderSelect.value, pick = (r) => (config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
-  const models = prov !== "spicyapi" ? { ...config.models } : {}, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, veniceModels = { ...config.veniceModels };
+  const prov = imageProviderSelect.value, pick = (r) => (r !== "video" || config.autoConfigured || pickers[r].touched || prov === "comfyui" ? pickers[r].value : undefined);
+  const models = { ...config.models }, runwareModels = { ...config.runwareModels }, comfyModels = { ...config.comfyModels }, ouModels = { ...config.ouModels }, veniceModels = { ...config.veniceModels };
   for (const r of ["gen", "edit"]) { const v = pick(r); if (v !== undefined && v !== "__custom") (prov === "venice" ? veniceModels : prov === "runware" ? runwareModels : prov === "openuncensored" ? ouModels : prov === "comfyui" ? comfyModels : models)[r] = v; }
   const video = pick("video");
   if (video !== undefined) models.video = video; else if (config.models?.video !== undefined) models.video = config.models.video;
   return { imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), models, runwareModels, comfyModels, ouModels, veniceModels };
 }
 const textProviderSelect = label(settings, "Writing and vision run on", node("select"));
-options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["venice", "Venice"], ["spicyapi", "SpicyAPI"]]);
+options(textProviderSelect, [["nanogpt", "NanoGPT (your main LLM)"], ["redpill", "RedPill (OpenAI compatible)"], ["venice", "Venice"], ["spicyapi", "SpicyAPI"]]);
 const veniceTextKeyInput = label(settings, "Venice key (writing and vision)", node("input"));
 veniceTextKeyInput.type = "password";
 veniceTextKeyInput.autocomplete = "off";
 veniceTextKeyInput.placeholder = "Venice API key (shared with Venice pictures)";
 veniceTextKeyInput.addEventListener("input", () => { draftKeys.venice = veniceTextKeyInput.value; if (imageProviderSelect.value === "venice") keyInput.value = veniceTextKeyInput.value; });
 keyInput.addEventListener("input", () => { if (imageProviderSelect.value === "venice") veniceTextKeyInput.value = keyInput.value; });
+const redpillKeyInput = label(settings, "RedPill key · optional for browser requests. Leave blank with an Unraid worker key.", node("input"));
+redpillKeyInput.type = "password";
+redpillKeyInput.autocomplete = "off";
 const nanoKeyInput = label(settings, "NanoGPT key", node("input"));
 nanoKeyInput.type = "password";
 nanoKeyInput.autocomplete = "off";
@@ -3345,7 +4239,7 @@ function modelPicker(role, title, allowNone = false) {
       other.append(new Option("Custom model id…", "__custom"));
       groups.push(other);
       select.replaceChildren(...groups);
-      select.value = wanted || (allowNone ? "" : [...select.options][0]?.value || "__custom");
+      select.value = wanted || (allowNone ? "" : cat === redpillCatalog ? "__custom" : [...select.options][0]?.value || "__custom");
       custom.hidden = select.value !== "__custom";
       p.describe();
     },
@@ -3375,8 +4269,8 @@ function modelPicker(role, title, allowNone = false) {
         facts.push(providerOf(role) === "comfyui" ? "⚠ not found in ComfyUI’s checkpoints folder; press Refresh model lists" : providerOf(role) === "runware" ? "not in Likeness’s Runware list; it will be sent as typed (any Runware model id works)" : providerOf(role) === "openuncensored" ? "not in OpenUncensored’s image model list; it will be sent as typed" : providerOf(role) === "venice" ? "not in Venice’s model list; it will be sent as typed" : cat === catalog ? "⚠ " + unknownModelText(id, role) : "not in the " + providerName(role) + " catalogue; it will be sent as typed");
       }
       if (role === "edit") facts.push(capacityText(id));
-      if (role === "edit" && newerSeedream(id, "edit") !== id) facts.push("SpicyAPI lists a newer Seedream, so " + newerSeedream(id, "edit") + " is used instead");
-      if (imageRoles.has(role) && imageProvider() !== "comfyui") facts.push("prompts: " + promptFamilyNames[promptFamily(id, role === "edit")]);
+
+      if (imageRoles.has(role) && imageProvider() !== "comfyui") facts.push("prompts: " + ((role==="edit" && imageProvider()==="spicyapi" && spicyEditProfile(id)?.label) || promptFamilyNames[promptFamily(id, role === "edit")]));
       if (role === "gen" && wantsTags(id)) facts.push("tag-style model: scenes are written as tags automatically");
       hint.textContent = facts.join(" · ");
     },
@@ -3404,6 +4298,7 @@ settings.append(catalogStatus);
 // and video come from your Marinara connections and the live catalogues. Choices you made stay.
 function bestVisionModel(writer) {
   const cat = catFor("vision");
+  if (cat === redpillCatalog) return "";
   if (writer && cat.meta.get(writer)?.vision) return writer;
   const mine = new Set(marinaraModels("vision").map(([id]) => id));
   const scored = (cat.lists.vision || []).map(([id]) => {
@@ -3418,7 +4313,7 @@ async function autoConfigure(force = false) {
   try {
     const chat = chatId && await host("/chats/" + enc(chatId));
     const conn = connections.find((c) => c.id === (chat?.connectionId || chat?.connection_id));
-    if (conn?.model && connKind(conn) === "text" && (tp === "nanogpt" ? isNanoConnection(conn) : tp === "venice" ? isVeniceConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
+    if (conn?.model && connKind(conn) === "text" && (tp === "redpill" ? isRedpillConnection(conn) : tp === "nanogpt" ? isNanoConnection(conn) : tp === "venice" ? isVeniceConnection(conn) : isSpicyConnection(conn))) chatModel = conn.model;
   } catch {}
   const isSet = (role) => {
     const v = imageRoles.has(role) && imageProvider() === "runware" ? config.runwareModels?.[role] : imageRoles.has(role) && imageProvider() === "comfyui" ? config.comfyModels?.[role] : imageRoles.has(role) && imageProvider() === "openuncensored" ? config.ouModels?.[role] : imageRoles.has(role) && imageProvider() === "venice" ? config.veniceModels?.[role] : spicyRoles.has(role) ? config.models?.[role] : config.textModels?.[tp]?.[role];
@@ -3454,23 +4349,25 @@ async function maybeAutoConfigure() {
   note(done.length ? "Set up automatically from Marinara and the model catalogues:\n" + done.join("\n") + "\nChange anything in Settings; your choices are kept." : "Settings checked: nothing needed changing.");
 }
 async function refreshPickers(force = false) {
+  redpillKeyInput.parentElement.hidden = textProvider() !== "redpill";
   nanoKeyInput.parentElement.hidden = textProvider() !== "nanogpt";
   veniceTextKeyInput.parentElement.hidden = textProvider() !== "venice";
   veniceTextKeyInput.value = draftKeys.venice || "";
   for (const p of Object.values(pickers)) p.fill();
   catalogStatus.textContent = "Loading model lists…";
-  await Promise.all([loadCatalog(force), textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null, imageProvider() === "venice" ? loadVeniceCatalog(force) : null, textProvider() === "venice" ? loadVeniceTextCatalog(force) : null]);
+  await Promise.all([loadCatalog(force), textProvider() === "redpill" ? loadRedpillCatalog(force) : null, textProvider() === "nanogpt" ? loadNanoCatalog(force) : null, imageProvider() === "comfyui" ? loadComfyCatalog(force) : null, imageProvider() === "openuncensored" ? loadOuCatalog(force) : null, imageProvider() === "venice" ? loadVeniceCatalog(force) : null, textProvider() === "venice" ? loadVeniceTextCatalog(force) : null]);
   if (!alive) return;
+  showDockerVision();
   await adoptKlein();
   for (const p of Object.values(pickers)) p.fill(p.touched ? undefined : modelFor(p.role));
-  const problems = [catalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error, imageProvider() === "venice" && veniceCatalog.error, textProvider() === "venice" && veniceTextCatalog.error].filter(Boolean);
+  const problems = [catalog.error, textProvider() === "redpill" && redpillCatalog.error, textProvider() === "nanogpt" && nanoCatalog.error, imageProvider() === "comfyui" && comfyCatalog.error && "ComfyUI: " + comfyCatalog.error, imageProvider() === "openuncensored" && ouCatalog.error, imageProvider() === "venice" && veniceCatalog.error, textProvider() === "venice" && veniceTextCatalog.error].filter(Boolean);
   catalogStatus.textContent = problems.length
     ? "Some model lists could not load (" + problems.join("; ") + "). Recommended picture models are still listed."
     : "Model lists loaded" + (spicyKey() || imageProvider() !== "spicyapi" ? "" : "; save your SpicyAPI key to see every picture model your account can use") + ".";
 }
 textProviderSelect.onchange = () => {
   textProviderOverride = textProviderSelect.value;
-  for (const r of ["writer", "vision"]) { pickers[r].touched = false; pickers[r].fill(modelFor(r)); }
+  for (const r of ["writer", "vision"]) { pickers[r].custom.value = ""; pickers[r].touched = false; pickers[r].fill(modelFor(r)); }
   refreshPickers().catch(() => {});
 };
 const heat = label(settings, "Heat · how far scene drafts and contextual photos may go", node("select"));
@@ -3501,6 +4398,15 @@ options(handoffSelect, [
   ["qwen", "Hand to Qwen Image Edit Spicy first"],
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
+]);
+const serverSetsSelect = label(settings, "Server · Conversation photo sets", node("select"));
+options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two to four photos (one paid job each)"]]);
+const serverReturnSelect = label(settings, "Server · when a linked scene ends", node("select"));
+options(serverReturnSelect, [["off", "Return outfits, mood and scene details"], ["on", "Also share the last scene photo in the original chat"]]);
+const serverMemorySelect = label(settings, "Server · remember changes between photos", node("select"));
+options(serverMemorySelect, [
+  ["off", "Photo checks, tracker updates and wardrobe commands only"],
+  ["on", "Analyze each eligible reply (uses extra writer calls and daily jobs)"],
 ]);
 const autoFriendsSelect = label(settings, "Other characters in a chat", node("select"));
 options(autoFriendsSelect, [
@@ -3551,7 +4457,8 @@ button(settings, "Regenerate imagined appearance for selected character", async 
   config.appearanceMode = "guess";
   try { await appearanceFor(c); }
   finally { config.appearanceMode = oldMode; }
-  note("Regenerated and saved " + c.name + "'s imagined appearance. The original character card is unchanged.");
+  await flushServer();
+  note("Regenerated and saved " + c.name + "’s imagined appearance. The Docker worker uses it from its next picture. The original character card is unchanged.");
 });
 const photoTextSelect = label(settings, "Chat (Conversation) · a short message from her with each photo (so she remembers what she sent and why)", node("select"));
 options(photoTextSelect, [["on", "On"], ["off", "Off · photo only"]]);
@@ -3564,6 +4471,161 @@ const relayInput = label(settings, "Relay address · leave empty unless SpicyAPI
 relayInput.placeholder = "http://localhost:7861";
 relayInput.autocomplete = "off";
 settings.append(node("small", "Every request carries an adult-only anchor. A new heart sends its photo to the vision model once; a rating compares two pictures in one vision call. If a model does not offer the chosen framing, the nearest one is used."));
+// Docker companion preferences share the same config write as the writer and picture models.
+const dockerBox=node("div",undefined,"section");
+settings.append(dockerBox);
+dockerBox.append(node("strong","Docker companion"),node("small","Writing and picture models follow the selections above. Server vision is independent of browser vision. Save settings applies changes on the next worker check. Current jobs finish with their original settings."));
+const dockerStatus=node("small","Waiting for worker status…");
+dockerStatus.style.whiteSpace="pre-line";
+dockerStatus.style.overflowWrap="anywhere";
+dockerStatus.setAttribute("role","status");
+dockerBox.append(dockerStatus);
+// Server tests: the browser test buttons below prove only this browser’s keys.
+// These ask the Docker worker to run one request with its own keys and models.
+const dockerTestLine=node("small");
+dockerTestLine.setAttribute("role","status");
+dockerBox.append(dockerTestLine);
+let shownDiagnostic="";
+async function queueDiagnostic(kind){
+  if(!serverStore)throw Error("Marinara shared extension storage is unavailable.");
+  const shared=await serverStore.get(),status=shared.serverWorkerStatus||{};
+  const age=Date.now()-Number(status.at||0);
+  if(status.runtime!=="node"||!(age>=0&&age<120000))throw Error("No recent heartbeat from the Docker worker. Check that the container is running.");
+  if(status.diagnostics!==1)throw Error("Update the Docker worker to 0.7.0 or later to test it from here.");
+  if(shared.serverRuntime?.enabled&&shared.serverRuntime.paused)throw Error("Resume server jobs first: a paused worker makes no provider calls.");
+  const old=shared.serverDiagnostic;
+  if(old&&shared.serverDiagnosticResult?.id!==old.id&&Date.now()-Number(old.at||0)<600000)throw Error("A server test is already waiting.");
+  const req={id:uid(),kind,revision:shared.serverRuntime?.revision||null,at:Date.now()};
+  await serverStore.patch({serverDiagnostic:req});
+  dockerTestLine.textContent="Server "+kind+" test queued; the result appears here within a minute or two.";
+  logStep("Docker · server "+kind+" test queued");
+}
+function showDiagnostic(shared){
+  const req=shared?.serverDiagnostic,result=shared?.serverDiagnosticResult;
+  if(!req||result?.id!==req.id||shownDiagnostic===result.id)return;
+  shownDiagnostic=result.id;
+  const text="Server "+result.kind+" test: "+result.status+(result.detail?" · "+result.detail:"")+(result.workerVersion?" (worker "+result.workerVersion+")":"");
+  dockerTestLine.textContent=text;
+  logStep(text,result.status==="ok"?"info":"warn");
+}
+button(dockerBox,"Test server writer (1 small text call on Docker)",()=>queueDiagnostic("writer"));
+button(dockerBox,"Test server picture (1 image call on Docker, not posted)",()=>queueDiagnostic("image"));
+const dockerVision=label(dockerBox,"Server vision for wardrobe and likeness learning",node("select"));
+options(dockerVision,[["inherit","Use Docker settings"],["off","Off"],["redpill","RedPill"],["venice","Venice"]]);
+const dockerModel=label(dockerBox,"Server vision model ID · must accept multiple images",node("input"));
+dockerModel.maxLength=256;
+dockerModel.autocomplete="off";
+const dockerChoices=node("datalist");
+dockerChoices.id="chroma-vision-"+uid();
+dockerModel.setAttribute("list",dockerChoices.id);
+dockerBox.append(dockerChoices);
+const dockerDrafts={};
+function showDockerVision(){
+  const provider=dockerVision.value;
+  dockerModel.parentElement.hidden=!["redpill","venice"].includes(provider);
+  dockerModel.value=dockerDrafts[provider]||"";
+  const catalog=provider==="redpill"?redpillCatalog:veniceTextCatalog;
+  dockerChoices.replaceChildren(...catalog.lists.vision.map(([id])=>new Option(id,id)));
+}
+dockerVision.onchange=showDockerVision;
+button(dockerBox,"Refresh server vision choices",async()=>{
+  const provider=dockerVision.value;
+  if(!["redpill","venice"].includes(provider))throw Error("Choose a server vision provider first.");
+  if(provider==="redpill")await loadRedpillCatalog(true);
+  else await loadVeniceTextCatalog(true);
+  showDockerVision();
+  note(dockerChoices.childElementCount?"Choose a suggested model or enter an exact ID. Check multi-image support with your provider.":"Enter the full model ID. Browser model lists may require a separate browser key.");
+});
+dockerModel.oninput=()=>{dockerDrafts[dockerVision.value]=dockerModel.value;};
+button(dockerBox,"Use selected browser vision model",()=>{
+  if(!["redpill","venice"].includes(textProviderSelect.value)||!pickers.vision.value)
+    throw Error("Choose a RedPill or Venice vision model above first.");
+  dockerVision.value=textProviderSelect.value;
+  dockerDrafts[dockerVision.value]=pickers.vision.value;
+  showDockerVision();
+});
+dockerBox.append(node("small","Server vision requires a Docker key. Each comparison still needs confirmation. Empty limits inherit the worker defaults. Explicit Docker ceilings and quiet hours always apply."));
+const dockerNumbers={};
+for(const [fieldName,title] of [["jobs","Total jobs per rolling 24 hours"],["text","Text and vision attempts per 24 hours"],["image","Image attempts per 24 hours"],["seconds","Seconds between checks when idle"]]){
+  const input=label(dockerBox,title,node("input"));
+  input.type="number";input.step="1";
+  input.min=fieldName==="seconds"?"6":"1";input.max=fieldName==="seconds"?"60":"1000";
+  input.placeholder=fieldName==="seconds"?"6":"Inherit";
+  dockerNumbers[fieldName]=input;
+}
+const dockerQuiet=label(dockerBox,"Additional quiet hours in worker time, separated by commas",node("input"));
+dockerQuiet.placeholder="08:00-09:00,22:00-06:00";
+dockerQuiet.maxLength=256;
+function fillDocker(p={}){
+  dockerVision.value=p.vision||"inherit";
+  for(const name of ["redpill","venice"])dockerDrafts[name]=p.vision===name?p.model||"":"";
+  showDockerVision();
+  for(const [name,input] of Object.entries(dockerNumbers))input.value=p[name]??"";
+  dockerQuiet.value=p.quiet||"";
+}
+button(dockerBox,"Restore Docker defaults in this form",()=>fillDocker());
+button(dockerBox,"Refresh worker status",async()=>{
+  if(!serverStore)throw Error("Shared Marinara storage is unavailable.");
+  showDockerStatus(await serverStore.get());
+});
+function readDockerForm(){
+  const value={version:1,revision:uid(),vision:dockerVision.value,quiet:dockerQuiet.value.trim()};
+  if(["venice","redpill"].includes(value.vision)){
+    value.model=dockerModel.value.trim();
+    if(!value.model||value.model.length>256||/[\u0000-\u001f\u007f]/.test(value.model))throw Error("Enter the server vision model ID.");
+  }
+  for(const [name,input] of Object.entries(dockerNumbers)){
+    if(input.validity?.badInput)throw Error("Enter a whole number for "+name+".");
+    if(input.value==="")continue;
+    const n=Number(input.value);
+    if(!Number.isInteger(n)||n<Number(input.min)||n>Number(input.max))throw Error("Enter "+name+" between "+input.min+" and "+input.max+".");
+    value[name]=n;
+  }
+  if(value.quiet)for(const part of value.quiet.split(",")){
+    const times=part.trim().split("-");
+    if(times.length!==2||times[0]===times[1]||times.some(t=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)))
+      throw Error("Enter quiet hours like 22:00-06:00 with distinct start and end times.");
+  }
+  return value;
+}
+function verifyDockerRevision(shared,local){
+  if((shared?.config?.companion?.revision??null)!==(local?.companion?.revision??null))
+    throw Error("Settings changed on another device. Reload settings from Marinara before saving.");
+}
+function dockerStatusText(shared,now=Date.now()){
+  const status=shared?.serverWorkerStatus, report=status?.companion;
+  const age=now-Number(status?.at||0);
+  if(!Number.isFinite(age)||age<0||age>=120000)return "Worker offline or last update stale. No current confirmation.";
+  if(report?.version!==1)return "Update the Docker worker to 0.5.0 or later to see settings confirmation.";
+  const requested=shared.config?.companion?.revision||null;
+  const pending=requested!==report.revision;
+  const lines=[pending?"Saved in Marinara. Waiting for Docker. Showing the last worker report.":
+    report.error?"Docker rejected these settings. New jobs are blocked.":
+    report.warning?"Docker read the settings. Check the provider warning below.":
+    requested?"Docker applied the saved settings.":"Using Docker defaults."];
+  lines.push("Worker checked in at "+new Date(status.at).toLocaleTimeString()+" · "+status.mode);
+  if(report.error)lines.push(report.error);
+  if(report.warning)lines.push(report.warning);
+  if(report.writer)lines.push("Writer · "+report.writer.provider+" / "+report.writer.model);
+  if(report.image){
+    const image=report.image;
+    lines.push("Pictures · "+image.provider+(report.shared?" via Marinara":" direct"));
+    if(image.provider==="comfyui")lines.push("Model and workflow come from the Engine connection.");
+    else lines.push("New · "+image.gen,"Hearted · "+(image.edit||"missing"));
+  }
+  if(!report.error){
+    lines.push("Server vision · "+(report.vision?report.vision.provider+" / "+report.vision.model:"off"));
+    const b=status.budget;
+    if(b?.text&&b.image)lines.push("24h used / limit · jobs "+b.used+"/"+b.limit+" · text "+b.text.used+"/"+b.text.limit+" · images "+b.image.used+"/"+b.image.limit);
+    lines.push("Checks every "+report.seconds+"s · quiet hours ("+report.zone+") "+(report.quiet||"none"));
+  }
+  lines.push("Key location (presence only) · "+Object.entries(report.keys).map(([k,v])=>k+" · "+v).join("  |  "));
+  if(report.shared)lines.push("Shared picture credentials are managed by the Engine.");
+  return lines.join("\n");
+}
+function showDockerStatus(shared){
+  dockerStatus.textContent=dockerStatusText(shared);
+}
 const controls = node("div", undefined, "actions");
 settings.append(controls);
 const testShelf = node("div", undefined, "pictures");
@@ -3588,7 +4650,7 @@ async function withFormSettings(fn) {
   const saved = config;
   const tp = textProviderSelect.value;
   const prov = imageProviderSelect.value;
-  config = { ...config, appearanceMode: appearanceModeSelect.value, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
+  config = { ...config, appearanceMode: appearanceModeSelect.value, imageProvider: prov, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), redpillKey: redpillKeyInput.value.trim(), relay: relayAddress(relayInput.value), textProvider: tp, negative: negativeInput.value.trim(),
     models: prov !== "spicyapi" ? { ...config.models, video: pickers.video.value } : { ...config.models, gen: pickers.gen.value, edit: pickers.edit.value, video: pickers.video.value },
     runwareModels: prov === "runware" ? { ...config.runwareModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.runwareModels,
     comfyModels: prov === "comfyui" ? { ...config.comfyModels, gen: pickers.gen.value, edit: pickers.edit.value } : config.comfyModels,
@@ -3599,7 +4661,7 @@ async function withFormSettings(fn) {
   try { return await fn(); } finally { config = config.kleinAdopted && !saved.kleinAdopted ? { ...saved, kleinAdopted: true, comfyModels: { ...saved.comfyModels, ...config.comfyModels } } : saved; }
 }
 button(controls, "Auto-configure from Marinara", async () => {
-  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), textProvider: textProviderSelect.value };
+  config = { ...config, imageProvider: imageProviderSelect.value, spicyKey: (draftKeys.spicyapi || "").trim(), veniceKey: (draftKeys.venice || "").trim(), runwareKey: (draftKeys.runware || "").trim(), ouKey: (draftKeys.openuncensored || "").trim(), comfyUrl: comfyAddress(draftKeys.comfyui), comfy: comfyFormOptions(), nanoKey: nanoKeyInput.value.trim(), redpillKey: redpillKeyInput.value.trim(), textProvider: textProviderSelect.value };
   connections = await host("/connections");
   await refreshPickers(true);
   const done = await autoConfigure(true);
@@ -3607,6 +4669,8 @@ button(controls, "Auto-configure from Marinara", async () => {
 });
 // The settings form, filled from the saved settings (at start and after Reload from Marinara).
 function fillForm() {
+  fillDocker(config.companion||{});
+  showDockerStatus(serverData);
   imageProviderOverride = null;
   imageProviderSelect.value = config.imageProvider || "venice";
   draftKeys.spicyapi = config.spicyKey || "";
@@ -3620,6 +4684,7 @@ function fillForm() {
   comfyDetailSelect.value = config.comfy?.detail || "off";
   keyInput.value = draftKeys[imageProviderSelect.value] || "";
   paintKeyHint();
+  redpillKeyInput.value = config.redpillKey || "";
   nanoKeyInput.value = config.nanoKey || "";
   textProviderSelect.value = textProvider();
   relayInput.value = config.relay || "";
@@ -3631,6 +4696,9 @@ function fillForm() {
   explicitSelect.value = config.explicitRoute || "uncensored";
   ageGuardSelect.value = config.ageGuard || "on";
   ageModeSelect.value = config.ageMode || "real";
+  serverSetsSelect.value = config.serverSets || "off";
+  serverReturnSelect.value = config.serverReturn || "off";
+  serverMemorySelect.value = config.serverMemory || "off";
   autoFriendsSelect.value = config.autoFriends || "on";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
@@ -3662,11 +4730,17 @@ button(controls, "Refresh model lists", async () => {
   note("Model lists refreshed from Marinara, SpicyAPI" + (textProvider() === "nanogpt" ? " and NanoGPT." : "."));
 });
 button(controls, "Save settings", async () => {
+  const companion=readDockerForm();
+  if(serverStore){
+    if(!serverData)throw Error("Reload settings from Marinara before saving. Shared storage is unavailable.");
+    const latest=await serverStore.get();
+    if(!serverPending.config)verifyDockerRevision(latest,config);
+  }
   config = {
-    ...config,
+    ...config,companion,
     version: 2,
     ...imageFormSettings(),
-    nanoKey: nanoKeyInput.value.trim(),
+    nanoKey: nanoKeyInput.value.trim(), redpillKey: redpillKeyInput.value.trim(),
     textProvider: textProviderSelect.value,
     relay: relayAddress(relayInput.value),
     heat: heat.value,
@@ -3677,6 +4751,9 @@ button(controls, "Save settings", async () => {
     explicitRoute: explicitSelect.value,
     ageGuard: ageGuardSelect.value,
     ageMode: ageModeSelect.value,
+    serverMemory: serverMemorySelect.value,
+    serverSets: serverSetsSelect.value,
+    serverReturn: serverReturnSelect.value,
     autoFriends: autoFriendsSelect.value,
     refusesExplicit: handoffSelect.value === "reset" ? [] : config.refusesExplicit || [],
     appearanceMode: appearanceModeSelect.value,
@@ -3691,26 +4768,33 @@ button(controls, "Save settings", async () => {
     share: shareSelect.value === "on",
     photoText: photoTextSelect.value,
     charGallery: charGallerySelect.value,
-    // Before the first automatic setup, only choices you actually made are saved; setup fills the rest.
-    textModels: { ...config.textModels, [textProviderSelect.value]: Object.fromEntries(["writer", "vision"].filter((r) => config.autoConfigured || pickers[r].touched).map((r) => [r, pickers[r].value])) },
+    // Persist the displayed writer even when it was preselected by the catalogue.
+    textModels: { ...config.textModels, [textProviderSelect.value]: Object.fromEntries(["writer", "vision"].filter((r) => r === "writer" || config.autoConfigured || pickers[r].touched).map((r) => [r, pickers[r].value])) },
   };
   textProviderOverride = null;
   imageProviderOverride = null;
-  if (!config.autoConfigured) refreshPickers(true).then(maybeAutoConfigure).catch(() => {});
   await store("settings", "put", "config", config);
+  if(serverStore){
+    await flushServer();
+    if(serverError){dockerStatus.textContent="Save failed. Docker has not confirmed these settings.";throw Error("Marinara could not save the settings. Retry Save settings.");}
+    const saved=await serverStore.get();
+    if(saved.config?.companion?.revision!==companion.revision)throw Error("Marinara did not confirm this save. Reload settings before retrying.");
+    showDockerStatus(saved);
+  }else dockerStatus.textContent="Saved locally only. Docker requires Marinara shared storage.";
+  if (!config.autoConfigured) refreshPickers(true).then(maybeAutoConfigure).catch(() => {});
   await autoWatch();
   updateConnections();
   paintArena().catch(() => {});
   if (panel.open) paint().catch(() => {});
   const missing = ["gen", "edit", "writer"].filter((r) => !modelFor(r));
   note(
-    "Settings saved. Pictures from " + imageProviderNames[imageProvider()] + ". New pictures: " + savedModel(false) + ". Hearted pictures: " + savedModel(true) +
+    (serverStore?"Saved to Marinara. Check Docker companion for confirmation. ":"Saved in this browser only. ")+"Pictures from " + imageProviderNames[config.imageProvider] + ". New pictures: " + savedModel(false) + ". Hearted pictures: " + savedModel(true) +
       ". Writer (" + textProviderNames[textProvider()] + "): " + (modelFor("writer") || "none") + ". Vision: " + (modelFor("vision") || "none") + "." +
       (missing.length ? " Choose a model for: " + missing.map((r) => roleNames[r]).join(", ") + "." : ""),
   );
   if (!catalog.meta.size || !catFor("writer").lists.writer.length) refreshPickers(true).catch(() => {});
 });
-button(controls, "Check connection (free)", async () => {
+button(controls, "Check connection in this browser (free)", async () => {
   const lines = [];
   await withFormSettings(async () => {
     const relay = relayAddress();
@@ -3777,6 +4861,11 @@ button(controls, "Check connection (free)", async () => {
       const r = await spicy("/models?modality=image").then(() => "", (e) => e.message);
       lines.push(r ? "✗ SpicyAPI key check failed: " + r : "✓ SpicyAPI key accepted.");
     }
+    if (textProvider() === "redpill") {
+      await loadRedpillCatalog(true);
+      lines.push(redpillCatalog.error || "RedPill models listed · " + redpillCatalog.lists.writer.length);
+      if (!textKey()) lines.push("A server-only key is checked on the worker. The extension cannot read it.");
+    }
     if (textProvider() === "nanogpt") {
       if (!textKey()) lines.push("✗ No NanoGPT key entered.");
       else {
@@ -3813,7 +4902,7 @@ button(controls, "Check connection (free)", async () => {
   for (const l of lines) logStep("Check connection: " + l, /^[✗⚠]/.test(l) ? "warn" : "info");
   note(lines.join("\n"));
 });
-button(controls, "Test generation + edit (2 image calls, free on ComfyUI)", async () => {
+button(controls, "Test generation + edit in this browser (2 image calls, free on ComfyUI)", async () => {
   const gen = pickers.gen.value, edit = pickers.edit.value;
   if (!keyInput.value.trim()) throw Error(imageProviderSelect.value === "comfyui" ? "Enter ComfyUI’s address first." : "Enter your " + imageProviderNames[imageProviderSelect.value] + " key first.");
   clearTests();
@@ -3854,7 +4943,7 @@ button(controls, "Test generation + edit (2 image calls, free on ComfyUI)", asyn
       ". Check the thumbnails below: the second should show the same apple on a blue plate. Nothing was posted to chat.");
   });
 });
-button(controls, "Test writer + vision (2 small text calls)", async () => {
+button(controls, "Test writer + vision in this browser (2 small text calls)", async () => {
   const writerModel = pickers.writer.value, visionModel = pickers.vision.value;
   await withFormSettings(async () => {
     note("Step 1 of 2 · asking " + writerModel + " for a JSON reply…");
@@ -3892,6 +4981,12 @@ const chatSelect = label(scope, "Target chat", node("select")),
 const arenaLine = node("small");
 arenaLine.style.whiteSpace = "pre-line";
 scope.append(arenaLine);
+const memoryPanel = section("Character memory");
+memoryPanel.classList.add("character-memory");
+memoryPanel.parentElement.ontoggle = () => {
+  if (memoryPanel.parentElement.open) loadMemory();
+  else clearMemory();
+};
 // ---------- Marinara’s own trackers (Character Tracker, World State) ----------
 // In Roleplay and Game chats Marinara can run Character Tracker (each present character’s outfit, mood and look) and
 // World State (date, time, weather, location) after every reply. Their latest snapshot is at GET /chats/:id/game-state.
@@ -4005,14 +5100,17 @@ async function maybeAskTrackers(chat) {
 async function paintArena() {
   if (!chatId) { arenaLine.textContent = ""; return; }
   const arena = await chatArena(chatId), style = styleFor(arena);
-  const watching = watch?.mode === "context" ? (watch.chat === "*" ? "watching whichever chat is open" : watch.chat === chatId ? "watching this chat" : "watching another chat only") : "not watching (contextual photos are off)";
+  const control=serverData?.serverRuntime;
+  const watching = control?.enabled ? (control.paused?"Docker monitoring paused":
+    control.scope==="all"||control.chatIds?.includes(chatId)?"Docker monitoring this chat":"Manual requests only in this chat") :
+    watch?.mode === "context" ? (watch.chat === "*" ? "watching whichever chat is open" : watch.chat === chatId ? "watching this chat" : "watching another chat only") : "not watching (contextual photos are off)";
   const pictures = arena === "conversation"
     ? { off: "pictures when asked", sometimes: "pictures when asked, sometimes on her own", often: "pictures when asked, often on her own" }[config.initiative || "off"]
     : { moments: "key story moments", often: "most vivid story beats", photos: "only photos taken in the story", off: "no story pictures on its own" }[config.story || "moments"];
   const keys = imageProviderNames[imageProvider()] + " key " + (imageKey() ? "✓" : "missing") + " · " + textProviderNames[textProvider()] + " key " + (textKey() ? "✓" : "missing");
   const where = serverData ? "settings stored in Marinara" : "settings stored in this browser only" + (serverError ? " (" + serverError + ")" : serverStore ? "" : "; this Marinara offers extensions no storage");
   const link = await store("settings", "get", "link/" + chatId).catch(() => null);
-  const last = chatStatus.get(chatId);
+  const last = control?.enabled ? null : chatStatus.get(chatId);
   const trackers = arena === "conversation" ? "" : trackerSummary(await trackerStatus(chatId).catch(() => null));
   arenaLine.textContent = [
     "Detected: " + arenaNames[arena] + " chat · " + {
@@ -4020,7 +5118,7 @@ async function paintArena() {
       candid: "candid style", editorial: "photo-shoot style",
     }[style] + " · " + (config.ratio && config.ratio !== "auto" ? "framing fixed at " + config.ratio : (arena === "conversation" ? "portrait" : "landscape") + " unless the writer picks otherwise") + ".",
     "Status: " + watching + " · " + pictures + ".",
-    keys + " · " + where + ".",
+    (control?.enabled?"See Docker companion for worker keys":keys) + " · " + where + ".",
     link ? "Scene from a Chat: outfits and mood carried over; they go back when the scene ends." : "",
     trackers ? trackers + "." : "",
     charGalleryProblem ? "Character Gallery: Marinara refused the last upload (" + charGalleryProblem + ")." : "",
@@ -4075,6 +5173,7 @@ function watchMatchesScope() {
   return watch?.mode === "context" && (scopeSelect.value === "open" ? watch.chat === "*" : watch.chat === chatId);
 }
 const smartButton = button(smart, "Enable contextual photos", async () => {
+  if ((serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Disable server monitoring first; automatic mode is managed in Server-side automatic photos.");
   if (watchMatchesScope()) {
     await store("settings","delete","watch");
     watch = null;
@@ -4095,7 +5194,7 @@ const smartButton = button(smart, "Enable contextual photos", async () => {
 scopeSelect.addEventListener("change", () => watchLabel(false));
 // Contextual photos run on their own in whichever chat is open, unless you switched them off.
 async function autoWatch() {
-  if (watch?.mode === "context" || config.contextOff || !imageKey() || !textKey()) return;
+  if (serverData?.serverRuntime?.enabled || watch?.mode === "context" || config.contextOff || !imageKey() || !textKey()) return;
   watch = { chat: "*", mode: "context", session: uid() };
   await store("settings", "put", "watch", watch);
   lastTurns.clear();
@@ -4103,10 +5202,92 @@ async function autoWatch() {
   note("Contextual photos are on in whichever chat is open. Switch them off under Contextual chat photos.");
 }
 smart.append(node("small","Checks each new character reply in one chat with your writing model. A selected scene costs one additional image call. This replaces automatic native follow-up edits for the watched chat."));
-button(smart,"📷 Picture the last reply (1 text call + 1 paid image)",async()=>{
-  if (!chatId) throw Error("Select a chat first.");
-  await pollContext(watch?.mode==="context" ? watch : {chat:chatId,mode:"context"}, chatId, true);
+function picturePermission(shared,id){
+  const c=shared?.serverRuntime;
+  if(!c?.enabled||c.protocol!=="native-v1"||shared.serverWorkerStatus?.pictureActions!==1)
+    throw Error("Enable server monitoring and refresh the Docker worker (0.6.0 or later).");
+  if(c.paused)throw Error("Resume server jobs before requesting a picture.");
+  const old=shared["serverManual/"+id],result=shared["serverManualResult/"+id];
+  if(old?.revision===c.revision&&!old.receipt&&result?.id!==old.id&&Date.now()-old.at<1800000)
+    throw Error("A request for this chat is already queued.");
+  const once=c.scope!=="all"&&!c.chatIds?.includes(id);
+  if(once&&!window.confirm("This chat is outside automatic monitoring. Allow one paid picture request here without changing monitoring?"))return null;
+  return {once,revision:c.revision};
+}
+function checkPhotoReply(m){
+  const e=parse(m?.extra,{})||{};
+  if(!m?.id||!isReply(m)||e.hiddenFromAI||e.hiddenFromAICharacterIds?.length)
+    throw Error("Choose a completed, visible character reply.");
+  if(e.handyPicture?.state==="drawing")throw Error("Wait for the current picture to finish.");
+  if(e.likenessLocked)throw Error("Unlock this photo first.");
+  return e;
+}
+function isPictured(e){
+  return !!(e.chromaLikeness||e.attachments?.some(a=>a.type==="image")||e.handyPicture?.state==="done");
+}
+async function queueReplyAction(id,shared,fields){
+  const permission=picturePermission(shared,id);
+  if(!permission)return;
+  if(id!==chatId)throw Error("Chat changed. Select the picture again.");
+  const request={...fields,...permission,id:uid(),at:Date.now()};
+  await serverStore.patch({["serverManual/"+id]:request});
+  dockerProgress(id,"📷 Photo queued…",30000);
+  logStep("Docker · "+(fields.action||"last reply")+" request queued");
+  serverModeLine.textContent="Manual request queued on the server.";
+  note("Queued on the server. You can close this browser.");
+  return true;
+}
+button(smart,"📷 Picture the last reply (1 text call + up to 1 image)",async()=>{
+  const id=chatId;
+  if(!id)throw Error("Select a chat first.");
+  const shared=serverStore&&await serverStore.get();
+  if(!shared?.serverRuntime?.enabled)return pollContext(watch?.mode==="context"?watch:{chat:id,mode:"context"},id,true);
+  const turns=await recentTurns(id);
+  let latest=turns.at(-1);
+  const last=latest;
+  if(await chatArena(id)==="conversation"){
+    while(latest&&parse(latest.extra,{})?.chromaLikeness){turns.pop();latest=turns.at(-1);}
+  }
+  const e=checkPhotoReply(latest);
+  if(!latest.content?.trim())throw Error("Use Regenerate or replace for a photo without reply text.");
+  const append=isPictured(e)||latest!==last;
+  await queueReplyAction(id,shared,{kind:"context",replyId:latest.id,...(append?{action:"append"}:{})});
 });
+const pictureTools=node("div");
+const choosePicture=button(smart,"Regenerate or replace a picture…",async()=>{
+  pictureTools.replaceChildren();
+  const id=chatId;
+  const reply=(await recentTurns(id)).at(-1);
+  const e=checkPhotoReply(reply);
+  const choices=[];
+  for(const [index,a] of (e.attachments||[]).entries()){
+    if(e.chromaLikeness&&a.type==="image"&&a.galleryId&&a.prompt&&a.url&&imgPath(a.url)===a.url&&
+       (a.chromaServerJob||a.name==="Character picture")&&(a.likenessCast||e.likenessCast)?.length)
+      choices.push({index,galleryId:a.galleryId,url:a.url});
+  }
+  if(!choices.length)throw Error("No matching Chroma picture on the latest reply. Try the pencil on an older Gallery picture.");
+  const select=label(pictureTools,"Picture on the latest reply",node("select"));
+  options(select,choices.map((a,i)=>[String(i),"Picture "+(i+1)+" of "+choices.length]));
+  const preview=node("img");
+  preview.alt="Selected picture";
+  preview.style.cssText="display:block;max-height:180px;max-width:100%;margin:8px auto";
+  select.onchange=()=>{preview.src=choices[Number(select.value)].url;};
+  select.value=String(choices.length-1);
+  select.onchange();
+  pictureTools.append(preview,node("small","Reuse the saved scene and cast. Each request uses one text call and up to one image call. The original stays in Gallery."));
+  async function submit(action){
+    const target=choices[Number(select.value)];
+    if(action==="replace"&&!window.confirm("Replace the selected picture in this message after generation succeeds? The original will stay in Gallery."))return;
+    if(chatId!==id||(await recentTurns(id)).at(-1)?.id!==reply.id)throw Error("The latest reply changed. Select the picture again.");
+    await queueReplyAction(id,await serverStore.get(),{kind:"variation",replyId:reply.id,action,target,confirm:action==="replace"});
+    pictureTools.replaceChildren();
+  }
+  button(pictureTools,"Regenerate picture · keep both",()=>submit("regenerate"));
+  button(pictureTools,"Replace picture…",()=>submit("replace"));
+  button(pictureTools,"Cancel",()=>pictureTools.replaceChildren());
+});
+choosePicture.hidden=true;
+smart.append(pictureTools);
 button(smart,"Preview who would be pictured (1 text call)",async()=>{
   if (!textKey() || !chatId) throw Error("Select a chat and save your text provider key first.");
   const turns = await recentTurns(chatId);
@@ -4116,7 +5297,8 @@ button(smart,"Preview who would be pictured (1 text call)",async()=>{
   const mood = m && Number.isFinite(Number(m.level)) ? " Mood " + m.level + "/10" + (m.note ? " (" + m.note + ")" : "") + "." : "";
   note(plan?.people?.length
     ? (plan.unprompted ? (plan.ctx?.arena === "conversation" ? "She would send one on her own: " : "Would illustrate this beat on its own: ") : "") + plan.people.map(c=>c.name).join(" + ")+" — "+plan.scene + (plan.shot ? " · " + plan.shot : "") + "." + mood
-    : "No photo for the latest exchange." + mood);
+    : "No photo for the latest exchange." + mood + (serverData?.serverRuntime?.enabled ? " (Browser planner preview: the Docker worker plans separately and can decide differently.)" : ""));
+  if (serverData?.serverRuntime?.enabled && plan?.people?.length) note(output.textContent + " (Browser planner preview: the Docker worker plans separately and can decide differently.)");
 });
 let lastContextTurn;
 const lastTurns = new Map();
@@ -4238,7 +5420,7 @@ async function planPicture(turns,cast,state={outfits:{},mood:null},chat=chatId,f
     brief:modelBrief(ctx),model:modelFor("writer"),max_tokens:photosSeen>1 ? 3200 : 1800,temperature:0.3,
     messages:[{role:"system",content:
       opener + ' Return JSON only: {"pictured":["exact roster id"],"changes":["<each thing the newest messages change or show: clothing put on, taken off or moved, a new place, position or action, props, light, who is present>"],"scene":"<picture prompt>","shot":"<shot type>","framing":"portrait|landscape|square","photos":1,"shots":[{"scene":"<picture prompt for each photo when there are several>","shot":"<shot type>","caption":"<what this photo shows>"}],"unprompted":false,"continues":false,"dare":false,"caption":"<one plain sentence: what the photo shows>","why":"<why it is being sent or taken, a few words>","text":"<Conversation chats only: the short message she sends with the photo, in her own voice; empty otherwise>",' + stateContract + ',' + closetContract + ',' + peopleContract + '}. ' + closetRule + ' Return {"pictured":[],' + stateContract + '} for no photo, still reporting the mood.' + multiRule + ' If the user just reacted to the last picture wanting more (more, another, keep going, wow, 🔥), set "continues":true and write the next, slightly bolder picture of the same set: same place and light. If the user dares or challenges her to show something, set "dare":true and picture who answers it. The latest exchange is the last user message plus the replies after it; use older turns for context. A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, postponed or declined photo, or a request already fulfilled is insufficient.' + initiativeRule + ' Resolve pronouns, relationships and quoted dialogue. The speaker card can voice a friend. Distinguish sender and photographer from the people visible. "Show me your friend" pictures the friend alone. "Both of you" pictures the two people referred to. A friend taking over and sending a selfie pictures herself. When the user’s own character or any other character takes a photo or video of someone, or says they just took one (snaps a picture, films, points a camera, the shutter clicks), picture the people being photographed, from that camera’s point of view; that counts as asked, so "unprompted" is false.' + (photoTaken ? ' A photo is being taken (or was just taken) in the latest exchange: picture what that camera captured, even if the photographer is a minor side character, unless it clearly shows nobody from the roster.' : '') + (force ? ' The user has asked for a picture of this moment: you must choose who is visible and describe it.' : '') + ' Name each visible person in the scene with their current pose, clothes and surroundings. ' + newestRule + wardrobeRule + ' Do not invent appearance; do not describe face or hair. Choose one or two known people. For uncertain identity, an unknown subject or a larger group, skip the photo.' + peopleRule + styleGuide(ctx) + ' Scene tone: '+heatRule(state.mood)},
-    {role:"user",content:JSON.stringify({localTime:localTime(),roster,speakerLabels:Object.keys(speakerLabels(turns)).length ? speakerLabels(turns) : undefined,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
+    {role:"user",content:JSON.stringify({localTime:localTime(),rememberedScene:sceneDetails(state),roster,speakerLabels:Object.keys(speakerLabels(turns)).length ? speakerLabels(turns) : undefined,marinaraTrackers:await trackerSnapshot(chat,turns.at(-1)?.id).catch(()=>undefined),conversation})}]
   });
   let plan=replyJson(response,"pictured");
   // One id or name given as plain text, or as an object, instead of a list.
@@ -4338,7 +5520,7 @@ async function shotsFor(plan, turns, wanted, state) {
   const conversation = turns.slice(-4).map((m) => ({ role: m.role, text: String(m.content || "").slice(-2400) }));
   const answer = await chatCompletion({ model: modelFor("writer"), max_tokens: 3400, temperature: 0.3, messages: [
     { role: "system", content: 'The latest reply has ' + wanted + ' photos taken or sent. Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>","caption":"<what this photo shows>"}]} with exactly ' + wanted + ' entries, one per photo, in the order the text describes them. Follow what the text says each photo shows (pose, angle, framing, what is visible); where it says little, vary pose and angle naturally. Repeat the place, light and outfits in every scene so each stands alone. Do not describe face or hair. Pictured: ' + plan.people.map((p) => p.name).join(" and ") + '.' },
-    { role: "user", content: JSON.stringify({ firstPhoto: plan.scene, currentOutfits: outfitsByName(state, plan.people), conversation }) },
+    { role: "user", content: JSON.stringify({ firstPhoto: plan.scene, rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, plan.people), conversation }) },
   ] }).catch(() => null);
   const more = (Array.isArray(answer && replyJson(answer, "shots")?.shots) ? replyJson(answer, "shots").shots : [])
     .filter((x) => typeof x?.scene === "string" && x.scene.trim())
@@ -4586,6 +5768,7 @@ const watchButton = button(
   native,
   "Enable automatic follow-up edits",
   async () => {
+    if ((serverStore && (await serverStore.get())?.serverRuntime?.enabled)) throw Error("Disable server monitoring first.");
     if (watch?.chat === chatId && watch.mode!=="context") {
       watch = null;
       await store("settings", "delete", "watch");
@@ -4665,12 +5848,104 @@ outfitInput.maxLength = 300;
 outfitInput.placeholder = "Filled in by drafts and contextual photos, or type it: black lace dress, heels, no jewelry";
 const moodLine = node("small");
 create.append(moodLine);
+async function saveTypedOutfit(chat,id,text) {
+  const current = await sceneState(chat);
+  if (text === (current.outfits?.[id] || "").trim()) return;
+  await saveSceneState(chat, { outfits: { [id]: text }, outfitKeys: { [id]: null } });
+}
 outfitInput.onchange = () => {
   const id = characterSelect.value;
-  if (chatId && id) saveSceneState(chatId, { outfits: { [id]: outfitInput.value.trim() } }).catch(() => {});
+  if (chatId && id) saveTypedOutfit(chatId,id,outfitInput.value.trim()).catch(fail);
 };
+// The worker and browser share the same five fields. Keep edits on screen while
+// polling, and merge only changed fields into the latest record for this chat.
+const settingBox = node("details",undefined,"scene-memory"), settingBody = node("div",undefined,"section");
+settingBox.append(node("summary","Scene memory"),settingBody);
+create.append(settingBox);
+const settingNote = node("small");
+settingNote.setAttribute("aria-live","polite");
+settingBody.append(node("small","Details for the target chat. Newer messages and tracker updates take priority. Leave a field blank to forget it."),settingNote);
+const settingInputs = {};
+let settingChat = "", settingBase = {};
+for (const [key,title] of Object.entries(sceneFields)) {
+  const input = label(settingBody,title,node("input"));
+  input.maxLength = 160;
+  input.autocomplete = "off";
+  input.oninput = () => { settingNote.textContent = "Unsaved details for this chat."; };
+  settingInputs[key] = input;
+}
+function changedSettings() {
+  return Object.keys(sceneFields).filter(k => settingInputs[k].value.trim() !== (settingBase[k] || ""));
+}
+function showSceneMemory(id,state,force=false) {
+  if (!force && id === settingChat && (changedSettings().length || settingBody.contains(document.activeElement))) return;
+  const values = sceneDetails(state);
+  if (!force && id === settingChat && JSON.stringify(values) === JSON.stringify(settingBase)) return;
+  settingChat = id;
+  settingBase = values;
+  for (const [k,input] of Object.entries(settingInputs)) {
+    input.disabled = !id;
+    input.value = values[k] || "";
+  }
+  settingNote.textContent = !id ? "Choose a target chat." : Object.keys(values).length ? "Remembered for this chat." : "No scene details yet.";
+}
+async function sceneStorage(id) {
+  const key = "state/" + id;
+  if (serverPending[key] !== undefined) await flushServer();
+  if (serverPending[key] !== undefined) throw Error("Could not sync this chat. Check the connection and try again.");
+  const shared = serverStore && await serverStore.get();
+  if (serverStore && !shared) throw Error("Marinara storage is unavailable.");
+  return shared;
+}
+async function latestSceneRecord(id) {
+  const shared=await sceneStorage(id);
+  return shared ? shared["state/"+id] || {} : await sceneState(id);
+}
+async function writeSceneRecord(id,next) {
+  if (serverStore) await serverStore.patch({["state/" + id]:next});
+  await cacheSceneRecord(id,next);
+}
+async function cacheSceneRecord(id,next) {
+  const key = "state/" + id;
+  if (serverData) serverData[key] = copyOf(next);
+  await localStore("settings","put",key,next);
+}
+async function editSceneMemory(reload) {
+  const id = chatId;
+  if (!id || settingChat !== id) throw Error("Select a chat first.");
+  const changed = changedSettings();
+  if (!reload && !changed.length) { settingNote.textContent = "No changes to save."; return; }
+  if (reload && changed.length && !window.confirm("Discard unsaved scene details and reload this chat?")) return;
+  const current = await latestSceneRecord(id);
+  if (id !== chatId) return;
+  const latest = sceneDetails(current);
+  const conflict = changed.find(k => latest[k] !== settingBase[k] && latest[k] !== settingInputs[k].value.trim());
+  if (!reload && conflict) {
+    settingNote.textContent = sceneFields[conflict] + " changed elsewhere. Reload to see the latest details before editing.";
+    return;
+  }
+  const next = {...current};
+  if (!reload) {
+    for (const k of changed) next[k] = settingInputs[k].value.trim();
+    await writeSceneRecord(id,next);
+    logStep("Scene details saved for " + shortChat(id));
+  } else await cacheSceneRecord(id,next);
+  if (id !== chatId) return;
+  showSceneMemory(id,next,true);
+  settingNote.textContent = reload ? "Scene details reloaded." : "Scene details saved.";
+}
+const settingActions = node("div",undefined,"actions");
+settingBody.append(settingActions);
+for (const [title,reload] of [["Save scene details",false],["Reload scene details",true]]) {
+  button(settingActions,title,async () => {
+    try { await editSceneMemory(reload); }
+    catch (e) { settingNote.textContent = "Could not update scene details. " + e.message; throw e; }
+  });
+}
 async function paintState() {
-  const state = await sceneState(chatId);
+  const selected = chatId, state = await sceneState(selected);
+  if (selected !== chatId) return;
+  showSceneMemory(selected,state);
   const id = characterSelect.value;
   outfitInput.value = (id && state.outfits?.[id]) || "";
   outfitInput.disabled = !id;
@@ -4685,12 +5960,15 @@ create.append(stateControls);
 button(stateControls, "Save outfit now", async () => {
   const id = characterSelect.value;
   if (!chatId || !id) throw Error("Select a chat and character first.");
-  await saveSceneState(chatId, { outfits: { [id]: outfitInput.value.trim() } });
+  await saveTypedOutfit(chatId,id,outfitInput.value.trim());
   note("Outfit saved for this chat. Drafts, sets and contextual photos start from it.");
 });
 button(stateControls, "Reset outfits and mood", async () => {
   if (!chatId) throw Error("Select a chat first.");
-  await store("settings", "put", "state/" + chatId, { outfits: {}, mood: null });
+  const selected = chatId, state = await latestSceneRecord(selected);
+  const cleared = { ...state, outfits: {}, outfitKeys: {}, mood: null };
+  delete cleared.outfitHistory;
+  await writeSceneRecord(selected,cleared);
   await paintState();
   note("Outfits and mood cleared for this chat.");
 });
@@ -4761,9 +6039,14 @@ button(create, "Send dare (1 text call + 3 paid images)", async () => {
   const c = cards.find((x) => x.id === characterSelect.value);
   const dare = dareInput.value.trim();
   if (!chatId || !c || !dare) throw Error("Choose a character and type a dare.");
+  const shared = serverStore && await serverStore.get();
+  // On the server, Roleplay and Game sets attach to her newest reply. Find it before posting the
+  // dare: afterwards the newest message is the dare itself, which isn’t a reply (before server.34).
+  const replyId = shared?.serverRuntime?.enabled ? await setReplyFor(chatId, true) : undefined;
   try { await host("/chats/" + enc(chatId) + "/messages", "POST", { role: "user", content: dare, extra: { chromaLikenessDare: true } }); refreshChatView(chatId); }
   catch (e) { note("Could not post your dare to the chat (" + e.message + "); she will still answer it."); }
   dareInput.value = "";
+  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, null, { count: 3, dare, replyId }); return; }
   await makeSet(chatId, c, null, 3, "", dare);
 });
 // ---------- Wardrobe: a thumbnail per outfit, and a folder for each ----------
@@ -4818,14 +6101,44 @@ function outfitButton(parent, title, fn, tip = "") {
   parent.append(b);
   return b;
 }
+// Queue one scene on the Docker worker (latest reply in Roleplay/Game). Extra fields
+// such as outfitKey travel with the request.
+async function queueServerScene(shared, id, c, scene, extra = {}) {
+  const permission = picturePermission(shared, id);
+  if (!permission) return false;
+  let replyId, action;
+  if (await chatArena(id) !== "conversation") {
+    const latest = (await recentTurns(id)).at(-1);
+    const e = checkPhotoReply(latest);
+    if (!latest.content?.trim()) throw Error("Wait for a completed reply.");
+    if (isPictured(e)) action = "append";
+    replyId = latest.id;
+  }
+  if (chatId !== id) throw Error("Chat changed. Try again.");
+  const req = { id: uid(), kind: "scene", scene: scene.slice(0, 1800), characterIds: [c.id], ...permission, at: Date.now(), ...(action ? { action } : {}), ...(replyId ? { replyId } : {}), ...extra };
+  await serverStore.patch({ ["serverManual/" + id]: req });
+  dockerProgress(id, "📷 Photo queued…", 30000);
+  logStep("Docker · scene request queued" + (extra.outfitKey ? " (saved outfit)" : ""));
+  serverModeLine.textContent = "Scene request queued on server.";
+  return true;
+}
 async function pictureOutfit(id, item) {
   const c = cards.find((x) => x.id === id);
   if (!chatId || !c) throw Error("Select a chat with this character first.");
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) {
+    if (shared.serverWorkerStatus?.sceneFollow !== 1) throw Error("Update the Docker worker to 0.8.0 or later to picture a saved outfit on the server.");
+    await saveSceneState(chatId, { outfits: { [id]: item.outfit }, outfitKeys: { [id]: item.key } });
+    await flushServer();
+    const queued = await queueServerScene(shared, chatId, c, c.name + " standing full-length, showing off the whole outfit: " + item.outfit, { outfitKey: item.key });
+    return queued ? "Queued on the server: " + c.name + " in " + (item.title || "the outfit") + " (1 text + 1 image call)." : "Not queued.";
+  }
   const ref = await cardReference(id);
   await saveSceneState(chatId, { outfits: { [id]: item.outfit }, outfitKeys: { [id]: item.key } });
   const ctx = await pictureContext(chatId, [c]);
   const scene = composeScene(c.name + " standing full-length, showing off the whole outfit: " + item.outfit, "full-body photo", ctx);
-  const outfitRef = item.picture ? { blob: await getPicture(item.picture), title: item.title || "the outfit", notes: item.notes || [] } : null;
+  const singleInput=imageProvider()==="spicyapi"&&spicyEditProfile(savedModel(true))?.refs===1;
+  const outfitRef = item.picture||singleInput ? {blob:singleInput?null:await getPicture(item.picture),description:item.outfit,title:item.title||"the outfit",notes:item.notes||[]} : null;
   const result = await render(ref ? scene : await withIdentity(c, null, scene), ref?.blob, "3:4", undefined, undefined, traitsForEdit(ref), null, false,
     (item.title || "Outfit") + ": full-length photo", outfitRef, ref?.extras?.map((e) => e.blob), id);
   await deliver(chatId, c.owner || c.id, [result], [id], [false]);
@@ -4970,7 +6283,7 @@ button(create, "Draft from recent chat (1 text call)", async () => {
           content: JSON.stringify({
             pictured: people.map((p) => p.name),
             localTime: localTime(),
-            currentOutfits: outfitsByName(state, people),
+            rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, people),
             marinaraTrackers: await trackerSnapshot(chatId).catch(() => undefined),
             previousPictureScene:previousScene||"",
             appearance: config.appearanceMode === "guess" ? "" : c.appearance,
@@ -5008,6 +6321,8 @@ function appearanceCardText(c) {
 }
 async function appearanceFor(c) {
   if (!c) return "";
+  const pinned = (await store("settings","get","characterMemory/" + c.id))?.appearance;
+  if (!c.group && typeof pinned === "string" && pinned.trim().length >= 4 && pinned.length <= 600 && !mentionsMinor(pinned)) return pinned.trim();
   if (config.appearanceMode !== "guess") {
     const explicit = String(c.appearance || "").trim();
     if (explicit) {
@@ -5109,15 +6424,39 @@ async function withIdentity(c, ref, scene) {
   const appearance = await appearanceFor(c);
   return [!scene.includes(c.name) && c.name, appearance && !scene.includes(appearance) && appearance, scene].filter(Boolean).join(". ");
 }
-button(create, "Generate and post (1 paid call)", async () => {
+const generateAndPostButton = button(create, "Generate and post (1 paid call)", async () => {
   const id = chatId,
     c = cards.find((c) => c.id === characterSelect.value);
   if (!id || !c) throw Error("Select a character first.");
   if (!prompt.value.trim())
     throw Error("Enter a scene or reuse a gallery prompt.");
+  if(/^\/?retry$/i.test(prompt.value.trim()))return queuePortrait();
   const key = sceneKey(c);
   const scene = prompt.value.trim();
   const other=cards.find(x=>x.id===companion.value);
+  const shared=serverStore&&await serverStore.get();
+  if(shared?.serverRuntime?.enabled){
+    const permission=picturePermission(shared,id);
+    if(!permission)return;
+    if(scene.length>1800)throw Error("Keep the server scene request within 1800 characters.");
+    const key="serverManual/"+id;
+    let replyId,action;
+    if(await chatArena(id)!=="conversation"){
+      const latest=(await recentTurns(id)).at(-1);
+      const extra=checkPhotoReply(latest);
+      if(!latest.content?.trim())throw Error("Wait for a completed reply.");
+      if(isPictured(extra))action="append";
+      replyId=latest.id;
+    }
+    if(chatId!==id)throw Error("Chat changed. Select the scene again.");
+    const req={id:uid(),kind:"scene",scene,characterIds:[c.id,other?.id].filter(Boolean),...permission,at:Date.now(),...(action?{action}:{}),...(replyId?{replyId}:{})};
+    await serverStore.patch({[key]:req});
+    dockerProgress(id,"📷 Photo queued…",30000);
+    logStep("Docker · scene request queued");
+    serverModeLine.textContent="Scene request queued on server.";
+    note("Queued on the server (one text planning call and at most one image call). You can close this browser.");
+    return;
+  }
   const { ref, pair } = await castFor(c, other);
   const ctx = await pictureContext(id, [c, other].filter(Boolean));
   note(ref ? "Editing with the hearted reference…" : "Generating with " + savedModel(false) + "…");
@@ -5133,12 +6472,57 @@ button(create, "Generate and post (1 paid call)", async () => {
   if (id === chatId) await refreshRows();
 });
 // Photo sets: one escalating sequence, same person, same place, posted together.
+// One control for both runtimes: with server mode on, the set is queued on the
+// Docker worker (any chat type, 2–4 photos, planned in one writer call).
 const setSize = label(create, "Photo set size", node("select"));
-options(setSize, [["3", "3 photos"], ["4", "4 photos"]]);
-button(create, "Generate a photo set (1 text call + 3–4 paid calls)", async () => {
-  const c = cards.find((c) => c.id === characterSelect.value);
+options(setSize, [["2", "2 photos"], ["3", "3 photos"], ["4", "4 photos"]]);
+setSize.value = "3";
+const setShots = label(create, "Photo set shots (optional): one per line, 2–4 lines; leave empty to plan from the scene above or the chat", node("textarea"));
+setShots.rows = 3;
+setShots.placeholder = "Standing outside a café, smiling at the camera\nSitting by the window holding a coffee\nWalking down the street with her coffee";
+function setRequest() {
+  const scenes = setShots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  if (scenes.length && (scenes.length < 2 || scenes.length > 4 || scenes.some((x) => x.length > 600))) throw Error("Enter 2–4 shots, one per line, up to 600 characters each, or leave the shots empty.");
+  const premise = prompt.value.trim();
+  if (premise.length > 1800) throw Error("Keep the scene within 1800 characters.");
+  return { scenes, count: scenes.length || Number(setSize.value) || 3, premise: /^\/?retry$/i.test(premise) ? "" : premise };
+}
+// The reply a Roleplay or Game set attaches to (Conversation sets post their own message).
+// A dare skips your own newest messages, so it lands on her latest reply, even one that
+// already has a picture (the worker adds set photos to it).
+async function setReplyFor(id, dare = false) {
+  if (await chatArena(id) === "conversation") return undefined;
+  const turns = await recentTurns(id);
+  const latest = dare ? turns.findLast((m) => isReply(m)) : turns.at(-1);
+  if (dare && !latest) throw Error("Wait for her first reply before sending a dare in this chat.");
+  checkPhotoReply(latest);
+  if (!latest.content?.trim()) throw Error("Wait for a completed reply.");
+  return latest.id;
+}
+async function queueServerSet(shared, id, c, other, { scenes = [], count, premise = "", dare = "", replyId: given }) {
+  if (shared.serverWorkerStatus?.photoSets !== 2) throw Error("Update the Docker worker to 0.7.0 or later for photo sets on the server (Unraid: run the update command, then reload this tab).");
+  const permission = picturePermission(shared, id);
+  if (!permission) return false;
+  const replyId = given !== undefined ? given : await setReplyFor(id, !!dare);
+  if (chatId !== id) throw Error("Chat changed. Select the scene again.");
+  const req = { id: uid(), kind: "set", characterIds: [c.id, other?.id].filter(Boolean), ...permission, at: Date.now(),
+    ...(scenes.length ? { scenes } : { count }), ...(premise ? { premise } : {}), ...(dare ? { dare: dare.slice(0, 300) } : {}), ...(replyId ? { replyId } : {}) };
+  await serverStore.patch({ ["serverManual/" + id]: req });
+  const n = scenes.length || count;
+  dockerProgress(id, "📷 Planning a " + n + "-photo set…", 60000);
+  logStep("Docker · " + n + "-photo set queued" + (dare ? " (dare)" : ""));
+  serverModeLine.textContent = "Photo set queued on server.";
+  note("Set queued on the server: 1 writing call plans all " + n + " photos, then 1 image call each. You can close this browser.");
+  return true;
+}
+const setButton = button(create, "Generate a photo set (1 text call + 2–4 paid images)", async () => {
+  const c = cards.find((c) => c.id === characterSelect.value), other = cards.find((x) => x.id === companion.value);
   if (!chatId || !c) throw Error("Select a chat and character first.");
-  await makeSet(chatId, c, cards.find((x) => x.id === companion.value), Number(setSize.value) || 3, prompt.value.trim());
+  const wanted = setRequest();
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled) { await queueServerSet(shared, chatId, c, other, wanted); return; }
+  const premise = [wanted.premise, wanted.scenes.length ? "Shots, in order: " + wanted.scenes.map((x, i) => (i + 1) + ") " + x).join(" ") : ""].filter(Boolean).join(" ");
+  await makeSet(chatId, c, other, wanted.count, premise);
 });
 // One escalating set, used by the button, by dares and by contextual mode.
 async function makeSet(id, c, other, count, premise = "", dare = "") {
@@ -5150,7 +6534,7 @@ async function makeSet(id, c, other, count, premise = "", dare = "") {
   note("Planning a " + count + "-photo set…");
   const plan = replyJson(await chatCompletion({ brief: modelBrief(ctx), model: modelFor("writer"), max_tokens: 2000, messages: [
     { role: "system", content: 'Plan a set of ' + count + (ctx.arena === "conversation" ? ' photos sent one after another in this moment.' : ' pictures that follow this story moment as it unfolds, like frames of one scene.') + (dare ? ' The set answers this dare, playfully and fully within the tone: "' + dare.slice(0, 300) + '". Add "caption": one short line she sends with the set, in her voice.' : '') + ' Return JSON only: {"shots":[{"scene":"<self-contained picture prompt>","shot":"<shot type>"}],"framing":"portrait|landscape|square",' + stateContract + '}. Same people, same place and lighting throughout. The set builds: each photo is a little bolder than the last (pose, framing, how much the outfit reveals), ending on the strongest image the tone allows. Repeat the location and outfit details in every scene so each stands alone. ' + wardrobeRule + ' Report the outfits as they are after the last photo. Do not describe face or hair.' + styleGuide(ctx) + ' Tone: ' + heatRule(state.mood) },
-    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, currentOutfits: outfitsByName(state, people), marinaraTrackers: await trackerSnapshot(id).catch(() => undefined), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
+    { role: "user", content: JSON.stringify({ pictured: people.map((p) => p.name), localTime: localTime(), premise, dare: dare || undefined, rememberedScene: sceneDetails(state), currentOutfits: outfitsByName(state, people), marinaraTrackers: await trackerSnapshot(id).catch(() => undefined), appearance: config.appearanceMode === "guess" ? "" : c.appearance, recentChat: turns }) },
   ] }));
   const shots = (Array.isArray(plan?.shots) ? plan.shots : []).filter((s) => typeof s?.scene === "string" && s.scene.trim()).slice(0, count);
   if (shots.length < 2) throw Error("The writing model did not return a usable photo set. Try again or choose another writer.");
@@ -5184,6 +6568,282 @@ const extraHearts = node("div", undefined, "actions extra-hearts");
 const refPlanLine = node("small");
 gallery.append(extraHearts, refPlanLine);
 gallery.append(node("small","The reference pictures, appearance notes and likeness ratings travel in Marinara character card exports."));
+// Native first portraits are gallery candidates. Review is a separate card edit.
+const portraitControls = node("div",undefined,"actions");
+gallery.append(portraitControls);
+button(portraitControls,"Retry first appearance",queuePortrait);
+const undoPortraitButton=button(portraitControls,"Restore previous heart",restorePortrait);
+const portraitInfo=node("small"),portraitImage=node("img");
+portraitImage.style.cssText="max-width:210px;max-height:240px;object-fit:contain";
+portraitImage.alt="Latest first portrait candidate";
+gallery.append(portraitInfo,portraitImage);
+const usePortraitButton=button(gallery,"Use this look as the new heart",acceptPortrait);
+portraitImage.hidden=usePortraitButton.hidden=undoPortraitButton.hidden=true;
+gallery.append(node("small","Retry or /retry in the scene field makes one new solo portrait on the server. Review it here before changing the heart. The image stays in the chat gallery."));
+let displayedHeart=null;
+function showPortrait(shared){
+  const candidate=shared?.["serverPortrait/"+chatId], req=shared?.["serverManual/"+chatId];
+  const current=displayedHeart?.person===characterSelect.value?displayedHeart:null;
+  const path=candidate?.person===characterSelect.value&&candidate.path!==current?.url&&imgPath(candidate.path);
+  const stale=path&&current&&candidate.anchorRevision!==current.revision;
+  const pending=req?.kind==="retry"&&req.revision===shared.serverRuntime?.revision&&!req.receipt&&req.characterIds?.[0]===characterSelect.value;
+  portraitInfo.textContent=pending?"Portrait queued. Your current look stays active.":stale?"Heart changed. Retry for the current look.":path?"Latest retry · review before accepting.":"";
+  portraitImage.hidden=!path;
+  usePortraitButton.hidden=!path||!!stale;
+  if(path){
+    if(portraitImage.getAttribute("src")!==path)portraitImage.src=path;
+  }else portraitImage.removeAttribute("src");
+}
+async function portraitProfile(id,row){
+  const [owner,slot]=id.split("~friend~");
+  row ||= await host("/characters/"+enc(owner));
+  if(row.id!==owner||slot&&!pickCard(row).friends.some(f=>f.id===id))throw Error("Character changed. Refresh the chat.");
+  const p=readProfile(row,slot);
+  if(p!=null&&p.version!==1)throw Error("Unsupported likeness profile.");
+  return p||{};
+}
+async function queuePortrait(){
+  const chat=chatId,person=characterSelect.value,c=cards.find(c=>c.id===person);
+  if(!chat||!c||!serverStore)throw Error("Select a chat and character and enable native server monitoring first.");
+  if(c.age&&c.age<18)throw Error("Portrait retry requires an adult character.");
+  const p=await portraitProfile(person),shared=await serverStore.get(),control=shared.serverRuntime;
+  if(!control?.enabled||control.protocol!=="native-v1"||!shared.serverWorkerStatus?.portraitRetry)
+    throw Error("Enable monitoring with the updated native worker to retry a portrait.");
+  if(control.paused)throw Error("Resume server jobs before requesting a portrait.");
+  if(control.scope!=="all"&&!control.chatIds?.includes(chat))throw Error("This chat is outside server scope.");
+  const key="serverManual/"+chat,old=shared[key];
+  if(old?.revision===control.revision&&shared["serverManualResult/"+chat]?.id!==old.id&&Date.now()-old.at<1800000)
+    throw Error("A request for this chat is already queued.");
+  if(!window.confirm("Retry "+c.name+"’s first appearance? This uses one writing call and up to one image call. No chat post or heart change."))return;
+  const req={id:uid(),kind:"retry",confirm:true,revision:control.revision,at:Date.now(),characterIds:[person],anchorRevision:p.anchor?.revision??null};
+  const fresh=await serverStore.get();
+  if(chatId!==chat||characterSelect.value!==person||fresh[key]?.id!==old?.id||fresh.serverRuntime?.revision!==control.revision||fresh.serverRuntime.paused||!fresh.serverRuntime.enabled)
+    throw Error("Selection, queue or worker changed. Review before retrying.");
+  await serverStore.patch({[key]:req});
+  showPortrait({...fresh,[key]:req});
+  logStep("Docker · portrait request queued");
+  note("First portrait queued. You can close the browser and return to Gallery to review.");
+}
+function freshPortraitPatch(profile,image,path,revision){
+  // Arrays replace during Marinara's deep merge. Keep exactly one rollback copy.
+  const prior=profile.anchor,ratings={};
+  for(const [url,v] of Object.entries(profile.ratings||{})){
+    if(v&&v.anchorRevision==null&&imgPath(url))ratings[url]={anchorRevision:prior?.revision||"pre-retry"};
+  }
+  return {version:1,anchor:{...image,url:path,revision},extras:[],
+    learning:{[revision]:{traits:"",features:null,manual:false,freshPortrait:true}},
+    previousLook:prior?[{forRevision:revision,anchor:prior,extras:profile.extras||[]}]:[],
+    ...(Object.keys(ratings).length?{ratings}:{})};
+}
+async function verifyPortraitTarget(chat,person,profile){
+  const cast=await chatCast(chat);
+  if(!cast.some(c=>c.id===person)||chatId!==chat||characterSelect.value!==person||
+    JSON.stringify(await portraitProfile(person))!==JSON.stringify(profile))throw Error("Character or learning changed. Refresh before continuing.");
+}
+async function acceptPortrait(){
+  const chat=chatId,person=characterSelect.value,key="serverPortrait/"+chat;
+  const candidate=(await serverStore.get())[key];
+  if(!candidate||candidate.person!==person||!candidate.path||imgPath(candidate.path)!==portraitImage.getAttribute("src")||
+     !portraitImage.complete||!portraitImage.naturalWidth)throw Error("Wait for the current preview or refresh the gallery.");
+  const p=await portraitProfile(person);
+  if((p.anchor?.revision??null)!==candidate.anchorRevision)throw Error("Heart changed since this portrait was requested. Retry again to start from here.");
+  const row=(await host("/gallery/"+enc(chat))).find(r=>r.id===candidate.galleryId);
+  if(!row||row.provider!==own||imgPath(row.url)!==candidate.path||(row.chatId&&row.chatId!==chat))throw Error("Portrait no longer matches this gallery.");
+  if(!window.confirm("Use this portrait for "+cards.find(c=>c.id===person)?.name+"? Start fresh notes and ratings, with no extra hearts. Keep the wardrobe and one previous heart for undo."))return;
+  const patch=freshPortraitPatch(p,await portableImage(await getPicture(candidate.path)),candidate.path,uid());
+  if(JSON.stringify((await serverStore.get())[key])!==JSON.stringify(candidate))throw Error("A new portrait arrived. Review it first.");
+  await verifyPortraitTarget(chat,person,p);
+  await saveProfile(person,patch);
+  await paint();
+  note("Fresh heart saved. New likeness feedback will apply to this look.");
+}
+async function restorePortrait(){
+  const chat=chatId,person=characterSelect.value,p=await portraitProfile(person);
+  const prior=p.previousLook?.[0];
+  if(!prior?.anchor||prior.forRevision!==p.anchor?.revision)throw Error("No previous retry heart for this selection.");
+  unpackProfile({version:1,anchor:prior.anchor,extras:prior.extras});
+  if(!window.confirm("Restore the previous heart, extra references, notes and ratings? The new picture stays in the gallery."))return;
+  await verifyPortraitTarget(chat,person,p);
+  await saveProfile(person,{version:1,anchor:prior.anchor,extras:prior.extras,previousLook:[]});
+  await paint();
+  note("Previous heart restored.");
+}
+// Copy only portable Chroma fields. Never install another card's job records,
+// provider approvals, chat state or general extensions from a card file.
+function transferData(row){
+  const raw=parse(row?.data??row,null),card=raw?.data??raw,ext=card?.extensions;
+  if(!card||typeof card.name!=="string"||!card.name.trim())throw Error("Expected a Marinara character card.");
+  return {name:card.name,version:card.character_version||"",profile:ext?.chromaLikenessProfile,closet:ext?.chromaLikenessCloset||{}};
+}
+function portableFields(value,keys){
+  return Object.fromEntries(keys.filter(k=>Object.hasOwn(value,k)).map(k=>[k,value[k]]));
+}
+function transferImage(image){
+  if(typeof image?.bytes!=="string"||image.bytes.length>4*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(image.bytes)||
+     !/^image\/(png|jpeg|webp)$/i.test(image.mime)||!imgPath(image.url))throw Error("The old reference cannot be used by the native worker.");
+  atob(image.bytes);
+  return {mime:image.mime,bytes:image.bytes,url:imgPath(image.url)};
+}
+function transferPlan(source,target,likeness,wardrobe){
+  const extensions={},details=[];
+  const p=source.profile,t=target.profile;
+  if(likeness&&p!=null&&p.version!==1)throw Error("Unsupported source profile.");
+  if(likeness&&p?.anchor){
+    const a=p.anchor,rev=a.revision;
+    if((t!=null&&t.version!==1)||typeof rev!=="string"||!/^[a-zA-Z0-9_-]{1,128}$/.test(rev)||["constructor","__proto__","prototype"].includes(rev))
+      throw Error("Unsupported likeness profile or revision.");
+    const anchor={...transferImage(a),revision:rev};
+    const same=t?.anchor?.revision===rev&&t.anchor.bytes===a.bytes&&t.anchor.mime===a.mime;
+    if(!same&&(t?.anchor||t?.extras?.length||Object.values(t?.ratings||{}).some(Boolean)||Object.values(t?.learning||{}).some(Boolean)))
+      throw Error("The destination has different learning. Keep it and deselect likeness to copy only missing outfits.");
+    const patch={version:1};
+    if(!same){
+      patch.anchor=anchor;
+      patch.extras=(p.extras||[]).slice(0,2).map(transferImage);
+      details.push("Main heart and "+patch.extras.length+" extra references");
+    }
+    const info=p.learning?.[rev];
+    if(info&&!t?.learning?.[rev]){
+      const fields=portableFields(info,["traits","manual","freshPortrait"]);
+      if(info.features)fields.features=portableFields(info.features,traitKeys);
+      if([fields.traits,...Object.values(fields.features||{})].some(v=>v!=null&&typeof v!=="string")||
+         [fields.manual,fields.freshPortrait].some(v=>v!=null&&typeof v!=="boolean"))
+        throw Error("Invalid appearance notes in source card.");
+      patch.learning={[rev]:fields};
+      details.push("Appearance notes and learned features");
+    }
+    const ratings={};
+    for(const [url,vote] of Object.entries(p.ratings||{})){
+      if(!vote||vote.anchorRevision!=null&&vote.anchorRevision!==rev||!["up","down"].includes(vote.direction)||
+         !Array.isArray(vote.keys)||!imgPath(url)||t?.ratings?.[imgPath(url)]!=null)continue;
+      ratings[imgPath(url)]={direction:vote.direction,keys:vote.keys.filter(k=>traitKeys.includes(k)),anchorRevision:rev};
+    }
+    if(Object.keys(ratings).length){
+      patch.ratings=ratings;
+      details.push(Object.keys(ratings).length+" likeness ratings");
+    }
+    if(Object.keys(patch).length>1)extensions.chromaLikenessProfile=patch;
+  }
+  if(wardrobe){
+    const add={};
+    let kept=0;
+    const normalize=s=>String(s||"").trim().toLowerCase().replace(/\s+/g," ");
+    const outfits=new Set(Object.values(target.closet).map(v=>normalize(v?.outfit)));
+    for(const [key,v] of Object.entries(source.closet)){
+      if(!/^o[a-z0-9]+$/i.test(key)||typeof v?.outfit!=="string"||!v.outfit.trim())continue;
+      if(target.closet[key]!=null||outfits.has(normalize(v.outfit))){kept++;continue;}
+      const item=portableFields(v,["title","outfit","auto","at","notes","prevOutfit","nativeOutfitHistory"]);
+      if([item.title,item.prevOutfit].some(v=>v!=null&&typeof v!=="string")||
+         item.auto!=null&&typeof item.auto!=="boolean"||item.at!=null&&!Number.isFinite(item.at)||
+         item.notes!=null&&(!Array.isArray(item.notes)||item.notes.some(n=>typeof n!=="string"))||
+         item.nativeOutfitHistory!=null&&(!Array.isArray(item.nativeOutfitHistory)||item.nativeOutfitHistory.some(h=>typeof h?.description!=="string"||!Number.isFinite(h.at))))
+        throw Error("Invalid outfit notes or history.");
+      if(item.nativeOutfitHistory)item.nativeOutfitHistory=item.nativeOutfitHistory.map(h=>({description:h.description,at:h.at}));
+      if(v.picture&&imgPath(v.picture)){item.picture=imgPath(v.picture);item.pictureChosen=v.pictureChosen===true;}
+      if(Array.isArray(v.pictures))item.pictures=v.pictures.map(imgPath).filter(Boolean).slice(0,24);
+      if(v.votes)item.votes=Object.fromEntries(Object.entries(v.votes).filter(([k,d])=>imgPath(k)&&["up","down"].includes(d)));
+      const lib=v.nativeOutfitReferences;
+      if(lib!=null){
+        if(lib.version!==1||!Array.isArray(lib.items)||lib.items.length>24)throw Error("Unsupported outfit library.");
+        const ids=new Set(),links=new Set();
+        for(const r of lib.items){
+          const link=JSON.stringify([r?.chatId,r?.galleryId]);
+          if(!r||[r.id,r.chatId,r.galleryId].some(v=>typeof v!=="string"||!v||v.length>512||/[\x00-\x1f]/.test(v))||
+             !["unrated","up","down"].includes(r.rating)||typeof r.note!=="string"||r.note.length>240||
+             r.at!=null&&!Number.isFinite(r.at)||ids.has(r.id)||links.has(link))throw Error("Invalid outfit reference.");
+          ids.add(r.id);links.add(link);
+        }
+        if(lib.preferredId!=null&&!lib.items.some(r=>r.id===lib.preferredId&&r.rating!=="down"))throw Error("Invalid preferred reference.");
+        item.nativeOutfitReferences={version:1,preferredId:lib.preferredId??null,
+          items:lib.items.map(r=>portableFields(r,["id","chatId","galleryId","rating","note","at"]))};
+      }
+      add[key]=item;
+    }
+    if(Object.keys(add).length)extensions.chromaLikenessCloset=add;
+    details.push(Object.keys(add).length+" new outfits, "+kept+" existing outfits skipped");
+  }
+  if(!Object.keys(extensions).length)throw Error("Nothing new to copy. Check the selected fields and whether the old card still contains Chroma learning.");
+  // Imported JSON is untrusted, including nested keys in legacy fields.
+  JSON.stringify(extensions,(key,value)=>{
+    if(["__proto__","constructor","prototype"].includes(key))throw Error("Unsafe card field.");
+    return value;
+  });
+  return {extensions,details};
+}
+async function transferGuard(){
+  if(!serverStore)throw Error("Connect to shared storage before copying learning.");
+  const shared=await serverStore.get();
+  if(shared.serverRuntime?.enabled&&!serverDrained(shared))throw Error("Pause server jobs and wait for the worker to drain before copying learning.");
+  return JSON.stringify([shared.serverRuntime?.revision,shared.serverRuntime?.pauseToken]);
+}
+async function copyCardLearning(){
+  const chat=chatId,to=characterSelect.value,from=sourceCard.value,file=sourceFile.files?.[0];
+  if(!chat||!to||to.includes("~friend~"))throw Error("Select the new main character card in a chat.");
+  if((!file&&!from)||(file&&from))throw Error("Choose either one old card or one exported JSON file.");
+  if(from===to)throw Error("Choose two different cards.");
+  const guard=await transferGuard();
+  const read=async id=>{
+    const row=await host("/characters/"+enc(id));
+    if(row.id!==id)throw Error("Card identity changed.");
+    return transferData(row);
+  };
+  if(file&&file.size>24*1024*1024)throw Error("Choose a card JSON file under 24 MiB.");
+  const source=file?transferData(JSON.parse(await file.text())):await read(from);
+  const target=await read(to);
+  const {extensions,details}=transferPlan(source,target,includeLikeness.checked,includeOutfits.checked);
+  const label=(c,id)=>c.name+" "+c.version+" ["+id+"]";
+  if(!window.confirm("Confirm these are versions of the same character.\nFrom "+label(source,from||file.name)+"\nTo "+label(target,to)+"\n\n"+details.join("\n")+"\n\nThe source stays unchanged. Photo links still point to their original chats. Provider permissions stay separate."))return;
+  const ids=parse((await host("/chats/"+enc(chat))).characterIds,[]);
+  if(chat!==chatId||to!==characterSelect.value||!Array.isArray(ids)||!ids.includes(to)||
+     !file&&JSON.stringify(await read(from))!==JSON.stringify(source)||
+     JSON.stringify(await read(to))!==JSON.stringify(target)||await transferGuard()!==guard)
+    throw Error("Card, chat or worker changed. Review the transfer again.");
+  await host("/characters/"+enc(to),"PATCH",{data:{extensions},skipVersionSnapshot:true,versionSource:"Chroma Likeness"});
+  refCache.delete(to);
+  nativeWardrobeLoaded=null;
+  const after=await read(to);
+  const matches=(actual,patch)=>patch&&typeof patch==="object"&&!Array.isArray(patch)?
+    !!actual&&Object.entries(patch).every(([k,v])=>matches(actual[k],v)):JSON.stringify(actual)===JSON.stringify(patch);
+  if(extensions.chromaLikenessProfile&&!matches(after.profile,extensions.chromaLikenessProfile)||
+     extensions.chromaLikenessCloset&&!matches(after.closet,extensions.chromaLikenessCloset))
+    throw Error("Could not verify the saved learning. Inspect the new card before repeating.");
+  await paint();
+  note("Copied to "+target.name+" · "+details.join(" · ")+". Refresh the wardrobe list before editing.");
+}
+const transferBox=section("Transfer learning to a new card");
+transferBox.append(node("small","Select the new card in the chat above. Pause server jobs before copying. Search for the old version in Marinara or open an earlier character JSON export with Chroma learning."));
+const sourceSearch=label(transferBox,"Old character name",node("input"));
+const sourceCard=label(transferBox,"Copy from",node("select"));
+const searchActions=node("div",undefined,"actions");
+transferBox.append(searchActions);
+let sourceOffset=0,sourceQuery="";
+async function findSourceCards(next=false){
+  const query=sourceSearch.value.trim();
+  const offset=next&&sourceQuery===query?sourceOffset:0;
+  const page=await host("/characters?limit=20&offset="+offset+"&search="+enc(query));
+  const items=Array.isArray(page)?page:page.items;
+  if(!Array.isArray(items))throw Error("Unexpected Marinara character list.");
+  sourceOffset=offset+items.length;
+  sourceQuery=query;
+  nextSourcePage.disabled=!page.hasMore;
+  const choices=items.filter(r=>r.id&&r.id!==characterSelect.value).map(r=>{
+    const card=transferData(r);
+    return [r.id,card.name+" "+card.version+" · "+r.id];
+  });
+  options(sourceCard,[["",choices.length?"Choose an old card":"No other cards on this page"],...choices]);
+}
+button(searchActions,"Search Marinara",()=>findSourceCards());
+const nextSourcePage=button(searchActions,"Next page",()=>findSourceCards(true));
+nextSourcePage.disabled=true;
+const sourceFile=label(transferBox,"Or use a saved character JSON file",node("input"));
+sourceFile.type="file";
+sourceFile.accept=".json,application/json";
+sourceFile.onchange=()=>{sourceCard.value="";};
+sourceCard.onchange=()=>{sourceFile.value="";};
+const includeLikeness=label(transferBox,"Heart, extra references, notes and ratings",node("input"));
+const includeOutfits=label(transferBox,"Missing outfits, history and photo ratings",node("input"));
+for(const input of [includeLikeness,includeOutfits]){input.type="checkbox";input.checked=true;}
+button(transferBox,"Review and copy learning",copyCardLearning);
 const traitsInput = label(gallery, "Appearance · from the hearted photo, used in every picture (likeness ratings refine it)", node("textarea"));
 traitsInput.maxLength = 450;
 traitsInput.placeholder = "Face shape, hair color and cut, distinguishing features, build";
@@ -5204,7 +6864,7 @@ button(galleryControls, "Refresh", async () => {
 });
 button(galleryControls, "Clear heart and learning", async () => {
   if (!characterSelect.value) throw Error("Choose a character first.");
-  await saveProfile(characterSelect.value, {version:1, anchor:null, learning:null, ratings:null, extras:null});
+  await saveProfile(characterSelect.value, {version:1, anchor:null, learning:null, ratings:null, extras:null, previousLook:null});
   await paint();
   note("Cleared the reference and learning from this card.");
 });
@@ -5583,7 +7243,9 @@ async function savePicInfo(row, values, who) {
   // Keep the other places that show this picture in step.
   const ids = [...new Set([who, targetFor(row)].filter(Boolean))];
   if (info.caption) for (const id of ids) {
-    for (const table of ["photos/", "album/"]) {
+    // The worker can file a new photo while this editor is open. In server mode
+    // keep the caption in picinfo instead of replacing the worker’s whole list.
+    for (const table of serverData?.serverRuntime?.enabled ? ["album/"] : ["photos/", "album/"]) {
       const list = await store("settings", "get", table + id).catch(() => null);
       if (Array.isArray(list) && list.some((x) => x.path === path)) await store("settings", "put", table + id, list.map((x) => x.path === path ? { ...x, caption: info.caption } : x));
     }
@@ -5732,13 +7394,39 @@ async function openRedo(row, who = "") {
   text.rows = 6;
   text.value = cleanCaption((await picInfo(row)).fields?.prompt ?? row.prompt) || "";
   const actions = node("div", undefined, "actions");
-  outfitButton(actions, "↻ Redo (1 paid image)", async () => {
+  const nativeRedo=(await serverStore?.get())?.serverRuntime?.enabled;
+  if(nativeRedo){
+    const submit=async action=>{
+      const scene=text.value.trim(),id=current.chatId||chatId;
+      if(!scene||scene.length>1800)throw Error("Enter a scene of 1–1800 characters.");
+      if(id!==chatId)throw Error("Open this picture’s chat first.");
+      const path=imgPath(current.url);
+      const messages=await host("/chats/"+enc(id)+"/messages?limit=100");
+      for(const m of messages){
+        const e=parse(m.extra,{})||{};
+        const index=e.attachments?.findIndex(a=>a.type==="image"&&a.url===path);
+        if(!(index>=0))continue;
+        checkPhotoReply(m);
+        const a=e.attachments[index];
+        if(!e.chromaLikeness||!a.galleryId||!a.prompt||(!a.chromaServerJob&&a.name!=="Character picture"))continue;
+        if(action==="replace"&&!window.confirm("Replace this picture in the chat? The original stays in Gallery."))return "Cancelled.";
+        const target={index,url:a.url,galleryId:a.galleryId};
+        const ok=await queueReplyAction(id,await serverStore.get(),{kind:"variation",action,target,replyId:m.id,editedScene:scene,confirm:action==="replace"});
+        return ok?"Queued on the server. You may close this window.":"Cancelled.";
+      }
+      throw Error("No matching Chroma attachment in the last 100 messages. Use Generate a picture for a new scene.");
+    };
+    outfitButton(actions,"Regenerate · keep both",()=>submit("regenerate"));
+    outfitButton(actions,"Replace in chat…",()=>submit("replace"));
+  }
+  outfitButton(actions, nativeRedo?"Browser redo (1 paid image)":"↻ Redo (1 paid image)", async () => {
+    if(nativeRedo&&!window.confirm("Use the original browser tool with browser keys? This bypasses the Docker queue and its spending limits. It may replace the picture or post a new copy."))return "Cancelled.";
     const done = await redoPicture(current, text.value.trim(), who);
     current = done.row;
     img.src = done.path;
     return done.msg;
   });
-  body.append(actions, node("small", "Uses the hearted references and the outfit she is wearing. The new picture takes the old one’s place in the chat; the old one stays in the Gallery."));
+  body.append(actions, node("small", nativeRedo?"Uses the saved cast and your edited scene. One text call and up to one image call. Originals stay in Gallery.":"Uses the hearted references and the outfit she is wearing. The new picture takes the old one’s place in the chat; the old one stays in the Gallery."));
   mirrorOut = outfitOut;
   outfitOut.textContent = "";
   body.append(outfitOut);
@@ -5822,7 +7510,10 @@ async function chatCast(id) {
 async function selectChat(id) {
   const previous = id === chatId ? characterSelect.value : "";
   if(chatId!==id){companion.value="";prompt.value="";draftShot="";draftFraming="";}
+  if (chatId !== id) clearMemory();
   chatId = id;
+  showPhotoRecovery(serverData);
+  if (!id) showSceneMemory("",{},true);
   chatSelect.value = id;
   cards = [];
   rows = [];
@@ -5897,6 +7588,278 @@ function targetFor(row) {
   return refs.characterIds[0];
 }
 const traitKeys = ["face", "eyes", "nose", "hair", "skin", "build"];
+// Character memory reads a snapshot only while expanded. Buttons capture the
+// chat, person and card revision that the user actually reviewed.
+let memoryTarget = null, memoryRequest = 0;
+function clearMemory() {
+  memoryTarget = null;
+  memoryRequest++;
+  memoryPanel.replaceChildren(node("small","Choose a target chat and character above."));
+}
+function appearanceHistory(history, before, after) {
+  const items = Array.isArray(history) ? history : [];
+  const previous = typeof before === "string" && before.trim() && before !== after
+    ? [{text:before.slice(0,600),at:Date.now()}] : [];
+  return [...previous,...items.filter(h => typeof h?.text === "string" && h.text !== before && h.text !== after)].slice(0,5);
+}
+function memoryImage(entry, alt) {
+  if (!entry || typeof entry.bytes !== "string" || entry.bytes.length > 4*1024*1024 ||
+      !/^image\/(png|jpeg|webp|gif|avif)$/i.test(entry.mime)) return node("span","No photo");
+  const img = node("img");
+  img.alt = alt;
+  img.src = "data:" + entry.mime + ";base64," + entry.bytes;
+  return img;
+}
+async function loadMemory(tab="Appearance", message="") {
+  const chat=chatId, id=characterSelect.value, c=cards.find(x=>x.id===id);
+  if (!chat || !c) { clearMemory(); return; }
+  const request=++memoryRequest;
+  memoryTarget=chat+"/"+id;
+  const current=()=>request===memoryRequest && chatId===chat && characterSelect.value===id;
+  const key="characterMemory/"+id;
+  memoryPanel.replaceChildren(node("small","Reading character memory…"));
+  try {
+    const [row,shared]=await Promise.all([host("/characters/"+enc(c.owner || id)),sceneStorage(chat)]);
+    const profile=await portraitProfile(id,row), closet=await readCloset(id,row);
+    const state=shared ? shared["state/"+chat] || {} : await sceneState(chat);
+    const prefs=(shared ? shared[key] : await store("settings","get",key)) || {};
+    if (!current()) return;
+    const ref=profile.anchor ? unpackProfile(profile) : null;
+    const root=pickCard(row), card=c.owner ? root.friends.find(f=>f.id===id) : root;
+    const ready=!shared?.serverRuntime?.enabled || !!shared.serverWorkerStatus?.characterMemory;
+    const status=node("small",message,"memory-status");
+    status.setAttribute("role","status");
+    const hero=node("div",undefined,"memory-hero"), summary=node("div");
+    const avatar=ref ? memoryImage(profile.anchor,"Current main heart") : node("span",c.name.slice(0,1).toUpperCase());
+    const votes=Object.values(ref?.votes || {});
+    const outfit=state.outfits?.[id];
+    summary.append(node("strong",c.name),node("small",ref ? "♥ Main heart · "+ref.extras.length+" extra · "+votes.length+" rated" :
+      prefs.appearance ? "Pinned appearance" : "No main heart"),node("div",outfit || "No outfit in this chat","memory-current"));
+    hero.append(avatar,summary);
+    const tabs=node("div",undefined,"memory-nav"), actions=node("div",undefined,"actions");
+    tabs.setAttribute("role","group");
+    tabs.setAttribute("aria-label","Character memory views");
+    const panes={}, nav={};
+    function select(name) {
+      tab=name;
+      for (const k of Object.keys(panes)) {
+        panes[k].hidden=k!==name;
+        nav[k].setAttribute("aria-pressed",String(k===name));
+      }
+    }
+    for (const name of ["Appearance","References","Outfits"]) {
+      panes[name]=node("div",undefined,"memory-pane");
+      nav[name]=button(tabs,name,()=>{
+        if (name!==tab && notes.value!==original) {
+          if (!window.confirm("Discard unsaved appearance edits?")) return;
+          notes.value=original;
+        }
+        select(name);
+      });
+    }
+    const changed=()=>Error("Memory changed elsewhere. Refresh memory and review before saving.");
+    function control(parent,title,fn) {
+      return button(parent,title,async()=>{
+        if (!current()) return;
+        try { await fn(); }
+        catch(e) { if(current())status.textContent=e.message; }
+      });
+    }
+    async function savePrefs(changes) {
+      const fresh=await sceneStorage(chat);
+      if (fresh?.serverRuntime?.enabled && !fresh.serverWorkerStatus?.characterMemory)
+        throw Error("Update Docker to worker 0.13.0 and wait for its status.");
+      const latest=(fresh ? fresh[key] : await store("settings","get",key)) || {};
+      if (!current() || Object.keys(changes).some(k=>JSON.stringify(latest[k])!==JSON.stringify(prefs[k]))) throw changed();
+      const next={...latest,...changes};
+      if (serverStore) await serverStore.patch({[key]:next});
+      if (serverData) serverData[key]=copyOf(next);
+      await localStore("settings","put",key,next);
+    }
+    async function cardEdit(patch,notice) {
+      await verifyPortraitTarget(chat,id,profile);
+      if (!current()) throw changed();
+      await saveProfile(id,patch);
+      await paint();
+      await loadMemory(tab,notice);
+    }
+    const common={chat,id,c,profile,ref,prefs,current,control,changed,savePrefs,ready};
+    const {notes,original}=await memoryAppearance({...common,card,shared,status,look:panes.Appearance});
+    memoryReferences({...common,cardEdit,refs:panes.References});
+    memoryOutfits({...common,state,closet,outfit,wear:panes.Outfits});
+    control(actions,"Refresh memory",async()=>{
+      if (notes.value!==original && !window.confirm("Discard unsaved appearance edits?")) return;
+      await loadMemory(tab,"Memory refreshed.");
+    });
+    if (!ready) actions.append(node("small","Update Docker to worker 0.13.0 for pinned looks, outfit history and scene controls."));
+    if (!current()) return;
+    select(tab);
+    memoryPanel.replaceChildren(hero,tabs,status,...Object.values(panes),actions);
+  } catch(e) {
+    if (!current()) return;
+    memoryPanel.replaceChildren(node("small","Could not read memory. "+e.message));
+    button(memoryPanel,"Try again",()=>loadMemory(tab));
+  }
+}
+
+async function memoryAppearance({chat,id,card,profile,ref,prefs,shared,ready,current,control,changed,savePrefs,status,look}) {
+  const info=profile.learning?.[ref?.revision];
+  const original=ref ? ref.traits : prefs.appearance || "";
+  const notes=label(look,ref ? "Appearance notes for this heart" : "Pinned appearance across chats",node("textarea"));
+  notes.rows=3;
+  notes.maxLength=ref ? 450 : 600;
+  notes.value=original;
+  notes.placeholder="Hair, eyes, build and distinguishing features";
+  look.append(node("small",ref ? "Saved on the character card. Edits apply to this heart across chats." :
+    "Used until you heart a photo. Leave blank to use automatic appearance again."));
+  const saveLook=control(look,ref ? "Save heart notes" : "Save pinned look",async()=>{
+    const text=notes.value.trim();
+    if (text===original) { status.textContent="No changes to save."; return; }
+    if (text.length>notes.maxLength || (!ref && text && (text.length<4 || mentionsMinor(text))))
+      throw Error("Use an adult character description of 4–600 characters.");
+    if (ref) {
+      await verifyPortraitTarget(chat,id,profile);
+      if (!current()) throw changed();
+      refCache.delete(id);
+      await updateReference(id,ref,r=>({...r,traits:text,manual:true}));
+      await autoShare(id);
+      await paint();
+    } else {
+      if ((await portraitProfile(id)).anchor) throw changed();
+      await savePrefs({appearance:text,history:appearanceHistory(prefs.history,original,text)});
+    }
+    await loadMemory("Appearance","Appearance saved.");
+  });
+  saveLook.disabled=!ref && (!ready || card.group);
+  const history=ref ? info?.history : prefs.history;
+  const past=Array.isArray(history) ? history.filter(h=>typeof h?.text==="string").slice(0,5) : [];
+  const sources=[["Character card",card.appearance],["Pinned look",prefs.appearance]];
+  for (const [revision,record] of Object.entries(profile.learning||{}).reverse()) {
+    if (revision!==ref?.revision && record?.traits) sources.push(["Previous heart",record.traits]);
+    if (sources.length===7) break;
+  }
+  for (const [prefix,title] of [["nativeLook/card/","Docker extraction"],["nativeLook/guess/","Docker impression"],
+    ["appearanceExtract/","Browser extraction"],["appearanceGuess/","Browser impression"]]) {
+    const item=shared ? shared[prefix+id] : await store("settings","get",prefix+id);
+    if (item?.text) sources.push([title,item.text]);
+  }
+  const seen=new Set([original]);
+  const list=node("details");
+  list.append(node("summary","Appearance history and sources"));
+  const choices=[...past.map(h=>["Previous · "+new Date(h.at).toLocaleDateString(),h.text]),...sources];
+  for (const [title,text] of choices) {
+    if (typeof text!=="string" || !text.trim() || seen.has(text)) continue;
+    seen.add(text);
+    const row=node("div",undefined,"memory-row");
+    row.append(node("small",title),node("div",text.slice(0,600)));
+    control(row,"Use in editor",()=>{
+      notes.value=text.slice(0,notes.maxLength);
+      status.textContent="Review the text and save to apply it.";
+      notes.focus();
+    });
+    list.append(row);
+  }
+  if (list.childElementCount===1) list.append(node("small","Previous descriptions appear here after you edit this look."));
+  look.append(list);
+  return {notes,original};
+}
+
+function memoryReferences({id,c,profile,ref,current,control,cardEdit,refs}) {
+  if (ref) {
+    const strip=node("div",undefined,"memory-strip");
+    const photos=[profile.anchor,...ref.extras.map(e=>profile.extras.find(x=>x?.url===e.url))];
+    for (const [i,photo] of photos.entries()) {
+      const tile=node("div",undefined,"memory-tile"), title=i?"Extra "+i:"Main";
+      tile.append(memoryImage(photo,title+" reference"),node("strong",title));
+      if (i) {
+        control(tile,"Make main",async()=>{
+          if (!window.confirm("Make this the main heart for "+c.name+"? Start fresh notes and ratings. Keep the old main as an extra and one previous set for undo.")) return;
+          const patch=freshPortraitPatch(profile,photo,photo.url,uid());
+          patch.extras=photos.filter(x=>x!==photo);
+          await cardEdit(patch,"Main heart changed. You can undo this below.");
+        });
+        control(tile,"Remove",async()=>{
+          if (!window.confirm("Remove this extra reference for "+c.name+"? Its gallery photo stays.")) return;
+          await cardEdit({version:1,extras:profile.extras.filter(x=>x?.url!==photo.url)},"Extra reference removed.");
+        });
+      }
+      strip.append(tile);
+    }
+    refs.append(strip,node("small","The main heart comes first. The model and photo type determine how many extras can be used."));
+    if (ref.canRestore) {
+      const previous=profile.previousLook[0];
+      const undo=node("div",undefined,"memory-undo");
+      undo.append(memoryImage(previous.anchor,"Previous main heart"));
+      control(undo,"Undo heart change",async()=>{
+        if (!window.confirm("Restore the previous heart, extra references, notes and ratings?")) return;
+        unpackProfile({version:1,anchor:previous.anchor,extras:previous.extras});
+        await cardEdit({version:1,anchor:previous.anchor,extras:previous.extras,previousLook:[]},"Previous heart restored.");
+      });
+      refs.append(undo);
+    }
+  } else refs.append(node("small","Choose a main heart in the character’s photo folder. Use ♥+ for up to two extra views."));
+  control(refs,"Browse character photos",async()=>{
+    await openPerson(id);
+    outfitBox.addEventListener("close",()=>{
+      if (current()) loadMemory("References");
+    },{once:true});
+    jumpPhotos.click();
+  });
+}
+
+function memoryOutfits({chat,id,c,state,closet,outfit,prefs,current,control,changed,savePrefs,ready,wear}) {
+  const carry=prefs.carryOutfit!==false;
+  if (outfit) wear.append(node("small","Wearing now"),node("div",outfit));
+  wear.append(node("strong",carry?"Outfit follows linked scenes":"Outfit stays in each chat"),
+    node("small","Applies to "+c.name+" in both directions. Other people and scene details keep their own settings."));
+  control(wear,carry?"Keep outfits separate":"Carry outfit across scenes",async()=>{
+    await savePrefs({carryOutfit:!carry});
+    await loadMemory("Outfits","Outfit preference saved.");
+  }).disabled=!ready;
+  const recent=(Array.isArray(state.outfitHistory)?state.outfitHistory:[]).filter(h=>h?.person===id && h.outfit && h.outfit!==outfit);
+  async function applyWear(text,item) {
+    if (item && !(await readCloset(id)).some(v=>v.key===item.key && v.outfit===text)) throw changed();
+    const fresh=await latestSceneRecord(chat);
+    if (!current() || fresh.outfits?.[id]!==outfit || fresh.outfitKeys?.[id]!==state.outfitKeys?.[id]) throw changed();
+    const keys={...fresh.outfitKeys};
+    if (item) keys[id]=item.key;
+    else delete keys[id];
+    const next=rememberOutfits(fresh,{...fresh,outfits:{...fresh.outfits,[id]:text},outfitKeys:keys});
+    await writeSceneRecord(chat,next);
+    await paintState();
+    await loadMemory("Outfits","Outfit changed in this chat.");
+  }
+  wear.append(node("strong","Recent in this chat"));
+  if (!recent.length) wear.append(node("small","Outfits appear here when they change."));
+  for (const h of recent.slice(0,5)) {
+    const row=node("div",undefined,"memory-row");
+    row.append(node("small",new Date(h.at).toLocaleString()),node("div",h.outfit));
+    control(row,"Wear again",()=>applyWear(h.outfit));
+    wear.append(row);
+  }
+  if (recent.length) control(wear,"Clear outfit history",async()=>{
+    if (!window.confirm("Forget previous outfits for "+c.name+" in this chat? The current outfit and wardrobe stay.")) return;
+    const fresh=await latestSceneRecord(chat);
+    const mine=s=>(s.outfitHistory||[]).filter(h=>h.person===id);
+    if(!current() || JSON.stringify(mine(fresh))!==JSON.stringify(mine(state)))throw changed();
+    await writeSceneRecord(chat,{...fresh,outfitHistory:fresh.outfitHistory.filter(h=>h.person!==id)});
+    await loadMemory("Outfits","History cleared for this character in this chat.");
+  });
+  const wardrobe=node("details");
+  wardrobe.append(node("summary","Saved wardrobe · "+closet.length));
+  for (const item of closet) {
+    const row=node("div",undefined,"memory-row");
+    if (item.picture && imgPath(item.picture)) {
+      const img=node("img"); img.src=imgPath(item.picture); img.alt=item.title||"Outfit"; img.loading="lazy";
+      row.append(img);
+    }
+    row.append(node("strong",item.title||"Untitled"),node("div",item.outfit));
+    control(row,"Wear here",()=>applyWear(item.outfit,item));
+    wardrobe.append(row);
+  }
+  wear.append(wardrobe);
+}
+
 function traitsForEdit(ref) {
   if (!ref) return "";
   const totals = Object.fromEntries(traitKeys.map(k => [k, 0]));
@@ -5966,9 +7929,9 @@ function unpackProfile(profile) {
   if(typeof a.bytes!=="string" || a.bytes.length>4*1024*1024 || !/^image\/(png|jpeg|webp|gif|avif)$/i.test(a.mime))
     throw Error("The character card's saved reference picture is unreadable.");
   const info=profile.learning?.[a.revision] || {};
-  return {url:a.url,revision:a.revision,blob:new Blob([Uint8Array.from(atob(a.bytes),c=>c.charCodeAt(0))],{type:a.mime}),
+  return {url:a.url,revision:a.revision,canRestore:profile.previousLook?.[0]?.forRevision===a.revision,blob:new Blob([Uint8Array.from(atob(a.bytes),c=>c.charCodeAt(0))],{type:a.mime}),
     manual:info.manual, features:info.features || undefined,traits:info.traits||"",
-    votes:Object.fromEntries(Object.entries(profile.ratings||{}).filter(([k,v])=>imgPath(k) && v && ["up","down"].includes(v.direction) && Array.isArray(v.keys))),
+    votes:Object.fromEntries(Object.entries(profile.ratings||{}).filter(([k,v])=>imgPath(k) && v && (v.anchorRevision==null||v.anchorRevision===a.revision) && ["up","down"].includes(v.direction) && Array.isArray(v.keys))),
     extras:(Array.isArray(profile.extras)?profile.extras:[]).filter(e=>e && typeof e.bytes==="string" && e.bytes.length<=4*1024*1024 && /^image\/(png|jpeg|webp|gif|avif)$/i.test(e.mime) && e.url!==a.url).slice(0,2)
       .map(e=>({url:e.url,blob:new Blob([Uint8Array.from(atob(e.bytes),c=>c.charCodeAt(0))],{type:e.mime})}))};
 }
@@ -6016,6 +7979,13 @@ async function updateReference(id, expected, change) {
   const fields={};
   for(const k of ["traits","manual","features"]) if(next[k]!==current[k]) fields[k]=next[k];
   const patch={version:1};
+  if (fields.traits !== undefined) {
+    const profile = await portraitProfile(id);
+    const learning = profile.learning?.[current.revision];
+    if (profile.anchor?.revision !== current.revision || (learning?.traits || "") !== current.traits)
+      throw Error("Appearance changed. Refresh before editing.");
+    fields.history = appearanceHistory(learning?.history,current.traits,fields.traits);
+  }
   if(Object.keys(fields).length)patch.learning={[current.revision]:fields};
   if(next.votes!==current.votes){
     const diff={};
@@ -6066,18 +8036,45 @@ async function describeReference(id, ref) {
   const traits=Object.values(features).join(". ");
   await updateReference(id,ref,r=>({...r,features, traits:r.manual?r.traits:traits}));
 }
+async function queueLikeness(person,ref,path,direction){
+  const shared=await serverStore?.get(),control=shared?.serverRuntime;
+  if(!control?.enabled||control.paused||control.protocol!=="native-v1")throw Error("Resume native monitoring to queue a comparison.");
+  if(!shared.serverWorkerStatus?.likenessLearning)throw Error("Configure the worker vision provider key and vision model first.");
+  const entry=shared["photos/"+person]?.find(x=>x.path===path&&x.chat===chatId);
+  if(!entry?.learnId||entry.anchorRevision!==ref.revision)throw Error("Choose a new solo server photo made with this heart in the selected chat (up to 4 MiB).");
+  const chat=entry.chat,key="serverLikeness/"+chat,pending=shared[key];
+  if(control.scope!=="all"&&!control.chatIds?.includes(chat))throw Error("Chat outside worker scope.");
+  if(pending?.revision===control.revision&&pending.id!==shared["serverLikenessResult/"+chat]?.id)throw Error("Wait for the previous comparison to finish.");
+  const target=shared.serverWorkerStatus?.companion;
+  if(target&&(!target.vision||target.revision!==(shared.config?.companion?.revision||null)))throw Error("Wait for Docker to confirm a server vision model.");
+  const visionProvider=shared.serverWorkerStatus?.visionProvider==="redpill"?"redpill":"venice";
+  if(!window.confirm("Send the full heart and solo photo to "+(visionProvider==="redpill"?"RedPill":"Venice")+(target?" ("+target.vision.model+")":"")+" for up to one paid vision call? Both must show a fully clothed fictional adult in an ordinary setting. The rating will reinforce "+(direction==="up"?"matching":"differing")+" features in future photos."))return;
+  await serverStore.patch({[key]:{id:uid(),at:Date.now(),revision:control.revision,person,jobId:entry.learnId,
+    visionProvider,...(target?{visionModel:target.vision.model}:{}),galleryId:entry.id,anchorRevision:ref.revision,previous:ref.votes[path]?.direction||null,direction,confirm:true}});
+  note("Likeness feedback queued. Check Server-side automatic photos for the result.");
+}
 async function rate(row,direction,id=characterSelect.value) {
   if(!id)throw Error("Choose the pictured character first.");
   const ref=await cardReference(id);
   if(!ref)throw Error("Heart a reference for this character first.");
   const path=imgPath(row.url);if(!path)throw Error("Unsupported image address.");
   if(path===ref.url)throw Error("Rate a follow-up picture against this reference.");
+  // Automatic: a solo photo the worker made with this heart is learned on the server,
+  // like the browser release learned from its own photos. Anything else stays here.
+  let route=likenessRoute.value;
+  if(route==="auto"){
+    const shared=serverStore&&await serverStore.get().catch(()=>null),control=shared?.serverRuntime;
+    const entry=shared?.["photos/"+id]?.find(x=>x.path===path&&x.chat===chatId);
+    route=control?.enabled&&!control.paused&&shared.serverWorkerStatus?.likenessLearning&&entry?.learnId&&entry.anchorRevision===ref.revision?"worker":"browser";
+  }
+  if(route==="worker"&&ref.votes?.[path]?.direction!==direction)
+    return queueLikeness(id,ref,path,direction);
   if(ref.votes?.[path]?.direction===direction){
     await updateReference(id,ref,r=>{const votes={...r.votes};delete votes[path];return {...r,votes};});
     note("Rating removed.");return;
   }
   if(!modelFor("vision")){
-    await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys:[]}}}));
+    await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys:[],anchorRevision:ref.revision}}}));
     await autoShare(id);
     note("Rating saved. Choose a vision model in Settings to learn which features to reinforce.");return;
   }
@@ -6087,7 +8084,7 @@ async function rate(row,direction,id=characterSelect.value) {
     ' between the two? Choose up to three from face, eyes, nose, hair, skin, build. Ignore lighting, expression, pose and clothing. Never invent a hidden feature. Return {"keys":[]} if uncertain, otherwise put only the chosen keys in that array.');
   if(!Array.isArray(result?.keys))throw Error("The vision model did not return a comparison. Rating was not saved.");
   const keys=[...new Set(result.keys.filter(k=>traitKeys.includes(k)))].slice(0,3);
-  await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys}}}));
+  await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys,anchorRevision:ref.revision}}}));
   await autoShare(id);
   note(keys.length?"Rating saved. Reference features to reinforce: "+keys.join(", ")+".":"Rating saved. No clear feature difference or match identified.");
 }
@@ -6147,6 +8144,33 @@ async function heartCheck(row) {
     return Boolean(found);
   } catch (e) { logStep("Upload check failed: " + e.message, "warn"); return false; }
 }
+// With server mode on, heart descriptions and outfit learning run on Docker (worker 0.10.0+),
+// with its vision key and allowance, instead of asking to spend from this browser. Returns null
+// in browser mode (the caller does the work here) or why the request did or didn’t go out.
+async function queueCardVision(person, fields) {
+  const shared = serverStore && await serverStore.get().catch(() => null), control = shared?.serverRuntime;
+  if (!control?.enabled) return null;
+  if (control.paused) return "paused";
+  const status = shared.serverWorkerStatus || {}, target = status.companion;
+  if (status.cardVision !== 1) return "update";
+  if (!status.likenessLearning || (target && !target.vision)) return "novision";
+  const chat = chatId;
+  if (!chat || control.scope !== "all" && !control.chatIds?.includes(chat)) return "scope";
+  const key = "serverCardVision/" + chat, pending = shared[key];
+  if (pending?.revision === control.revision && pending.id !== shared["serverCardVisionResult/" + chat]?.id && Date.now() - pending.at < 1800000) return "busy";
+  await serverStore.patch({ [key]: { id: uid(), at: Date.now(), revision: control.revision, person, confirm: true,
+    visionProvider: status.visionProvider === "redpill" ? "redpill" : "venice", ...(target?.vision?.model ? { visionModel: target.vision.model } : {}), ...fields } });
+  logStep("Docker · " + (fields.kind === "heart" ? "heart description" : "outfit learning") + " queued");
+  return "queued";
+}
+const cardVisionText = {
+  queued: "Docker will look at it; the result shows in the Activity log.",
+  paused: "Server jobs are paused, so nothing was sent. Resume them and rate again.",
+  update: "Update the Docker worker to 0.10.0 or later so it can do this (Unraid: run the update command).",
+  novision: "Docker has no vision model, so nothing was sent. Add one with manage.sh keys on Unraid.",
+  scope: "This chat isn’t monitored by Docker, so nothing was sent. Add it under Server-side automatic.",
+  busy: "Docker is still working on the last one; try again in a minute.",
+};
 async function heart(row) {
   const id = characterSelect.value;
   if (!id) throw Error("Choose the pictured character first.");
@@ -6158,6 +8182,14 @@ async function heart(row) {
     ref={blob:await getPicture(path),url:path,title:row.prompt||"Selected picture",revision:Date.now().toString(36)+Math.random().toString(36).slice(2),traits:ref?.manual?ref.traits:"",manual:ref?.manual||false,votes:ref?.votes||{}};
     ref=await writeAnchor(id,ref);
     if(ref.extras?.some(e=>e.url===path)) await toggleExtraHeart(id,path).catch(()=>{});
+  }
+  if(!ref.features){
+    if(ref.traits && ref.manual==null) await updateReference(id,ref,r=>({...r,manual:true}));
+    const queued=await queueCardVision(id,{kind:"heart",anchorRevision:ref.revision});
+    if(queued){
+      await autoShare(id);
+      await paint();note("Heart saved on the character card. "+cardVisionText[queued]+(queued==="queued"?"":" Heart the same picture to try again, or write the appearance notes yourself."));return;
+    }
   }
   if(!ref.features && !modelFor("vision")){
     await autoShare(id);
@@ -6175,9 +8207,13 @@ async function heart(row) {
 
 }
 async function paint() {
+  if (memoryPanel.parentElement.open && memoryTarget !== chatId + "/" + characterSelect.value) loadMemory();
   const ref =
     characterSelect.value &&
     (await cardReference(characterSelect.value));
+  displayedHeart={person:characterSelect.value,url:ref?.url,revision:ref?.revision??null};
+  undoPortraitButton.hidden=!ref?.canRestore;
+  showPortrait(serverData);
   traitsInput.value = ref?.traits || "";
   traitsInput.disabled = !ref;
   if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -6285,12 +8321,15 @@ function photoCard({ r, path, mine, isVideo }, who, ref, lock, faved) {
   }
   item.append(node("small", mine.title ? mine.title + " · " + (mine.fields?.model ?? r.model ?? "Image") : (mine.fields?.provider ?? r.provider) === own ? "Likeness · " + (mine.fields?.model ?? r.model ?? "Image") : "Marinara · " + (mine.fields?.model ?? r.model ?? "Image")));
   if (mine.tags?.length) item.append(node("small", mine.tags.map((t) => "#" + t).join(" ")));
-  button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
-  if (ref && ref.url !== path && who) {
+  const portrait=serverData?.["serverPortrait/"+chatId];
+  const review=portrait&&portrait.galleryId===r.id&&portrait.person===who&&portrait.path===path&&ref?.url!==path&&portrait.anchorRevision===(ref?.revision??null);
+  if(review)button(item,"Use fresh look",acceptPortrait);
+  else button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
+  if (!review && ref && ref.url !== path && who) {
     const isExtra = ref.extras?.some((e) => e.url === path);
     button(item, isExtra ? "♥+" : "♡+", async () => { if (!isExtra && !(await heartCheck(r))) throw Error(notMadeText); const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
   }
-  if(ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
+  if(!review && ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
     const b=button(item,label,async()=>{await rate(r,dir);await paint();});
     b.title=dir==="up"?"Good likeness":"Poor likeness";
     b.setAttribute("aria-label",b.title);b.setAttribute("aria-pressed",String(ref.votes?.[path]?.direction===dir));
@@ -6378,10 +8417,18 @@ async function linkChats(chat) {
     if (origin && !(await store("settings", "get", "link/" + chat))) await linkScene(chat, origin);
   }
 }
+async function carriedOutfits(state) {
+  const result = {};
+  for (const [id,text] of Object.entries(state.outfits || {})) {
+    if ((await store("settings","get","characterMemory/" + id))?.carryOutfit !== false) result[id] = text;
+  }
+  return result;
+}
 async function linkScene(scene, origin) {
   const from = await sceneState(origin), here = await sceneState(scene);
-  const carried = Object.keys(from.outfits || {}).length > 0 || Boolean(from.mood);
-  if (!Object.keys(here.outfits || {}).length) await saveSceneState(scene, { outfits: { ...(from.outfits || {}) }, mood: here.mood || from.mood || null });
+  const outfits = await carriedOutfits(from);
+  const carried = Object.keys(outfits).length > 0 || Boolean(from.mood);
+  if (!Object.keys(here.outfits || {}).length) await saveSceneState(scene, { outfits, mood: here.mood || from.mood || null });
   await store("settings", "put", "link/" + scene, { origin, at: Date.now() });
   const links = ((await store("settings", "get", "links")) || []).filter((l) => l.scene !== scene);
   links.push({ scene, origin, at: Date.now() });
@@ -6405,7 +8452,7 @@ async function checkReturns(chat, info) {
     await store("settings", "put", "links", links);
     if (!scene) continue; // abandoned and deleted: nothing to bring back
     const st = await sceneState(link.scene);
-    if (Object.keys(st.outfits || {}).length || st.mood) await saveSceneState(chat, { outfits: st.outfits || {}, ...(st.mood ? { mood: st.mood } : {}) });
+    if (Object.keys(st.outfits || {}).length || st.mood) await saveSceneState(chat, { outfits: await carriedOutfits(st), ...(st.mood ? { mood: st.mood } : {}) });
     const cast = await chatCast(link.scene).catch(() => []);
     let pick = null;
     for (const c of cast) {
@@ -6426,10 +8473,113 @@ async function checkReturns(chat, info) {
     setStatus(chat, "Back from a scene" + (pick ? "; posted a photo from it." : "."));
   }
 }
+// Fetch the authoritative mode before any automatic paid call. Never silently
+// fall back to the browser when shared storage cannot be reached.
+async function serverModeGate() {
+  if (!serverStore) {
+    dockerStatus.textContent="Docker needs shared Marinara storage.";
+    serverModeLine.textContent = "Shared storage unavailable. Automatic polling paused in this build.";
+    return false;
+  }
+  let fresh;
+  try { fresh = await serverStore.get(); }
+  catch { dockerStatus.textContent="Worker status unavailable. Check Marinara connectivity."; serverModeLine.textContent = "Could not verify server mode; automatic polling paused."; return false; }
+  if (!fresh || typeof fresh !== "object") return false;
+  serverData = { ...fresh, ...serverPending }; // merge pending local edits, refresh server-written gallery/state data
+  if (panel.open && chatId && serverData["state/"+chatId]) showSceneMemory(chatId,serverData["state/"+chatId]);
+  showDockerStatus(fresh);
+  showDiagnostic(fresh);
+  showPortrait(fresh);
+  const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
+  showSavedScope(control);
+  showPhotoActivity(fresh);
+  logWorkerVersion(status);
+  recordWorkerJobs(status);
+  choosePicture.hidden=!control.enabled;
+  scopeSelect.parentElement.hidden=smartButton.hidden=!!control.enabled;
+  if(!control.enabled)pictureTools.replaceChildren();
+  const active = control.enabled === true;
+  const now = Date.now(), age = now - Number(status.at || 0);
+  const recent = status.runtime === "node" && age >= 0 && age < 120000;
+  const inFlight = status.runtime === "node" && age >= 0 && Number(status.busyUntil || 0) > now;
+  serverModeLine.textContent = active
+    ? "Server mode (worker " + workerVersionOf(status) + "): " + (control.protocol !== "native-v1" ? "re-enable for native worker" : recent ? status.mode || "connected" : inFlight ? (status.mode || "working") + " (last update stale; request may still be in flight)" : "no recent native-worker heartbeat") + ". Browser automatic jobs paused."
+    : "Browser mode" + (recent ? " · native worker standing by" : "");
+  serverPauseButton.textContent=control.paused?"Resume server jobs":"Pause server jobs (finish current job)";
+  serverPauseButton.disabled=!active;
+  generateAndPostButton.textContent=active?"Queue scene on server (1 text + up to 1 image call)":"Generate and post (1 paid call)";
+  setButton.textContent=active?"Queue photo set on server (1 text + 2–4 image calls)":"Generate a photo set (1 text call + 2–4 paid images)";
+  jobPanel.hidden = !active;
+  showWorkerJobs(status);
+  showPhotoRecovery(fresh);
+  serverJobLine.textContent="";
+  if (active) {
+    if(control.paused)serverModeLine.textContent+=recoveryPending(fresh)?" Waiting for the saved photo request.":serverDrained(fresh)?" Worker drained; safe to change scope or disable.":" Pause requested; waiting for current work to finish.";
+    const counts = status.jobs || {};
+    if (recent) serverModeLine.textContent += " Completed: " + (counts.done || 0) + " · Needs review: " + (counts["needs-review"] || 0) + ".";
+    const budget=status.budget;
+    const lines=[];
+    if(budget&&Number.isFinite(budget.used)&&Number.isFinite(budget.limit))lines.push("Rolling 24-hour job allowance: "+budget.used+" / "+budget.limit);
+    if(budget?.text&&budget?.image)lines.push("Provider attempts (24h): text "+budget.text.used+"/"+budget.text.limit+" · image "+budget.image.used+"/"+budget.image.limit);
+    const id = chatId || currentChat();
+    const blocked=status.blocked||{}, blockedCount=Object.keys(blocked).length;
+    if(blockedCount)lines.push("Blocked chats: "+blockedCount);
+    if(blocked[id]?.reason)lines.push("Selected chat: "+blocked[id].reason);
+    const reset=fresh["serverReset/"+id], resetResult=fresh["serverResetResult/"+id];
+    if(reset?.revision===control.revision)lines.push("Backlog reset: "+(resetResult?.id===reset.id?resetResult.status:"queued"));
+    serverJobLine.textContent=lines.join("\n");
+    const vote=fresh["serverLikeness/"+chatId],receipt=fresh["serverLikenessResult/"+chatId];
+    likenessReceipt.textContent="";
+    if(vote?.revision===control.revision){
+      const complete=receipt?.id===vote.id;
+      likenessReceipt.textContent=complete?"Likeness · "+receipt.status+(receipt.keys?.length?" · "+receipt.keys.join(", "):""):"Likeness comparison pending";
+      if(complete&&lastLikenessReceipt!==receipt.id){
+        lastLikenessReceipt=receipt.id;
+        refCache.delete(vote.person);
+        // As in the browser release, a saved rating keeps Marinara’s shared look in step.
+        if(receipt.status==="saved")autoShare(vote.person).catch(()=>{});
+        if(receipt.status==="saved"&&panel.open&&characterSelect.value===vote.person)paint().catch(()=>{});
+      }
+    }
+    const look=fresh["serverCardVision/"+chatId],seen=fresh["serverCardVisionResult/"+chatId];
+    if(look?.revision===control.revision&&seen?.id===look.id&&lastCardVisionReceipt!==seen.id){
+      const first=!lastCardVisionReceipt;lastCardVisionReceipt=seen.id;
+      refCache.delete(look.person);nativeWardrobeLoaded=null;
+      if(!first||Date.now()-Number(seen.at||0)<120000){
+        const what=look.kind==="heart"?"Heart description":"Outfit learning";
+        const detail=typeof seen.detail==="string"?seen.detail.replace(/[\u0000-\u001f]+/g," ").slice(0,200):"";
+        logStep("Docker · "+what+": "+String(seen.status).slice(0,40)+(detail?" · "+detail:""),seen.status==="saved"?"info":"warn");
+        if(seen.status==="saved"&&look.kind==="heart")autoShare(look.person).catch(()=>{});
+        if(seen.status==="saved"&&panel.open&&characterSelect.value===look.person)paint().catch(()=>{});
+      }
+    }
+    const wardrobeReq=fresh["serverWardrobe/"+chatId],wardrobeResult=fresh["serverWardrobeResult/"+chatId];
+    if(wardrobeReq?.revision===control.revision&&wardrobeReq.person===characterSelect.value){
+      nativeWardrobeStatus.textContent=wardrobeResult?.id===wardrobeReq.id?"Wardrobe: "+wardrobeResult.status+(wardrobeResult.detail?" · "+wardrobeResult.detail:"")+"; refresh list.":"Wardrobe maintenance queued; keep paused.";
+    }
+    const request = fresh["serverManual/"+id], result = fresh["serverManualResult/"+id];
+    const progress=fresh["serverSetProgress/"+id];
+    if(request?.kind==="set"&&progress?.id===request.id)serverModeLine.textContent+=" Set frames: "+progress.completed+"/"+progress.total+(typeof progress.cost==="number"?" · $"+progress.cost.toFixed(4):"")+".";
+    if(request?.kind==="set"&&progress?.id===request.id&&!request.receipt&&result?.id!==request.id&&progress.completed<progress.total)dockerProgress(id,"📷 Photo "+Math.min(progress.total,progress.completed+1)+" of "+progress.total+"…",60000);
+    if(request?.revision===control.revision)serverModeLine.textContent += " Manual request: "+(result?.id===request.id ? result.status : request.receipt===true ? request.status : "queued")+".";
+    const at = Number(status.results?.[id] || (status.resultChat === id ? status.resultAt : 0) || 0);
+    if (id && at > (lastServerRefresh.get(id) || 0)) {
+      lastServerRefresh.set(id, at);
+      refreshChatView(id);
+      if (panel.open && chatId === id) refreshRows().catch(() => {});
+    }
+  }
+  return !active;
+}
 async function poll() {
-  if (!watch || polling || busy || initializing || !alive) return;
-  // A hidden page (phone locked, other app) cannot reach anything reliably: wait until it is visible again.
+  if (polling || serverGateBusy || busy || initializing || !alive) return;
   if (document.visibilityState === "hidden") return;
+  serverGateBusy = true;
+  let allowed;
+  try { allowed = await serverModeGate(); }
+  catch { allowed = false; }
+  finally { serverGateBusy = false; }
+  if (!allowed || !watch || polling || busy || !alive) return;
   const w = watch;
   polling = true;
   try {
@@ -6451,6 +8601,7 @@ async function poll() {
       }
       warnedMissing = "";
       await linkChats(chat).catch(() => {});
+      // Browser-only fallback mode; shared daily markers avoid repeat photos.
       if (!await maybeDaily(w, chat)) await pollContext(w, chat);
       lastPollError=""; return;
     }
@@ -6597,6 +8748,7 @@ marinara.onCleanup(() => {
   document.getElementById("chroma-likeness-wardrobe")?.remove();
   launcher.remove();
   flushServer().catch(() => {});
+  stopDockerMarker();
   markerJobs.clear(); markerEl?.remove();
   dbPromise.then((db) => db.close()).catch(() => {});
 });
@@ -6653,4 +8805,8 @@ try {
 } finally {
   initializing = false;
 }
-if (alive) marinara.setInterval(poll, 6000);
+if (alive) {
+  if(serverData?.serverRuntime?.enabled)poll();
+  marinara.setInterval(poll, 6000);
+  marinara.setInterval(()=>{if(dockerMarker)poll();},2000);
+}

@@ -1,0 +1,555 @@
+import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange,spicyQuality} from "./spicy-prompts.mjs";
+import { HttpError, parse } from "./api.mjs";
+import { createHash, randomUUID } from "node:crypto";
+import {adultAnchor,adultWording,heatRule,mentionsMinor} from "./adult-rules.mjs";
+const roots={redpill:"https://api.redpill.ai/v1/chat/completions",nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions",spicyapi:"https://api.spicyapi.ai/v1/chat/completions"};
+const imageRoot="https://api.venice.ai/api/v1/image/";
+export const spicyGenerators=new Set(["bytedance/seedream-5.0-pro/text-to-image","bytedance/seedream-5.5/text-to-image",
+  "black-forest-labs/flux-2-pro/text-to-image","black-forest-labs/flux-2-dev/text-to-image",
+  "alibaba/z-image-spicy-pro/text-to-image","alibaba/z-image-spicy/text-to-image"]);
+
+function spicyConfig(models,key){
+  if(!key?.trim())throw Error("Enter your SpicyAPI key in Chroma’s Settings (or CHROMA_SPICYAPI_KEY on the server) to use SpicyAPI pictures");
+  if(!spicyEditProfile(models?.edit)||!spicyGenerators.has(models?.gen))
+    throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5, FLUX.2 Pro, FLUX.2 Dev or Qwen Image Edit Spicy for edits");
+  return {gen:models.gen,edit:models.edit,imageKey:key.trim()};
+}
+
+export function validate(config, env=process.env) {
+  const provider=config.textProvider || "nanogpt";
+  if (!Object.hasOwn(roots,provider)) throw new Error("Choose RedPill, NanoGPT, Venice or SpicyAPI for writing");
+  // Keys typed into the extension are saved in Marinara and used here; a key in the
+  // Docker settings (installer or manage.sh keys) takes precedence.
+  const spicyKey=(env.CHROMA_SPICYAPI_KEY||config.spicyKey||"").trim();
+  const imageProvider=config.imageProvider;
+  const shared=env.CHROMA_SHARED_MEDIA==="1";
+  if(env.CHROMA_SHARED_MEDIA&&!["0","1"].includes(env.CHROMA_SHARED_MEDIA))throw Error("Invalid CHROMA_SHARED_MEDIA setting");
+  if (!["venice","runware","spicyapi"].includes(imageProvider)&&!(shared&&imageProvider==="comfyui"))
+    throw new Error("Use Venice, Runware, direct SpicyAPI or enable shared media for ComfyUI");
+  const nanoKey=env.CHROMA_NANOGPT_KEY || config.nanoKey;
+  const veniceKey=env.CHROMA_VENICE_KEY || config.veniceKey;
+  const textKey=provider==="redpill"?(env.CHROMA_REDPILL_KEY||config.redpillKey||"").trim():provider==="nanogpt"?nanoKey:provider==="spicyapi"?spicyKey:veniceKey;
+  const writer=config.textModels?.[provider]?.writer;
+  if(provider==="redpill"&&(!textKey||typeof writer!=="string"||!writer.trim()))
+    throw Error("Configure CHROMA_REDPILL_KEY and save the RedPill writing model ID");
+  if(imageProvider==="spicyapi"){
+    if(shared)throw Error("SpicyAPI requires direct mode. Disable the shared media overlay first.");
+    if(!textKey||!writer)throw Error("Configure a writing model and key");
+    return {provider,textKey,writer,imageProvider,shared,...spicyConfig(config.models,spicyKey),
+      ratio:config.ratio||"auto",style:config.style||"auto",explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
+  }
+  const imageKey=imageProvider==="runware"?(env.CHROMA_RUNWARE_KEY||config.runwareKey):veniceKey;
+  const models=imageProvider==="runware"?config.runwareModels:config.veniceModels;
+  if(shared&&imageProvider==="comfyui"){
+    if(!textKey||!writer)throw Error("Configure a writing model and key");
+    return {provider,textKey,writer,imageProvider,shared,ratio:config.ratio||"auto",style:config.style||"auto"};
+  }
+  if(!textKey||!writer||(!shared&&!imageKey)||!models?.gen)throw new Error("Save explicit models and configure provider keys (server environment or extension)");
+  // The current client retired new locked-photo generation; ignore stale legacy lock settings.
+  return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto",
+    negative:config.negative===undefined?defaultNegative:clean(String(config.negative),1500),explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
+}
+// Settings → explicit scenes, as on main: unless set to "chosen", an explicit scene skips
+// models whose makers filter explicit pictures and goes straight to the uncensored one.
+const explicitWords=/\b(?:nude|naked|topless|bottomless|undressed|unclothed|bare (?:breasts?|chest|skin|body|bottom|butt)|nipples?|breasts? (?:bare|exposed|uncovered)|genitals?|vulva|labia|clitoris|penis|erect|vagina|pussy|cock|anus|sex|intercourse|penetrat\w*|oral|blowjob|fellatio|cunnilingus|masturbat\w*|orgasm\w*|straddl\w*|cum|cumming|cumshot)\b/i;
+export function filtersExplicit(model){
+  const id=String(model||"");
+  if(/uncensored|spicy|lustify|pornmaster|chroma|pony|juggernaut|cyberrealistic|z-?image/i.test(id))return false;
+  return /seedream|seededit|minimax|hailuo|gpt-image|nano-banana|gemini|imagen|flux|kling|krea|ideogram|recraft|luma|grok|wan-?2|hunyuan|firered|qwen-image-[23]/i.test(id);
+}
+const uncensored={venice:{edit:"qwen-edit-uncensored",gen:"lustify-v8"},spicyapi:{edit:"alibaba/qwen-image-spicy-edit/edit",gen:"alibaba/z-image-spicy-pro/text-to-image"}};
+export function explicitRequest(cfg,p,person,request){
+  if(cfg.explicitRoute==="chosen"||!explicitWords.test(p.prompt)||!filtersExplicit(request.model))return null;
+  const role=request.references.length?"edit":"gen",to=uncensored[cfg.imageProvider]?.[role];
+  if(!to||to===request.model)return null;
+  try{return {model:to,request:imageRequest({...cfg,[role]:to},p,person)};}catch{return null;}
+}
+// The extension's default negative prompt (Settings → Negative prompt), sent to models that take one.
+export const defaultNegative="extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, malformed anatomy, mutated body, distorted face, unnatural proportions, duplicate person, cloned face, blurry, watermark, text, logo, child, underage";
+// Venice models with a negative-prompt input, as in the extension's veniceKnown list.
+const veniceNegative=new Set(["lustify-v8","lustify-v7","chroma"]);
+// As on main: one retry after a content refusal, on the provider's uncensored model.
+const veniceFallback={edit:"qwen-edit-uncensored",gen:"lustify-v8"};
+const refusalWords=/content[ _-]?(?:policy|filter|moderation|safety|violation|review)|moderat(?:ion|ed)|sensitive (?:content|image)|safety (?:check|system|filter|policy)|nsfw|not allowed|prohibited|declined/i;
+// "at most 1500 characters", "maxLength: 1500", "exceeds 1500 chars", "max 1500".
+export function lengthLimitFrom(text){
+  const t=String(text||"");
+  if(!/prompt|length|characters?|chars?|too long/i.test(t))return 0;
+  const m=t.match(/(?:at most|maximum(?: of)?|max(?:Length)?|exceeds|no more than|up to|limit(?: of| is)?)\W{0,4}(\d{2,5})/i)||t.match(/(\d{2,5})\s*(?:characters|chars)/i);
+  const n=m?Number(m[1]):0;
+  return n>=50&&n<=20000?n:0;
+}
+function clipPrompt(text,limit){
+  if(text.length<=limit)return text;
+  const cut=text.slice(0,Math.max(1,limit-1));
+  const at=cut.lastIndexOf(" ");
+  return (at>limit*0.6?cut.slice(0,at):cut).replace(/[\s,;:]+$/,"");
+}
+const seedreamFallback={edit:"bytedance/seedream-5.5/edit",gen:"bytedance/seedream-5.5/text-to-image"};
+// Only a task SpicyAPI itself failed (how FLUX.2 refusals arrive) or a 400/422 at
+// submission is retried. A bad key (401/403), no balance (402), rate limit (429), a
+// server error, a timeout or a download that failed after a finished (paid) render
+// is not: Seedream would fail the same way, or the first picture was already billed.
+export function fluxFallback(cfg,p,person,request,error){
+  if(!/^black-forest-labs\/flux-2-/.test(request.model)||error?.cancelled||error?.afterRender)return null;
+  if(!error?.taskFailed&&!(error?.submission&&[400,422].includes(error?.status)))return null;
+  const role=request.references.length?"edit":"gen",to=seedreamFallback[role];
+  try{return {reason:"refusal",model:to,request:imageRequest({...cfg,[role]:to},p,person)};}catch{return null;}
+}
+// What to try after a failed image call: a shorter prompt after a length error, or the
+// uncensored model after a refusal. Returns null when nothing safe can be retried.
+export function imageRecovery(cfg,p,person,request,error){
+  if(cfg.imageProvider!=="venice")return null;
+  const detail=String(error?.message||"")+" "+String(error?.detail||"");
+  const limit=error?.status===400||error?.status===422?lengthLimitFrom(detail):0;
+  if(limit&&limit<request.prompt.length)return {reason:"prompt length",limit,model:request.model,request:{...request,prompt:clipPrompt(request.prompt,limit)}};
+  const refused=/Provider declined image/.test(detail)||((error?.status===400||error?.status===422)&&refusalWords.test(String(error?.detail||"")));
+  if(!refused)return null;
+  const editing=request.references.length>0,fallback=veniceFallback[editing?"edit":"gen"];
+  if(!fallback||fallback===request.model)return null;
+  const next=imageRequest({...cfg,[editing?"edit":"gen"]:fallback},p,person);
+  return {reason:"refusal",model:fallback,request:next};
+}
+export const traitKeys=["face","eyes","nose","hair","skin","build"];
+const clean=(x,n)=>typeof x==="string"?x.trim().slice(0,n):"";
+const validReference=x=>typeof x?.bytes==="string"&&x.bytes.length<=4*1024*1024&&/^image\/(png|jpeg|webp)$/i.test(x.mime)&&/^[A-Za-z0-9+/]+={0,2}$/.test(x.bytes);
+const ordinaryOutfit=x=>typeof x==="string"&&x.trim().length>=4&&!mentionsMinor(x);
+export const referenceId=data=>createHash("sha256").update(data).digest("hex");
+export const editorId=cfg=>referenceId(JSON.stringify([cfg.imageProvider||"venice",cfg.edit||""]));
+function traitsFrom(p,editor,refs){
+  const info=p?.learning?.[p?.anchor?.revision]||{};
+  const evidence=Object.fromEntries(traitKeys.map(k=>[k,{up:0,down:0}]));
+  const angles=new Map();
+  // One current vote per gallery path. A reversal replaces the vote.
+  // Legacy votes transfer across editors. Specific votes stay with their editor.
+  const votes=Object.values(p?.ratings||{}).filter(v=>v&&
+    (v.anchorRevision==null||v.anchorRevision===p?.anchor?.revision)&&
+    (!editor||!v.editor||v.editor===editor)&&["up","down"].includes(v.direction)&&Array.isArray(v.keys))
+    .sort((a,b)=>(Number(b.at)||0)-(Number(a.at)||0)).slice(0,100);
+  for(const [i,v] of votes.entries()){
+    const weight=(v.editor&&editor?2:1)*(v.at?Math.pow(0.5,i/12):1);
+    for(const k of new Set(v.keys))if(traitKeys.includes(k))evidence[k][v.direction]+=weight;
+    // Shared outcomes are divided among the extra views actually submitted.
+    if(Array.isArray(v.angles)&&v.angles.length)for(const hash of new Set(v.angles.slice(0,2))){
+      angles.set(hash,(angles.get(hash)||0)+(v.direction==="down"?-1:1)*weight/v.angles.length);
+    }
+  }
+  const confidence={},priority={};
+  for(const [k,{up,down}] of Object.entries(evidence)){
+    if(!up&&!down)continue;
+    confidence[k]=Math.round(100*(up+1)/(up+down+2));
+    priority[k]=Math.max(0,2*down-up)+Math.min(1,up);
+  }
+  const labels=Object.keys(priority).sort((a,b)=>priority[b]-priority[a]).slice(0,3);
+  const focus=labels.map(k=>!info.manual&&typeof info.features?.[k]==="string"?k+": "+clean(info.features[k],100):k);
+  if(angles.size&&refs.length>2){
+    const ranked=refs.slice(1).map(data=>({data,score:angles.get(referenceId(data))||0})).sort((a,b)=>b.score-a.score);
+    refs.splice(1,2,...ranked.map(x=>x.data));
+  }
+  return {confidence,focus:labels,traits:[clean(info.traits,600),focus.length?"Match reference details: "+focus.join("; "):""].filter(Boolean).join(". ").slice(0,900)};
+}
+function closetEntries(map,worn){
+  return Object.entries(map||{}).filter(([key,v])=>/^o[a-z0-9]+$/i.test(key)&&ordinaryOutfit(v?.outfit))
+    .map(([key,v])=>({key,title:clean(v.title,60),outfit:clean(v.outfit,600),auto:v.auto===true,at:Number(v.at)||0}))
+    .sort((a,b)=>Number(b.key===worn)-Number(a.key===worn)||Number(a.auto)-Number(b.auto)||b.at-a.at).slice(0,40);
+}
+// A shared description may have been written by Chroma from the previous
+// heart. Keep Marinara's authored appearance available for a fresh portrait.
+function cardAppearance(c, fresh) {
+  const ext=c.extensions||{};
+  const image=fresh&&ext.chromaLikenessSharedBackup||ext;
+  return (image.imageAppearanceEnabled&&image.imageAppearance)||ext.appearance||c.appearance||appearanceBlock(c.description)||c.description;
+}
+function appearanceBlock(description){
+  const marker=/(?:^|[\n\r])\s*(?:\*\*)?Appearance(?:\*\*)?\s*\(/i.exec(description);
+  if(!marker)return "";
+  const start=marker.index+marker[0].length;
+  let depth=1;
+  for(let i=start;i<description.length;i++){
+    if(description[i]==="(")depth++;
+    if(description[i]===")"&&!--depth)return description.slice(start,i).trim();
+  }
+  return "";
+}
+export function initialPortrait(card,person) {
+  const raw=parse(card.data)||{}, c=raw.data??raw;
+  const [owner,slot,...rest]=person.split("~friend~");
+  const friend=slot&&c.extensions?.chromaLikenessFriends?.[slot];
+  if(owner!==card.id||rest.length||(slot!==undefined&&(!/^f[a-z0-9]+$/.test(slot)||!friend?.name)))throw Error("Unknown portrait subject");
+  const profile=slot?friend.profile:c.extensions?.chromaLikenessProfile;
+  if(profile&&profile.version!==1)throw Error("Unsupported profile");
+  const description=slot?friend.description:c.description;
+  const appearance=slot?friend.appearance:cardAppearance(c,true);
+  const subject=friend||c;
+  const age=Number(subject.age??subject.age_years??String(description||"").match(/\bage\s*[:=-]?\s*(\d{1,2})\b/i)?.[1]);
+  if(age>0&&age<18)return null;
+  return {id:person,name:clean(slot?friend.name:c.name||card.name||"Character",100),
+    appearance:[age>=18?"Age "+age:"",clean(appearance,1000),appearance!==description?clean(description,800):""].filter(Boolean).join(" "),
+    traits:"",focus:[],refs:[],closet:[],previousRevision:profile?.anchor?.revision??null};
+}
+export function profile(card,slot=null,worn={},editor=null) {
+  const raw=parse(card.data)||{}, c=raw.data??raw, ext=c.extensions||{};
+  const friend=slot&&ext.chromaLikenessFriends?.[slot];
+  if(slot&&(!/^f[a-z0-9]+$/.test(slot)||typeof friend?.name!=="string"))throw new Error("Unknown recurring friend");
+  const p=slot?friend.profile:ext.chromaLikenessProfile, a=p?.anchor;
+  if(a&&(!validReference(a)||p.version!==1))throw new Error("Unsupported saved likeness reference");
+  const id=slot?card.id+"~friend~"+slot:card.id;
+  const refs=a?[a,...(Array.isArray(p.extras)?p.extras.filter(validReference).slice(0,2):[])].map(x=>"data:"+x.mime+";base64,"+x.bytes):[];
+  return {id,group:!slot&&ext.chromaLikenessGroup===true,explicitLook:slot?!!friend.appearance:cardAppearance(c,false)!==c.description,...(slot?{owner:card.id}:{}),
+    name:clean(slot?friend.name:c.name||card.name||"Character",100),
+    appearance:clean(slot?friend.appearance||friend.description:cardAppearance(c,p?.learning?.[a?.revision]?.freshPortrait),1000),
+    ...traitsFrom(p,editor,refs),anchorRevision:a?.revision,closet:closetEntries(slot?friend.closet:ext.chromaLikenessCloset,worn[id]),
+    refs};
+}
+export function profiles(card,base=profile,worn={},editor=null){
+  const raw=parse(card.data)||{}, c=raw.data??raw;
+  const slots=Object.entries(c.extensions?.chromaLikenessFriends||{}).filter(([k,v])=>/^f[a-z0-9]+$/.test(k)&&typeof v?.name==="string").slice(0,12);
+  const people=[base(card,null,worn,editor)];
+  for(const [slot] of slots){
+    // One stale reference should not stop the primary character or other friends.
+    try{people.push(profile(card,slot,worn,editor));}catch{ /* explicit selections will fail cast validation */ }
+  }
+  return people;
+}
+export function wardrobeState(state,people){
+  const outfits={...state?.outfits}, outfitKeys={...state?.outfitKeys};
+  for(const person of people){
+    const key=outfitKeys[person.id];
+    if(!key)continue;
+    const item=person.closet?.find(x=>x.key===key);
+    if(item)outfits[person.id]=item.outfit;
+    else delete outfitKeys[person.id];
+  }
+  return {...state,outfits,outfitKeys};
+}
+// Read network responses with a hard byte limit before decoding.
+export async function boundedBody(response,maxBytes){
+  const declared=Number(response.headers.get("content-length")||0);
+  if(declared>maxBytes){await response.body?.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
+  if(!response.body)throw new Error("Provider returned an empty response");
+  const reader=response.body.getReader(), chunks=[];
+  let size=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.byteLength;
+      if(size>maxBytes){await reader.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
+      chunks.push(Buffer.from(value));
+    }
+  }finally{reader.releaseLock();}
+  return Buffer.concat(chunks,size);
+}
+async function boundedJson(response,maxBytes){return JSON.parse((await boundedBody(response,maxBytes)).toString("utf8"));}
+async function send(url,key,body,fetcher,timeout=120000) {
+  const r=await fetcher(url,{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json"},body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(timeout)});
+  if(!r.ok){
+    // Keep a short piece of the provider's error text: it says whether a prompt was too
+    // long or refused. Never logged with credentials; the key is only in the request.
+    const e=new HttpError(r.status,"Provider");
+    try{e.detail=(await boundedBody(r,8192)).toString("utf8").replace(/\s+/g," ").slice(0,600);}catch{}
+    throw e;
+  }
+  return r;
+}
+// The operator explicitly opts into image analysis independently from writing.
+// A missing RedPill key must never cause photos to be sent to another provider.
+export function visionSettings(env){
+  const model=env.CHROMA_REDPILL_VISION_MODEL?.trim();
+  return model?{provider:"redpill",key:env.CHROMA_REDPILL_KEY?.trim(),vision:model}:
+    {provider:"venice",key:env.CHROMA_VENICE_KEY,vision:env.CHROMA_GARMENT_VISION_MODEL};
+}
+export const visionCacheId=cfg=>cfg.provider==="redpill"?"redpill:"+cfg.vision:cfg.vision;
+export function visionPost(cfg,body,fetcher){
+  const provider=cfg.provider??"venice";
+  if(!["redpill","venice"].includes(provider)||!cfg.key)throw Error("Configure worker vision");
+  return send(roots[provider],cfg.key,body,fetcher,90000).then(r=>{
+    if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw Error("Provider declined image");
+    return r;
+  });
+}
+// Server diagnostics: one tiny request through the worker's own writer settings
+// and keys, so a passing test shows that Docker (not this browser) can write.
+export async function writerPing(cfg,fetcher=fetch){
+  const r=await send(roots[cfg.provider],cfg.textKey,{model:cfg.writer,stream:false,max_tokens:40,temperature:0,
+    ...(cfg.provider==="venice"?{venice_parameters:{include_venice_system_prompt:false}}:{}),
+    messages:[{role:"system",content:"Reply with JSON only: {\"ok\":true}"},{role:"user",content:"Connection test."}]},fetcher,60000);
+  const data=await boundedJson(r,256*1024);
+  const text=String(data.choices?.[0]?.message?.content||"").trim();
+  if(!text)throw new Error("Writer returned an empty reply");
+  return {model:cfg.writer,reply:text.replace(/\s+/g," ").slice(0,60)};
+}
+export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},manual=false,direct=null,options={}) {
+  const rows=turns.filter(t=>{
+    const extra=parse(t.extra)||{};
+    return ["assistant","character","model","narrator","user"].includes(t.role)&&!extra.hiddenFromAI&&!extra.hiddenFromAICharacterIds?.length&&(!extra.chromaLikeness||(manual&&options.includeReply&&options.includeReply===t.id));
+  }).slice(-10);
+  const recent=rows.map((t,i)=>{
+    const speaker=people.find(x=>x.id===t.characterId);
+    const limit=i>=rows.length-2?6000:1200, text=String(t.content||"");
+    const content=text.length>limit?text.slice(0,limit/3)+" … "+text.slice(-Math.floor(limit*2/3)):text;
+    return {role:t.role,speaker:speaker?.name||t.role,characterId:speaker?.id,content};
+  });
+  const memory=Object.fromEntries(["mood","location","time","date","weather","activity"].map(k=>[k,state[k]]));
+  const styles={phone:"Use natural phone photography.",scene:"Use a cinematic story still.",candid:"Use a candid photograph.",editorial:"Use an editorial photo shoot."};
+  const style=Object.hasOwn(styles,cfg.style)?cfg.style:mode==="conversation"?"phone":"scene";
+  const instructions=[
+    styles[style],
+    options.pov?"When the viewer is present, use their first-person eye level. Preserve the original viewpoint for a selfie or a photo sent from elsewhere.":"",
+    "Read recent turns oldest to newest. The final correction overrides earlier descriptions, then current tracker, then remembered state. Low confidence scores mean pay extra attention to matching that trait to the heart. Match speaker IDs and quoted speaker labels. Never picture a group card itself.",
+    "Even with picture false, optionally update mood {level:0-10,note}, location, time, date, weather, activity and outfits by ID only on clear evidence. Preserve unchanged garments when one changes. Use the complete resulting outfit.",
+    "For lookMode extract, return looks by ID with only stable physical traits explicitly in that card. For imagine, fill in unspecified physical traits consistently. Omit clothes, dialogue and setting. Apply the look to the prompt.",
+    options.discover?"For recurring named adult fictional speakers only, return newPeople as [{host:card ID,name,appearance}]. Exclude the player.":"",
+    options.stateOnly?"State update only. Always return picture false.":"",
+    options.caption?"Include text, one brief in-character line accompanying a photo.":"",
+    options.previousPhoto?"Keep the cast, setting and wardrobe consistent with the previous frame. Vary camera angle and pose.":""
+  ].join(" ");
+  state=wardrobeState(state,people);
+  const editor=cfg.imageProvider==="spicyapi"&&people.some(p=>p.refs?.length)&&spicyEditProfile(cfg.edit);
+  const hint=editor?" For a reference edit, omit age and identity details already supplied by the reference. "+editor.writer+
+    " Write the prompt in up to "+editor.scene+" characters."+(editor.refs===1?" Decline a two-person reference edit.":""):"";
+  // Longer, concrete scenes for editors that read them (see spicyEditProfile).
+  const promptMax=editor?Math.max(1400,editor.scene+400):1400;
+  // Same picture rules as the browser release on main: requests and photos taken
+  // in the story are pictured at the user's heat level; only minors are refused.
+  const photoTaken=Boolean(options.asked&&!options.stateOnly);
+  // Photo sets, as on main: one writer call plans every frame, so the set is one
+  // sequence (same people, place and light) that builds towards its last photo.
+  const set=options.set&&!options.stateOnly?{count:Math.min(4,Math.max(2,Number(options.set.scenes?.length||options.set.count)||3)),
+    scenes:Array.isArray(options.set.scenes)?options.set.scenes.slice(0,4):[],dare:clean(options.set.dare,300),premise:clean(options.set.premise,1800)}:null;
+  const setRule=set?["Plan a photo set of exactly "+set.count+" "+(mode==="conversation"?"photos sent one after another in this moment.":"pictures that follow this story moment as it unfolds, like frames of one scene."),
+    "Return JSON only: {picture:true, shots:[{characterId:string, characterIds?:string[], prompt:string, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}}], framing?:portrait|landscape|square"+(set.dare||options.caption?", caption:string":"")+"} with one shot per photo, or {picture:false, reason:string}.",
+    "Same people, same place and lighting throughout. The set builds: each photo is a little bolder than the last (pose, framing, how much the outfit reveals), ending on the strongest image the tone allows. Vary the camera angle and pose between photos. Repeat the location and outfit details in every prompt so each stands alone.",
+    set.scenes.length?"Follow the user's shot list in requestedShots, in order, one shot per line; keep each line's subject.":"",
+    set.premise?"Build the set around requestedScene.":"Build the set from the recent chat.",
+    set.dare?'The set answers this dare, playfully and fully within the tone: "'+set.dare.replace(/"/g,"'")+'".':"",
+    set.dare||options.caption?"caption is one short line the character sends with the set, in her voice.":""].filter(Boolean).join(" "):"";
+  const system=insist=>[
+    "You decide whether the latest chat moment becomes a picture and write its prompt for an adults-only app about invented adult characters.",
+    set?setRule:"Return JSON only: {picture:boolean, characterId:string, characterIds?:string[], prompt:string, framing?:portrait|landscape|square, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}, reason?:string}. When picture is false, give the reason in a few words.",
+    "A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, a postponed or declined photo, or a request already fulfilled is not.",
+    "Distinguish the sender and photographer from the people visible. When anyone takes a photo or video of someone, picture the people being photographed from that camera's point of view. A friend sending a selfie pictures herself.",
+    photoTaken?"A photo is being taken, sent or asked for in the latest exchange: picture what that camera captures, unless it clearly shows nobody among the supplied characters.":"",
+    insist||manual&&!options.stateOnly?"The user asked for this picture: you must choose who is visible and describe it. Return picture:false only if it would show a minor or nobody among the supplied characters.":photoTaken?"":"If no photo fits the moment, return picture:false.",
+    "Choose only supplied character IDs; at most two pictured people. Name each visible person with their current pose, clothes and surroundings, consistent with the latest scene. Use an existing wardrobe key only when the scene clearly uses that exact saved outfit; never invent a key.",
+    direct?"For a requested scene, use only the selected cast and picture the requested scene as asked; never change its subject.":"",
+    "Every person pictured is an adult: never change a character's stated age, never describe anyone as a child or teenager, and return picture:false if the moment involves a minor. For uncertain identity, an unknown subject or a larger group, return picture:false.",
+    "Scene tone: "+heatRule(options.heat,memory.mood)+hint,
+    instructions
+  ].filter(Boolean).join(" ");
+  const ask=insist=>send(roots[cfg.provider],cfg.textKey,{
+    // As on main: a low temperature, and Venice's own system prompt switched off.
+    model:cfg.writer,stream:false,max_tokens:set?1000+set.count*(editor?700:500):editor?1600:1200,temperature:0.3,
+    ...(cfg.provider==="venice"?{venice_parameters:{include_venice_system_prompt:false}}:{}),
+    messages:[
+      {role:"system",content:system(insist)},
+      {role:"user",content:JSON.stringify({mode,daily,manual,requestedScene:set?set.premise||null:direct?.scene||null,...(set?{photoCount:set.count,requestedShots:set.scenes.length?set.scenes:undefined,dare:set.dare||undefined}:{}),requestedCast:direct?.characterIds||null,style:cfg.style,
+        memory,tracker:options.tracker,frame:options.frame,previousPhoto:options.previousPhoto,
+        characters:people.map(({id,name,appearance,traits,confidence,closet,group,extract})=>({id,name,appearance,traits,confidence,group,lookMode:extract?.mode,
+          outfit:state.outfits?.[id]||"",wardrobeKey:state.outfitKeys?.[id]||null,
+          // The worn outfit first, then up to 15 more, so larger wardrobes stay usable by name.
+          wardrobe:(closet||[]).slice().sort((a,b)=>(b.key===state.outfitKeys?.[id])-(a.key===state.outfitKeys?.[id])).slice(0,16).map(({key,title,outfit})=>({key,title,outfit:outfit.slice(0,200)}))})),recent})}
+    ]
+  },fetcher);
+  const read=async r=>{
+    const data=await boundedJson(r,1024*1024);
+    if(data.choices?.[0]?.finish_reason==="length")throw new Error("Writer response truncated");
+    const raw=String(data.choices?.[0]?.message?.content||"").trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g,"");
+    try{return JSON.parse(raw)}catch{throw new Error("Invalid writer response")}
+  };
+  let p=await read(await ask(false));
+  // As on main: a photo was asked for or taken in the story, but the writer pictured
+  // nobody. Ask once more, insisting. Manual requests already insist the first time.
+  // The retry is a separate provider attempt: the worker reserves and records it,
+  // and refuses it when the text allowance is spent or the jobs were paused.
+  let retryRefused=false;
+  if(p?.picture===false&&options.asked&&!manual&&!options.stateOnly){
+    if(await options.onRetry?.()===false)retryRefused=true;
+    else p=await read(await ask(true));
+  }
+  const updates=options.capture&&p?Object.fromEntries(["outfits","outfitKeys","mood","location","time","date","weather","activity","newPeople","looks"].filter(k=>p[k]!=null).map(k=>[k,p[k]])):null;
+  const skip=(reason,result=null,why="")=>{options.onSkip?.(reason,why);return result;};
+  const why=retryRefused?"no second attempt: text allowance reached or jobs paused":typeof p?.reason==="string"?p.reason.replace(/[\u0000-\u001f\u007f]+/g," ").replace(/\s+/g," ").trim().slice(0,120):"";
+  if(options.stateOnly)return skip("state update only",updates?{picture:false,updates}:null);
+  if(p?.picture===false)return skip(options.asked||manual?"writer declined requested photo":"writer declined photo",updates?{picture:false,updates}:null,why);
+  if(p?.picture!==true)throw new Error("Writer did not return a boolean picture decision");
+  if(set){
+    const list=Array.isArray(p.shots)?p.shots.filter(x=>x&&typeof x==="object").slice(0,set.count):[];
+    if(list.length<2)throw new Error("Writer returned no usable photo set");
+    const shots=[];
+    for(const shot of list){
+      const one=shape({...shot,framing:shot.framing||p.framing});
+      if(!one)return null;
+      shots.push(one);
+    }
+    return {set:true,shots,caption:clean(p.caption,300),...(updates?{updates}:{})};
+  }
+  const one=shape(p);
+  return one&&{...(updates?{updates}:{}),...(options.caption?{text:clean(p.text,300)}:{}),...one};
+  function shape(p){
+  if(!people.some(c=>c.id===p.characterId)||typeof p.prompt!=="string"||!p.prompt.trim()||p.prompt.length>promptMax)throw new Error("Invalid photo plan");
+  if(mentionsMinor(p.prompt)) return skip("prompt rejected by validation");
+  const requested=Array.isArray(p.characterIds)&&p.characterIds.length?p.characterIds:[p.characterId];
+  const ids=[...new Set(requested)];
+  if(ids.length>2||ids.some(id=>!people.some(c=>c.id===id&&!c.group))||!ids.includes(p.characterId))throw new Error("Invalid pictured cast");
+  if(direct&&(ids.length!==direct.characterIds.length||direct.characterIds.some(id=>!ids.includes(id))))throw new Error("Planned cast differs from requested cast");
+  if(editor&&ids.length>1&&ids.some(id=>people.find(x=>x.id===id).refs?.length)&&
+     (editor.refs===1||ids.some(id=>!people.find(x=>x.id===id).refs?.length)))return skip("pair needs two hearts and a multi-image editor");
+  const outfits={},outfitKeys={};
+  for(const id of ids){
+    const item=people.find(x=>x.id===id)?.closet?.find(x=>x.key===p.outfitKeys?.[id]);
+    if(item){outfits[id]=item.outfit;outfitKeys[id]=item.key;continue;}
+    const outfit=p.outfits?.[id];
+    const worn=state.outfitKeys?.[id];
+    if(!p.outfitKeys?.[id]&&worn&&typeof outfit==="string"&&
+       outfit.trim().toLowerCase()===state.outfits[id].trim().toLowerCase()){
+      outfits[id]=state.outfits[id];outfitKeys[id]=worn;continue;
+    }
+    if(typeof outfit==="string"&&outfit.trim()&&outfit.length<=600&&!mentionsMinor(outfit))outfits[id]=adultWording(outfit);
+  }
+  const requestedRatio={"portrait":"3:4","landscape":"4:3","square":"1:1"}[p.framing];
+  const ratio=["1:1","3:4","4:3","2:3","3:2","9:16","16:9"].includes(cfg.ratio)?cfg.ratio:requestedRatio||(mode==="conversation"?"3:4":"4:3");
+  return {characterId:p.characterId,characterIds:ids,prompt:adultAnchor+" "+adultWording(p.prompt),ratio,outfits,outfitKeys,...(spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{}),
+    ...(editor&&spicyLocalEdit(direct?.scene)?{localEdit:true}:{})};
+  }
+}
+function spicyRequest(cfg,p,cast){
+  const editing=cast.some(person=>person.refs?.length);
+  const model=editing?cfg.edit:cfg.gen;
+  const base={provider:"spicyapi",model,ratio:p.ratio||"1:1"};
+  if(!editing){
+    const notes=(p.changeOutfit?[]:p.guidance||[]).map(g=>cast[g.index].name+" wears "+g.description+
+      (g.corrections?.length?". Preserve "+g.corrections.join(", ")+".":""));
+    // Seedream and FLUX.2 pictures from text get the same look and limits as their edits.
+    // Z-Image draws every word it reads, so it gets neither.
+    const kind=/seedream/.test(model)?"five":/flux-2/.test(model)?"flux":"";
+    const q=kind?spicyQuality(kind,cast.length,p.prompt):{look:"",limits:""};
+    const anchor=p.prompt.startsWith(adultAnchor)?adultAnchor:"";
+    const scene=anchor?p.prompt.slice(anchor.length).trim():p.prompt;
+    return {...base,prompt:[anchor,scene,...notes,q.look,q.limits].filter(Boolean).join(" ").slice(0,5000),references:[]};
+  }
+  const spec=spicyEditProfile(model);
+  if(!spec||cast.some(person=>!person.refs?.length)||cast.length>spec.refs)
+    throw Error("This edit requires one heart per person and a compatible editor");
+  const single=cast.length===1;
+  const references=single?cast[0].refs.slice(0,Math.min(3,spec.refs)):cast.map(person=>person.refs[0]);
+  const angles=references.length-cast.length;
+  const garments=[];
+  if(!p.changeOutfit)for(const [index,person] of cast.entries()){
+    const guidance=p.guidance?.find(g=>g.index===index);
+    const photo=Boolean(single&&p.clothing?.data&&spec.refs>references.length);
+    if(photo)references.push(p.clothing.data);
+    const description=guidance?.description||p.clothing?.description||p.outfits?.[person.id];
+    if(photo||description)garments.push({index,photo,description,notes:guidance?.emphasis,corrections:guidance?.corrections});
+  }
+  const scene=p.prompt.startsWith(adultAnchor)?p.prompt.slice(adultAnchor.length).trim():p.prompt;
+  const prompt=spicyEditPrompt({model,scene,people:cast,angles,garments,local:p.localEdit,
+    follow:Boolean(p.followPhoto&&single&&angles>0),anchor:adultAnchor});
+  return {...base,prompt,references};
+}
+export function imageRequest(cfg,p,person) {
+  const cast=Array.isArray(person)?person:[person];
+  if(!cast.length||cast.some(x=>!x))throw new Error("Missing pictured cast");
+  if(cfg.imageProvider==="spicyapi")return spicyRequest(cfg,p,cast);
+  const references=cast.length===1?cast[0].refs.slice(0,3):cast.flatMap(x=>x.refs.slice(0,1));
+  const clothing=!p.changeOutfit&&cast.length===1&&p.clothing;
+  if(clothing)references.push(clothing.data);
+  const editing=references.length>0;
+  const model=editing?cfg.edit:cfg.gen;
+  if(!model&&cfg.imageProvider!=="comfyui")throw new Error("Save a compatible reference editing model before processing a hearted character");
+  const ratio=p.ratio||"1:1";
+  const sizes={"1:1":[1024,1024],"3:4":[768,1024],"4:3":[1024,768],"2:3":[768,1152],"3:2":[1152,768],"9:16":[576,1024],"16:9":[1024,576]};
+  const [width,height]=sizes[ratio]||sizes["1:1"];
+  // Reference numbers follow the actual upload order. A pair can have a
+  // single heart, including one belonging only to the second subject.
+  let identity=cast.length>1?" Exactly two people. Keep their identities distinct.":"";
+  let indexOfHeart=0;
+  const owner=i=>"person "+(i+1)+(cast[i].name?" ("+clean(cast[i].name,48)+")":"");
+  for(const [i,person] of cast.entries()){
+    if(!person.refs.length)continue;
+    const features=(person.focus||[]).filter(k=>traitKeys.includes(k)).slice(0,3);
+    if(cast.length>1){
+      identity+=" Image "+(++indexOfHeart)+" supplies only the identity of "+owner(i)+".";
+      if(features.length)identity+=" Match "+owner(i)+"'s "+features.join(", ")+" to that image.";
+    }else{
+      const n=references.length-Number(!!clothing);
+      if(n>1)identity+=" Images 1 through "+n+" are views of the same person. Use Image 1 for identity.";
+      if(features.length)identity+=" Closely match the first reference in these features: "+features.join(", ")+".";
+    }
+  }
+  const directions=(p.changeOutfit?[]:p.guidance||[]).map(({index,description,emphasis=[],corrections=[]})=>
+    " Keep the approved clothing"+(cast.length>1?" for "+owner(index):"")+": "+description+"."+
+    (emphasis.length?" Match the "+emphasis.join(", ")+" details especially closely.":"")+
+    (corrections.length?" Preserve "+corrections.join(", ")+".":"")).join("");
+  const prompt=p.prompt+identity+directions+(clothing?
+    " Use the last image only for the clothing. Ignore its face, body, setting and text."+(directions?"":" Match these garments: "+clothing.description):"");
+  return {provider:cfg.imageProvider??"venice",model,ratio,width,height,prompt,references};
+}
+export async function image(cfg,p,person,fetcher=fetch){
+  if(cfg.shared)throw Error("Shared media must go through Marinara");
+  let request=imageRequest(cfg,p,person);
+  const routed=explicitRequest(cfg,p,person,request);
+  if(routed){request=routed.request;cfg={...cfg,[request.references.length?"edit":"gen"]:routed.model};}
+  if(cfg.imageProvider==="spicyapi"){
+    const {renderSpicy}=await import("./spicy-api.mjs");
+    try{return await renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed});}
+    catch(e){
+      // SpicyAPI marks FLUX.2 Pro as filtered and found it refusing portrait edits; a refused
+      // task isn't charged. Try once on Seedream 5.5, reserved like any other retry.
+      const plan=fluxFallback(cfg,p,person,request,e);
+      // No retry hook (a server test picture) means nobody reserved the second call: don't make it.
+      if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
+      const r=await renderSpicy(plan.request,cfg.imageKey,fetcher,{id:(cfg.jobId||randomUUID())+"-retry",allowed:cfg.allowed});
+      return {...r,recovered:plan.reason};
+    }
+  }
+  // A limit learned from an earlier length error is applied before the first attempt.
+  const learned=Number(cfg.promptLimits?.[request.provider+"|"+request.model]);
+  if(learned>0&&request.prompt.length>learned)request={...request,prompt:clipPrompt(request.prompt,learned)};
+  const negative=request.references.length?"":cfg.negative;
+  try{return await renderImage(request,cfg.imageKey,fetcher,negative);}
+  catch(e){
+    const plan=imageRecovery(cfg,p,person,request,e);
+    // The retry is a second paid image call: the worker reserves and records it first.
+    // Without a hook that says yes (a server test picture), it is never made.
+    if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
+    const r=await renderImage(plan.request,cfg.imageKey,fetcher,plan.request.references.length?"":cfg.negative);
+    return {...r,recovered:plan.reason};
+  }
+}
+export async function renderImage({provider,model,ratio,width,height,prompt,references},key,fetcher=fetch,negative=""){
+  const editing=references.length>0;
+  if(provider==="runware"){
+    const taskUUID=randomUUID();
+    const task={taskType:"imageInference",taskUUID,model,positivePrompt:prompt,width,height,numberResults:1,outputType:"dataURI",outputFormat:"PNG",includeCost:true};
+    if(editing)task.inputs={referenceImages:references};
+    const r=await send("https://api.runware.ai/v1",key,[task],fetcher,360000);
+    const data=await boundedJson(r,48*1024*1024);
+    if(data.errors?.length)throw new Error("Runware rejected image request");
+    const row=data.data?.find(x=>x.taskUUID===taskUUID);
+    const match=typeof row?.imageDataURI==="string"&&row.imageDataURI.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
+    if(!match||match[2].length>40*1024*1024)throw new Error("Runware returned no usable inline image");
+    const cost=Number(row.cost);
+    return {blob:await checkedImage(new Blob([Buffer.from(match[2],"base64")],{type:match[1]})),model,...(Number.isFinite(cost)&&cost>=0&&cost<100?{cost}:{})};
+  }
+  if(provider!=="venice")throw Error("Unsupported adapter");
+  // As on main: safe_mode stays off, or Venice blurs adult pictures. The prompt carries the adult anchor.
+  const body=editing?{modelId:model,prompt,images:references,aspect_ratio:ratio,output_format:"png",safe_mode:false}
+    :{model,prompt,width,height,format:"png",safe_mode:false,...(negative&&veniceNegative.has(model)?{negative_prompt:negative}:{})};
+  const r=await send(imageRoot+(editing?"multi-edit":"generate"),key,body,fetcher,360000);
+  if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw new Error("Provider declined image");
+  let blob;
+  if(editing){blob=new Blob([await boundedBody(r,30*1024*1024)],{type:(r.headers.get("content-type")||"").split(";")[0]});}
+  else{const data=await boundedJson(r,48*1024*1024);const b64=data.images?.[0];if(typeof b64!=="string"||b64.length>40*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(b64))throw new Error("No usable picture");blob=new Blob([Buffer.from(b64,"base64")],{type:"image/png"});}
+  return {blob:await checkedImage(blob),model};
+}
+export async function checkedImage(blob){
+  if(!/^image\/(png|jpeg|webp)$/.test(blob.type)||blob.size===0||blob.size>30*1024*1024)throw new Error("Invalid image response");
+  const bytes=new Uint8Array(await blob.slice(0,16).arrayBuffer());
+  const png=bytes.length>=8&&[137,80,78,71,13,10,26,10].every((x,i)=>bytes[i]===x);
+  const jpeg=bytes[0]===255&&bytes[1]===216&&bytes[2]===255;
+  const webp=Buffer.from(bytes.slice(0,4)).toString()==="RIFF"&&Buffer.from(bytes.slice(8,12)).toString()==="WEBP";
+  const mime=png?"image/png":jpeg?"image/jpeg":webp?"image/webp":null;
+  if(!mime)throw new Error("Image payload signature invalid");
+  if(blob.type!==mime)blob=new Blob([blob],{type:mime});
+  return blob;
+}
