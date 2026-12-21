@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { photoCue } from "./adult-rules.mjs";
 export const WORKER_VERSION=(()=>{try{return String(JSON.parse(readFileSync(new URL("./package.json",import.meta.url),"utf8")).version||"unknown").slice(0,32);}catch{return "unknown";}})();
 import { MEDIA_DIR, ready, exchange, takeResult, acknowledge } from "./media-exchange.mjs";
+import { recoverGalleryPhoto } from "./gallery-recovery.mjs";
 import { PhotoSpool } from "./recovery.mjs";
 import { pathToFileURL } from "node:url";
 const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) && !(parse(c.metadata)||{}).internalAssistant;
@@ -252,7 +253,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,cardVision:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,cardVision:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -277,6 +278,8 @@ export class Worker {
     }
     if(!c?.enabled || c.protocol!=="native-v1" || !c.revision){await this.heartbeat(ext,"standby (native worker)");return;}
     if(Date.now()-this.reviewAt>=60000){this.reviewAt=Date.now();await this.reconcile();}
+    // Local gallery recovery remains available when provider settings are invalid.
+    if(c.paused===true && s.serverPhotoRecovery)await recoverGalleryPhoto(this,ext,s,c,scopeChats);
     if(settings.error){
       await this.heartbeat(ext,"Docker settings rejected",c.paused?{drainedRevision:c.revision,drainedToken:c.pauseToken||null,drainedAt:Date.now()}:{});
       return;
