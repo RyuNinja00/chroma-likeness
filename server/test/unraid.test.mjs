@@ -61,15 +61,16 @@ esac
   return {dir,home,config,run,helper:join(home,"manage.sh")};
 }
 
-test("documented Git clone installs and updates from the integration branch, then keys work without a checkout",t=>{
+test("documented Git clone installs and updates from main, then keys work without a checkout",t=>{
   const {dir,home,config,helper,run}=fixture(t);
   const url="https://github.com/RyuNinja00/chroma-likeness.git";
   const command=read(join(root,"server/UNRAID.md")).split("## 2. Install")[1].split("```bash")[1].split("```")[0];
-  assert.ok(command.includes(url)&&command.includes("credential.helper="));
+  assert.ok(command.includes("--branch main "+url));
+  assert.ok(!command.includes("credential.helper="),"allow configured Git credentials for the private repository");
   const remote=join(dir,"remote"),tmp=join(dir,"tmp"),script=join(dir,"clone.sh");
   mkdirSync(tmp);mkdirSync(remote);
   const git=(...args)=>execFileSync("git",args,{cwd:remote,stdio:"pipe"});
-  git("init","-b","feature/picture-test");
+  git("init","-b","main");
   mkdirSync(join(remote,"scripts"));mkdirSync(join(remote,"server"));
   cpSync(install,join(remote,"scripts/install-unraid.sh"));
   for(const name of readdirSync(join(root,"server")).filter(n=>n.endsWith(".mjs")||["Dockerfile","package.json"].includes(n)))
