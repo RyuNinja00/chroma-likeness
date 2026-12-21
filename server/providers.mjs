@@ -49,20 +49,84 @@ export function validate(config, env=process.env) {
   return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto",
     negative:config.negative===undefined?defaultNegative:clean(String(config.negative),1500),explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
 }
+
+// Model-family classifier shared across Venice, Runware, and SpicyAPI server requests.
+export function promptFamilyFor(model, editing=false){
+  const id=String(model||"");
+  if(/seedream|seededit/i.test(id))return "seedream";
+  if(/minimax|hailuo|(?:^|[\/_ -])h3(?:[\/_ -]|$)/i.test(id))return "minimax";
+  if(/flux[-_ ]?2|klein/i.test(id))return "flux";
+  if(editing&&/qwen/i.test(id))return "qwen";
+  if(!editing&&/\b(?:pony|wai|illustrious|animagine|noobai)\b|wai-|illustrious|pony/i.test(id))return "tags";
+  if(/z-?image/i.test(id))return "zimage";
+  return editing?"instruct":"natural";
+}
+
+function supportsNegative(provider,model){
+  const id=String(model||"");
+  if(/flux|seedream|seededit|qwen|z-?image|minimax|hailuo|gpt-image|nano-banana|gemini|imagen/i.test(id))return false;
+  if(provider==="venice")return veniceNegative.has(id)||/lustify|chroma|pony|wai-|illustrious|juggernaut|cyberrealistic/i.test(id);
+  if(provider==="runware")return /sdxl|sd15|lustify|chroma|pony|wai-|illustrious|juggernaut|cyberrealistic|pornmaster|realistic/i.test(id);
+  return false;
+}
+
+function qualityPrefixFor(model,editing){
+  if(editing)return "";
+  const id=String(model||"");
+  if(/pony/i.test(id))return "score_9, score_8_up, score_7_up, ";
+  if(/wai-|illustrious/i.test(id))return "masterpiece, best quality, ";
+  return "";
+}
+
+function modelWriterHint(cfg,editing){
+  const model=editing?cfg.edit:cfg.gen;
+  if(!model)return "";
+  const family=promptFamilyFor(model,editing);
+  const hints={
+    flux:" Write natural sentences, most important first: subject and action, outfit with fabrics and colours, setting, named light source and camera. Describe only what should be visible in positive terms.",
+    seedream:" Write short concrete sentences: subject, action, clothing fabric and colour, setting, named light source and camera framing. Replace abstract mood words with concrete visual details.",
+    qwen:" Use one concise edit instruction focusing on what changes; omit camera boilerplate.",
+    minimax:" Write full sentences: subject and action, camera height and distance, foreground/midground/background, sharp focus target and named light source.",
+    zimage:" Write a concrete camera-directed description of only what should appear in the photo; never mention things to avoid or leave out.",
+    tags:" Write concise comma-separated booru tags: subject count first (1woman, solo), then outfit, pose, setting, lighting and framing."
+  };
+  return hints[family]||"";
+}
+
 // Settings → explicit scenes, as on main: unless set to "chosen", an explicit scene skips
 // models whose makers filter explicit pictures and goes straight to the uncensored one.
 const explicitWords=/\b(?:nude|naked|topless|bottomless|undressed|unclothed|bare (?:breasts?|chest|skin|body|bottom|butt)|nipples?|breasts? (?:bare|exposed|uncovered)|genitals?|vulva|labia|clitoris|penis|erect|vagina|pussy|cock|anus|sex|intercourse|penetrat\w*|oral|blowjob|fellatio|cunnilingus|masturbat\w*|orgasm\w*|straddl\w*|cum|cumming|cumshot)\b/i;
 export function filtersExplicit(model){
   const id=String(model||"");
   if(/uncensored|spicy|lustify|pornmaster|chroma|pony|juggernaut|cyberrealistic|z-?image/i.test(id))return false;
-  return /seedream|seededit|minimax|hailuo|gpt-image|nano-banana|gemini|imagen|flux|kling|krea|ideogram|recraft|luma|grok|wan-?2|hunyuan|firered|qwen-image-[23]/i.test(id);
+  return /seedream|seededit|minimax|hailuo|gpt-image|nano-banana|gemini|imagen|flux|kling|krea|ideogram|recraft|luma|mai-image|grok|wan-?2|hunyuan|firered|qwen-image-[23]/i.test(id);
 }
 const uncensored={venice:{edit:"qwen-edit-uncensored",gen:"lustify-v8"},spicyapi:{edit:"alibaba/qwen-image-spicy-edit/edit",gen:"alibaba/z-image-spicy-pro/text-to-image"}};
+function pairSafeUncensored(cfg,p,person,editing){
+  const cast=Array.isArray(person)?person:[person];
+  const provider=cfg.imageProvider;
+  const targetEdit=editing?uncensored[provider]?.edit:"";
+  if(targetEdit){
+    const spec=provider==="spicyapi"?spicyEditProfile(targetEdit):null;
+    if(!spec||cast.length<=spec.refs){
+      try{return {model:targetEdit,request:imageRequest({...cfg,edit:targetEdit},p,person)};}catch{}
+    }
+  }
+  // No multi-ref uncensored editor fits this cast (e.g. 2-person pair on SpicyAPI where Qwen is 1-ref):
+  // fall back to uncensored text-to-image with written traits preserved instead of failing on a filtered model.
+  const targetGen=uncensored[provider]?.gen;
+  if(!targetGen)return null;
+  const textOnlyCast=cast.map(c=>({...c,refs:[]}));
+  const traitsNote=cast.map(c=>c.traits?`${c.name||"Subject"}: ${c.traits}`:"").filter(Boolean).join(" ");
+  const nextPlan=traitsNote&&!p.prompt.includes(traitsNote)?{...p,prompt:`${p.prompt} ${traitsNote}`}:p;
+  try{return {model:targetGen,request:imageRequest({...cfg,gen:targetGen},nextPlan,textOnlyCast)};}catch{return null;}
+}
 export function explicitRequest(cfg,p,person,request){
   if(cfg.explicitRoute==="chosen"||!explicitWords.test(p.prompt)||!filtersExplicit(request.model))return null;
-  const role=request.references.length?"edit":"gen",to=uncensored[cfg.imageProvider]?.[role];
+  const editing=request.references.length>0;
+  const role=editing?"edit":"gen",to=uncensored[cfg.imageProvider]?.[role];
   if(!to||to===request.model)return null;
-  try{return {model:to,request:imageRequest({...cfg,[role]:to},p,person)};}catch{return null;}
+  return pairSafeUncensored(cfg,p,person,editing);
 }
 // The extension's default negative prompt (Settings → Negative prompt), sent to models that take one.
 export const defaultNegative="extra heads, two heads, extra faces, duplicate body, conjoined bodies, extra limbs, extra arms, extra legs, extra hands, extra fingers, missing fingers, fused fingers, deformed hands, malformed anatomy, mutated body, distorted face, unnatural proportions, duplicate person, cloned face, blurry, watermark, text, logo, child, underage";
@@ -70,7 +134,7 @@ export const defaultNegative="extra heads, two heads, extra faces, duplicate bod
 const veniceNegative=new Set(["lustify-v8","lustify-v7","chroma"]);
 // As on main: one retry after a content refusal, on the provider's uncensored model.
 const veniceFallback={edit:"qwen-edit-uncensored",gen:"lustify-v8"};
-const refusalWords=/content[ _-]?(?:policy|filter|moderation|safety|violation|review)|moderat(?:ion|ed)|sensitive (?:content|image)|safety (?:check|system|filter|policy)|nsfw|not allowed|prohibited|declined/i;
+const refusalWords=/content[ _-]?(?:policy|filter|moderation|safety|violation|review)|moderat(?:ion|ed)|sensitive (?:content|image)|safety (?:check|system|filter|policy)|nsfw|not allowed|prohibited|inappropriate|flagged|policy violation|declined(?: to generate)?|cannot (?:generate|create) (?:this|that)/i;
 // "at most 1500 characters", "maxLength: 1500", "exceeds 1500 chars", "max 1500".
 export function lengthLimitFrom(text){
   const t=String(text||"");
@@ -85,6 +149,32 @@ function clipPrompt(text,limit){
   const at=cut.lastIndexOf(" ");
   return (at>limit*0.6?cut.slice(0,at):cut).replace(/[\s,;:]+$/,"");
 }
+// Rebuild a prompt to fit a tight character limit by trimming the scene body first while
+// preserving identity/reference roles, outfit notes, and the adult anchor.
+export function rebuildToLimit(cfg,p,person,request,limit){
+  if(!limit||request.prompt.length<=limit)return request;
+  if(cfg.imageProvider==="spicyapi"&&request.references.length){
+    try{
+      const cast=Array.isArray(person)?person:[person];
+      const next=spicyRequest(cfg,p,cast,limit);
+      if(next.prompt.length<=limit)return next;
+    }catch{}
+  }
+  // Structured scene-first shrink for Venice / Runware / SpicyAPI text-to-image:
+  const rawScene=String(p.prompt||"");
+  const hasAnchor=rawScene.startsWith(adultAnchor);
+  const anchor=hasAnchor?adultAnchor+" ":"";
+  const body=hasAnchor?rawScene.slice(adultAnchor.length).trim():rawScene;
+  const over=request.prompt.length-limit;
+  if(body.length>over+48){
+    try{
+      const shortened={...p,prompt:anchor+clipPrompt(body,body.length-over-2)};
+      const rebuilt=imageRequest({...cfg,[request.references.length?"edit":"gen"]:request.model},shortened,person);
+      if(rebuilt.prompt.length<=limit)return rebuilt;
+    }catch{}
+  }
+  return {...request,prompt:clipPrompt(request.prompt,limit)};
+}
 const seedreamFallback={edit:"bytedance/seedream-5.5/edit",gen:"bytedance/seedream-5.5/text-to-image"};
 // Only a task SpicyAPI itself failed (how FLUX.2 refusals arrive) or a 400/422 at
 // submission is retried. A bad key (401/403), no balance (402), rate limit (429), a
@@ -96,19 +186,66 @@ export function fluxFallback(cfg,p,person,request,error){
   const role=request.references.length?"edit":"gen",to=seedreamFallback[role];
   try{return {reason:"refusal",model:to,request:imageRequest({...cfg,[role]:to},p,person)};}catch{return null;}
 }
+// Unified SpicyAPI recovery: prompt-length retry on 400/422 submission errors, FLUX.2 fallback,
+// and Seedream/filtered-model refusal routing to uncensored SpicyAPI models (pair-safe).
+export function spicyRecovery(cfg,p,person,request,error){
+  if(cfg.imageProvider!=="spicyapi"||error?.cancelled||error?.afterRender)return null;
+  const detail=String(error?.message||"")+" "+String(error?.detail||"");
+  const limit=error?.submission&&[400,422].includes(error?.status)?lengthLimitFrom(detail):0;
+  if(limit&&limit<request.prompt.length){
+    return {reason:"prompt length",limit,model:request.model,request:rebuildToLimit(cfg,p,person,request,limit)};
+  }
+  const retryable=Boolean(error?.taskFailed||(error?.submission&&[400,422].includes(error?.status)));
+  if(!retryable)return null;
+  const isFlux=/^black-forest-labs\/flux-2-/.test(request.model);
+  const explicitOrMod=explicitWords.test(p.prompt)||refusalWords.test(detail);
+  // If FLUX.2 failed on a non-explicit scene (or non-moderation error), preserve Seedream 5.5 fallback.
+  if(isFlux&&!explicitWords.test(p.prompt)){
+    const fb=fluxFallback(cfg,p,person,request,error);
+    if(fb)return fb;
+  }
+  // Filtered SpicyAPI model refused (Seedream or explicit FLUX.2): route to pair-safe uncensored SpicyAPI model.
+  if(explicitOrMod&&filtersExplicit(request.model)){
+    const next=pairSafeUncensored(cfg,p,person,request.references.length>0);
+    if(next&&next.model!==request.model)return {reason:"refusal",model:next.model,request:next.request};
+  }
+  return isFlux?fluxFallback(cfg,p,person,request,error):null;
+}
+function parseVeniceSuggestion(detail){
+  try{
+    const parsed=JSON.parse(String(detail||""));
+    const suggested=typeof parsed?.suggested_prompt==="string"?parsed.suggested_prompt.trim():"";
+    const recommended=typeof parsed?.recommended_model==="string"?parsed.recommended_model.trim():"";
+    return suggested?{suggested,recommended}:null;
+  }catch{return null;}
+}
 // What to try after a failed image call: a shorter prompt after a length error, or the
-// uncensored model after a refusal. Returns null when nothing safe can be retried.
+// uncensored model after a refusal. Supports Venice and Runware. Returns null when nothing safe can be retried.
 export function imageRecovery(cfg,p,person,request,error){
-  if(cfg.imageProvider!=="venice")return null;
+  if(!["venice","runware"].includes(cfg.imageProvider))return null;
   const detail=String(error?.message||"")+" "+String(error?.detail||"");
   const limit=error?.status===400||error?.status===422?lengthLimitFrom(detail):0;
-  if(limit&&limit<request.prompt.length)return {reason:"prompt length",limit,model:request.model,request:{...request,prompt:clipPrompt(request.prompt,limit)}};
-  const refused=/Provider declined image/.test(detail)||((error?.status===400||error?.status===422)&&refusalWords.test(String(error?.detail||"")));
+  if(limit&&limit<request.prompt.length){
+    return {reason:"prompt length",limit,model:request.model,request:rebuildToLimit(cfg,p,person,request,limit)};
+  }
+  const refused=/Provider declined image/.test(detail)||((error?.status===400||error?.status===422)&&refusalWords.test(detail));
   if(!refused)return null;
-  const editing=request.references.length>0,fallback=veniceFallback[editing?"edit":"gen"];
-  if(!fallback||fallback===request.model)return null;
-  const next=imageRequest({...cfg,[editing?"edit":"gen"]:fallback},p,person);
-  return {reason:"refusal",model:fallback,request:next};
+  if(cfg.imageProvider==="venice"){
+    const editing=request.references.length>0,fallback=veniceFallback[editing?"edit":"gen"];
+    if(fallback&&fallback!==request.model){
+      const next=pairSafeUncensored(cfg,p,person,editing);
+      if(next)return {reason:"refusal",model:next.model,request:next.request};
+    }
+    const suggestion=parseVeniceSuggestion(error?.detail);
+    if(suggestion){
+      const targetModel=suggestion.recommended||request.model;
+      const nextPlan={...p,prompt:adultAnchor+" "+adultWording(suggestion.suggested)};
+      try{
+        return {reason:"suggested prompt",model:targetModel,request:imageRequest({...cfg,[editing?"edit":"gen"]:targetModel},nextPlan,person)};
+      }catch{}
+    }
+  }
+  return null;
 }
 export const traitKeys=["face","eyes","nose","hair","skin","build"];
 const clean=(x,n)=>typeof x==="string"?x.trim().slice(0,n):"";
@@ -251,6 +388,19 @@ async function send(url,key,body,fetcher,timeout=120000) {
   }
   return r;
 }
+// Bounded transient retry strictly for pre-render HTTP 429/502/503/504 responses (never timeouts).
+async function sendTransient(url,key,body,fetcher,timeout=360000,retryDelayMs=1500){
+  let lastError;
+  for(let attempt=0;attempt<3;attempt++){
+    try{return await send(url,key,body,fetcher,timeout);}
+    catch(e){
+      lastError=e;
+      if(![429,502,503,504].includes(e?.status)||attempt===2)throw e;
+      if(retryDelayMs>0)await new Promise(resolve=>setTimeout(resolve,retryDelayMs*(attempt+1)));
+    }
+  }
+  throw lastError;
+}
 // The operator explicitly opts into image analysis independently from writing.
 // A missing RedPill key must never cause photos to be sent to another provider.
 export function visionSettings(env){
@@ -304,9 +454,11 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     options.previousPhoto?"Keep the cast, setting and wardrobe consistent with the previous frame. Vary camera angle and pose.":""
   ].join(" ");
   state=wardrobeState(state,people);
-  const editor=cfg.imageProvider==="spicyapi"&&people.some(p=>p.refs?.length)&&spicyEditProfile(cfg.edit);
+  const hasRefs=people.some(p=>p.refs?.length);
+  const editor=cfg.imageProvider==="spicyapi"&&hasRefs&&spicyEditProfile(cfg.edit);
   const hint=editor?" For a reference edit, omit age and identity details already supplied by the reference. "+editor.writer+
-    " Write the prompt in up to "+editor.scene+" characters."+(editor.refs===1?" Decline a two-person reference edit.":""):"";
+    " Write the prompt in up to "+editor.scene+" characters."+(editor.refs===1?" Decline a two-person reference edit.":""):
+    modelWriterHint(cfg,hasRefs);
   // Longer, concrete scenes for editors that read them (see spicyEditProfile).
   const promptMax=editor?Math.max(1400,editor.scene+400):1400;
   // Same picture rules as the browser release on main: requests and photos taken
@@ -412,7 +564,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     ...(editor&&spicyLocalEdit(direct?.scene)?{localEdit:true}:{})};
   }
 }
-function spicyRequest(cfg,p,cast){
+function spicyRequest(cfg,p,cast,limit=Infinity){
   const editing=cast.some(person=>person.refs?.length);
   const model=editing?cfg.edit:cfg.gen;
   const base={provider:"spicyapi",model,ratio:p.ratio||"1:1"};
@@ -420,12 +572,15 @@ function spicyRequest(cfg,p,cast){
     const notes=(p.changeOutfit?[]:p.guidance||[]).map(g=>cast[g.index].name+" wears "+g.description+
       (g.corrections?.length?". Preserve "+g.corrections.join(", ")+".":""));
     // Seedream and FLUX.2 pictures from text get the same look and limits as their edits.
-    // Z-Image draws every word it reads, so it gets neither.
+    // Z-Image draws every word it reads, so it gets neither, and uses singular adult anchor for solo shots.
     const kind=/seedream/.test(model)?"five":/flux-2/.test(model)?"flux":"";
+    const isZImage=/z-?image/i.test(model);
     const q=kind?spicyQuality(kind,cast.length,p.prompt):{look:"",limits:""};
-    const anchor=p.prompt.startsWith(adultAnchor)?adultAnchor:"";
-    const scene=anchor?p.prompt.slice(anchor.length).trim():p.prompt;
-    return {...base,prompt:[anchor,scene,...notes,q.look,q.limits].filter(Boolean).join(" ").slice(0,5000),references:[]};
+    const hasAnchor=p.prompt.startsWith(adultAnchor);
+    const anchor=hasAnchor?(isZImage&&cast.length===1?"One adult person.":adultAnchor):"";
+    const scene=hasAnchor?p.prompt.slice(adultAnchor.length).trim():p.prompt;
+    const cap=Math.min(5000,limit);
+    return {...base,prompt:[anchor,scene,...notes,q.look,q.limits].filter(Boolean).join(" ").slice(0,cap),references:[]};
   }
   const spec=spicyEditProfile(model);
   if(!spec||cast.some(person=>!person.refs?.length)||cast.length>spec.refs)
@@ -443,7 +598,7 @@ function spicyRequest(cfg,p,cast){
   }
   const scene=p.prompt.startsWith(adultAnchor)?p.prompt.slice(adultAnchor.length).trim():p.prompt;
   const prompt=spicyEditPrompt({model,scene,people:cast,angles,garments,local:p.localEdit,
-    follow:Boolean(p.followPhoto&&single&&angles>0),anchor:adultAnchor});
+    follow:Boolean(p.followPhoto&&single&&angles>0),anchor:adultAnchor,limit});
   return {...base,prompt,references};
 }
 export function imageRequest(cfg,p,person) {
@@ -459,6 +614,7 @@ export function imageRequest(cfg,p,person) {
   const ratio=p.ratio||"1:1";
   const sizes={"1:1":[1024,1024],"3:4":[768,1024],"4:3":[1024,768],"2:3":[768,1152],"3:2":[1152,768],"9:16":[576,1024],"16:9":[1024,576]};
   const [width,height]=sizes[ratio]||sizes["1:1"];
+  const family=promptFamilyFor(model,editing);
   // Reference numbers follow the actual upload order. A pair can have a
   // single heart, including one belonging only to the second subject.
   let identity=cast.length>1?" Exactly two people. Keep their identities distinct.":"";
@@ -480,8 +636,19 @@ export function imageRequest(cfg,p,person) {
     " Keep the approved clothing"+(cast.length>1?" for "+owner(index):"")+": "+description+"."+
     (emphasis.length?" Match the "+emphasis.join(", ")+" details especially closely.":"")+
     (corrections.length?" Preserve "+corrections.join(", ")+".":"")).join("");
-  const prompt=p.prompt+identity+directions+(clothing?
-    " Use the last image only for the clothing. Ignore its face, body, setting and text."+(directions?"":" Match these garments: "+clothing.description):"");
+  const clothingTail=clothing?
+    (family==="flux"
+      ?" Use the last image solely for the clothing, matching its garments and colors."+(directions?"":" Match these garments: "+clothing.description)
+      :" Use the last image only for the clothing. Ignore its face, body, setting and text."+(directions?"":" Match these garments: "+clothing.description)):"";
+  let basePrompt=p.prompt;
+  // Solo Z-Image draws plural anchors as extra people; use singular phrasing.
+  if(family==="zimage"&&cast.length===1&&basePrompt.startsWith(adultAnchor)){
+    basePrompt="One adult person. "+basePrompt.slice(adultAnchor.length).trim();
+  }
+  const prefix=qualityPrefixFor(model,editing);
+  const qualityTail=!editing&&family==="flux"?" "+spicyQuality("flux",cast.length,basePrompt).limits:
+    !editing&&family==="seedream"?" "+spicyQuality("five",cast.length,basePrompt).look:"";
+  const prompt=prefix+basePrompt+identity+directions+clothingTail+qualityTail;
   return {provider:cfg.imageProvider??"venice",model,ratio,width,height,prompt,references};
 }
 export async function image(cfg,p,person,fetcher=fetch){
@@ -489,42 +656,48 @@ export async function image(cfg,p,person,fetcher=fetch){
   let request=imageRequest(cfg,p,person);
   const routed=explicitRequest(cfg,p,person,request);
   if(routed){request=routed.request;cfg={...cfg,[request.references.length?"edit":"gen"]:routed.model};}
+  // A limit learned from an earlier length error is applied before the first attempt across all providers.
+  const learned=Number(cfg.promptLimits?.[request.provider+"|"+request.model]);
+  if(learned>0&&request.prompt.length>learned)request=rebuildToLimit(cfg,p,person,request,learned);
   if(cfg.imageProvider==="spicyapi"){
     const {renderSpicy}=await import("./spicy-api.mjs");
     try{return await renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed});}
     catch(e){
-      // SpicyAPI marks FLUX.2 Pro as filtered and found it refusing portrait edits; a refused
-      // task isn't charged. Try once on Seedream 5.5, reserved like any other retry.
-      const plan=fluxFallback(cfg,p,person,request,e);
+      const plan=spicyRecovery(cfg,p,person,request,e);
       // No retry hook (a server test picture) means nobody reserved the second call: don't make it.
       if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
       const r=await renderSpicy(plan.request,cfg.imageKey,fetcher,{id:(cfg.jobId||randomUUID())+"-retry",allowed:cfg.allowed});
       return {...r,recovered:plan.reason};
     }
   }
-  // A limit learned from an earlier length error is applied before the first attempt.
-  const learned=Number(cfg.promptLimits?.[request.provider+"|"+request.model]);
-  if(learned>0&&request.prompt.length>learned)request={...request,prompt:clipPrompt(request.prompt,learned)};
   const negative=request.references.length?"":cfg.negative;
-  try{return await renderImage(request,cfg.imageKey,fetcher,negative);}
+  try{return await renderImage(request,cfg.imageKey,fetcher,negative,cfg.retryDelayMs);}
   catch(e){
     const plan=imageRecovery(cfg,p,person,request,e);
     // The retry is a second paid image call: the worker reserves and records it first.
     // Without a hook that says yes (a server test picture), it is never made.
     if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
-    const r=await renderImage(plan.request,cfg.imageKey,fetcher,plan.request.references.length?"":cfg.negative);
+    const r=await renderImage(plan.request,cfg.imageKey,fetcher,plan.request.references.length?"":cfg.negative,cfg.retryDelayMs);
     return {...r,recovered:plan.reason};
   }
 }
-export async function renderImage({provider,model,ratio,width,height,prompt,references},key,fetcher=fetch,negative=""){
+export async function renderImage({provider,model,ratio,width,height,prompt,references},key,fetcher=fetch,negative="",retryDelayMs=1500){
   const editing=references.length>0;
   if(provider==="runware"){
     const taskUUID=randomUUID();
     const task={taskType:"imageInference",taskUUID,model,positivePrompt:prompt,width,height,numberResults:1,outputType:"dataURI",outputFormat:"PNG",includeCost:true};
+    if(negative&&supportsNegative("runware",model))task.negativePrompt=negative;
     if(editing)task.inputs={referenceImages:references};
-    const r=await send("https://api.runware.ai/v1",key,[task],fetcher,360000);
+    const r=await sendTransient("https://api.runware.ai/v1",key,[task],fetcher,360000,retryDelayMs);
     const data=await boundedJson(r,48*1024*1024);
-    if(data.errors?.length)throw new Error("Runware rejected image request");
+    if(data.errors?.length){
+      const first=data.errors[0];
+      const err=new Error("Runware rejected image request: "+(first?.message||first?.code||"unknown"));
+      err.status=400;
+      err.code=first?.code;
+      err.detail=JSON.stringify(first).slice(0,600);
+      throw err;
+    }
     const row=data.data?.find(x=>x.taskUUID===taskUUID);
     const match=typeof row?.imageDataURI==="string"&&row.imageDataURI.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
     if(!match||match[2].length>40*1024*1024)throw new Error("Runware returned no usable inline image");
@@ -533,9 +706,19 @@ export async function renderImage({provider,model,ratio,width,height,prompt,refe
   }
   if(provider!=="venice")throw Error("Unsupported adapter");
   // As on main: safe_mode stays off, or Venice blurs adult pictures. The prompt carries the adult anchor.
+  const useNegative=Boolean(negative&&supportsNegative("venice",model));
   const body=editing?{modelId:model,prompt,images:references,aspect_ratio:ratio,output_format:"png",safe_mode:false}
-    :{model,prompt,width,height,format:"png",safe_mode:false,...(negative&&veniceNegative.has(model)?{negative_prompt:negative}:{})};
-  const r=await send(imageRoot+(editing?"multi-edit":"generate"),key,body,fetcher,360000);
+    :{model,prompt,width,height,format:"png",safe_mode:false,...(useNegative?{negative_prompt:negative}:{})};
+  let r;
+  try{
+    r=await sendTransient(imageRoot+(editing?"multi-edit":"generate"),key,body,fetcher,360000,retryDelayMs);
+  }catch(e){
+    // Mirror extension.js: on non-editing Venice 400 dimension errors, swap width/height to aspect_ratio once.
+    if(!editing&&e?.status===400&&/width|height|aspect|resolution/i.test(String(e?.detail||""))){
+      const swapped={model,prompt,aspect_ratio:ratio,format:"png",safe_mode:false,...(useNegative?{negative_prompt:negative}:{})};
+      r=await sendTransient(imageRoot+"generate",key,swapped,fetcher,360000,retryDelayMs);
+    }else throw e;
+  }
   if(r.headers.get("x-venice-is-content-violation")==="true"||r.headers.get("x-venice-is-blurred")==="true")throw new Error("Provider declined image");
   let blob;
   if(editing){blob=new Blob([await boundedBody(r,30*1024*1024)],{type:(r.headers.get("content-type")||"").split(";")[0]});}

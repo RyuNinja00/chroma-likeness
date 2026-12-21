@@ -19,7 +19,8 @@ export function spicyEditProfile(model) {
     case "black-forest-labs/flux-2-pro/edit":
     case "black-forest-labs/flux-2-dev/edit":
       // SpicyAPI: three source images, 5,000 characters, no negative prompt.
-      return {kind:"flux", refs:3, limit:5000, budget:2400, scene:1200, label:"FLUX.2 · subject and action first, then setting, camera and look, all in positive terms",
+      // Tighter budget (1800) keeps subject and action inside FLUX.2's high-weight early token window.
+      return {kind:"flux", refs:3, limit:5000, budget:1800, scene:1200, label:"FLUX.2 · subject and action first, then setting, camera and look, all in positive terms",
         writer:"Write natural sentences, most important first: who is shown and what they are doing, then the outfit, the place, the light and the camera. "+anatomyBrief+" Describe only what should be visible: this model has no negative prompt, so say \"sharp focus\" rather than \"no blur\". Omit identity descriptions and image numbers."};
     case "alibaba/qwen-image-spicy-edit/edit":
       // Local brevity target, not a published API limit.
@@ -51,7 +52,7 @@ export function spicyLocalEdit(scene) {
 export function spicyWardrobeChange(scene) {
   // Look at the object of the edit. A lighting change followed by "keep
   // the blue coat" should retain the approved coat and its reference.
-  const garment=/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|raincoat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers|belt|cardigan|shorts|blazer)\b/i;
+  const garment=/\b(?:wardrobe|outfit|dress|shirt|t-?shirt|tee|jacket|coat|raincoat|pants|sweater|jeans|skirt|boots|shoes|heels|sandals|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers|belt|cardigan|shorts|blazer|lingerie|bikini|swimsuit|tank top|crop top|bodysuit|robe|pajamas|leggings|stockings|tights|bra|panties)\b/i;
   return String(scene||"").split(/[.!?;\n]/).some(clause=>{
     const edit=clause.match(/\b(?:change|replace|remove|add|recolor|adjust|swap|make|turn|move|update|switch|put on|wear|dress (?=the subject|him|her|them|\w+ in))\b/i);
     if(!edit||/\b(?:do not|don't|never)\s*$/i.test(clause.slice(0,edit.index)))return false;
@@ -66,7 +67,7 @@ export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continu
   const spec=spicyEditProfile(model);
   local=local||spicyLocalEdit(scene);
   if(!spec)throw Error("Unknown SpicyAPI editor.");
-  const qwen=spec.kind==="qwen",pair=people.length===2;
+  const qwen=spec.kind==="qwen",flux=spec.kind==="flux",seedream=spec.kind==="pro"||spec.kind==="five",pair=people.length===2;
   const images=people.length+angles+garments.filter(g=>g.photo).length;
   if(![1,2].includes(people.length)||images>spec.refs||angles<0||pair&&angles)
     throw Error("Reference layout does not fit this editor.");
@@ -109,14 +110,18 @@ export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continu
   const pov=target.search(/\bfirst-person (?:pov|point-of-view)\b/i);
   const main=pov>0?target.slice(0,pov).trim():target;
   const camera=pov>0?cut(target.slice(pov),100):"";
-  const keep=qwen?"Preserve identity. Keep face, hair, build, pose, framing, setting and light except for the requested change.":
+  const wardrobeSwap=seedream&&!garments.length&&!continuing&&spicyWardrobeChange(main);
+  let keep=qwen?"Preserve identity. Keep face, hair, build, pose, framing, setting and light except for the requested change.":
     (pair?"Keep both identities distinct, each with their own face, hair and build.":
      local?"Preserve the subject's identity.":"Keep the same face, hair, build and identifying marks.")+
     (continuing?" Continue Image 1's moment, setting, light and clothing except where changed.":
      local&&!pair?" Preserve all other details of Image 1.":
+     flux?" Render the requested pose, outfit, framing, setting and lighting from the scene description. Match perspective and lighting across the whole frame.":
      " Use the requested pose, framing and setting. Match perspective and lighting across the whole frame.");
   const task=continuing?"Continue the same moment. ":qwen||local&&!pair?"":
-    pair?"Place both people together in one photograph. ":"Photograph the same person in this scene. ";
+    pair?"Place both people together in one photograph. ":
+    wardrobeSwap?"Photograph the same person wearing the new outfit described below, replacing the clothing from Image 1. ":
+    "Photograph the same person in this scene. ";
   // Order follows the guides: the change (sources first on Seedream 5.0 Pro), the camera,
   // how the photo looks, notes, what to keep, then limits and the adult anchor last.
   const quality=spicyQuality(spec.kind,people.length,target);
@@ -128,11 +133,14 @@ export function spicyEditPrompt({model,scene,people,angles=0,garments=[],continu
       look,...notes,keep,limits,anchor].filter(Boolean).join(qwen?" ":"\n");
   };
   const budget=Math.floor(Math.min(spec.limit,spec.budget||Infinity,limit));
-  // Under a tight limit the look line goes first, then the limits line; the change and the
-  // reference map never go.
-  for(const drop of ["look","limits"]){
+  // Under a tight limit, drop look, then limits, then compact keep before failing.
+  // The change and the reference map never go.
+  const shortKeep=pair?"Keep both identities distinct.":"Preserve identity.";
+  for(const step of ["look","limits","keep"]){
     if(budget-render("",[]).length-1>=Math.min(main.length,48)+40)break;
-    if(drop==="look")look="";else limits="";
+    if(step==="look")look="";
+    else if(step==="limits")limits="";
+    else if(budget>=120&&keep.length>shortKeep.length)keep=shortKeep;
   }
   const space=budget-render("",[]).length-1;
   const minScene=Math.min(main.length,Math.max(48,Math.floor(space*0.53)));

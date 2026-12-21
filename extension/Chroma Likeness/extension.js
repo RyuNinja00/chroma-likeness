@@ -317,7 +317,8 @@ function spicyEditProfile(model) {
     case "black-forest-labs/flux-2-pro/edit":
     case "black-forest-labs/flux-2-dev/edit":
       // SpicyAPI: three source images, 5,000 characters, no negative prompt.
-      return {kind:"flux", refs:3, limit:5000, budget:2400, scene:1200, label:"FLUX.2 · subject and action first, then setting, camera and look, all in positive terms",
+      // Tighter budget (1800) keeps subject and action inside FLUX.2's high-weight early token window.
+      return {kind:"flux", refs:3, limit:5000, budget:1800, scene:1200, label:"FLUX.2 · subject and action first, then setting, camera and look, all in positive terms",
         writer:"Write natural sentences, most important first: who is shown and what they are doing, then the outfit, the place, the light and the camera. "+anatomyBrief+" Describe only what should be visible: this model has no negative prompt, so say \"sharp focus\" rather than \"no blur\". Omit identity descriptions and image numbers."};
     case "alibaba/qwen-image-spicy-edit/edit":
       // Local brevity target, not a published API limit.
@@ -349,7 +350,7 @@ function spicyLocalEdit(scene) {
 function spicyWardrobeChange(scene) {
   // Look at the object of the edit. A lighting change followed by "keep
   // the blue coat" should retain the approved coat and its reference.
-  const garment=/\b(?:wardrobe|outfit|dress|shirt|jacket|coat|raincoat|pants|sweater|jeans|skirt|boots|shoes|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers|belt|cardigan|shorts|blazer)\b/i;
+  const garment=/\b(?:wardrobe|outfit|dress|shirt|t-?shirt|tee|jacket|coat|raincoat|pants|sweater|jeans|skirt|boots|shoes|heels|sandals|clothes|clothing|uniform|hat|scarf|trousers|blouse|suit|hoodie|sneakers|belt|cardigan|shorts|blazer|lingerie|bikini|swimsuit|tank top|crop top|bodysuit|robe|pajamas|leggings|stockings|tights|bra|panties)\b/i;
   return String(scene||"").split(/[.!?;\n]/).some(clause=>{
     const edit=clause.match(/\b(?:change|replace|remove|add|recolor|adjust|swap|make|turn|move|update|switch|put on|wear|dress (?=the subject|him|her|them|\w+ in))\b/i);
     if(!edit||/\b(?:do not|don't|never)\s*$/i.test(clause.slice(0,edit.index)))return false;
@@ -364,7 +365,7 @@ function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=fal
   const spec=spicyEditProfile(model);
   local=local||spicyLocalEdit(scene);
   if(!spec)throw Error("Unknown SpicyAPI editor.");
-  const qwen=spec.kind==="qwen",pair=people.length===2;
+  const qwen=spec.kind==="qwen",flux=spec.kind==="flux",seedream=spec.kind==="pro"||spec.kind==="five",pair=people.length===2;
   const images=people.length+angles+garments.filter(g=>g.photo).length;
   if(![1,2].includes(people.length)||images>spec.refs||angles<0||pair&&angles)
     throw Error("Reference layout does not fit this editor.");
@@ -407,14 +408,18 @@ function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=fal
   const pov=target.search(/\bfirst-person (?:pov|point-of-view)\b/i);
   const main=pov>0?target.slice(0,pov).trim():target;
   const camera=pov>0?cut(target.slice(pov),100):"";
-  const keep=qwen?"Preserve identity. Keep face, hair, build, pose, framing, setting and light except for the requested change.":
+  const wardrobeSwap=seedream&&!garments.length&&!continuing&&spicyWardrobeChange(main);
+  let keep=qwen?"Preserve identity. Keep face, hair, build, pose, framing, setting and light except for the requested change.":
     (pair?"Keep both identities distinct, each with their own face, hair and build.":
      local?"Preserve the subject's identity.":"Keep the same face, hair, build and identifying marks.")+
     (continuing?" Continue Image 1's moment, setting, light and clothing except where changed.":
      local&&!pair?" Preserve all other details of Image 1.":
+     flux?" Render the requested pose, outfit, framing, setting and lighting from the scene description. Match perspective and lighting across the whole frame.":
      " Use the requested pose, framing and setting. Match perspective and lighting across the whole frame.");
   const task=continuing?"Continue the same moment. ":qwen||local&&!pair?"":
-    pair?"Place both people together in one photograph. ":"Photograph the same person in this scene. ";
+    pair?"Place both people together in one photograph. ":
+    wardrobeSwap?"Photograph the same person wearing the new outfit described below, replacing the clothing from Image 1. ":
+    "Photograph the same person in this scene. ";
   // Order follows the guides: the change (sources first on Seedream 5.0 Pro), the camera,
   // how the photo looks, notes, what to keep, then limits and the adult anchor last.
   const quality=spicyQuality(spec.kind,people.length,target);
@@ -426,11 +431,14 @@ function spicyEditPrompt({model,scene,people,angles=0,garments=[],continuing=fal
       look,...notes,keep,limits,anchor].filter(Boolean).join(qwen?" ":"\n");
   };
   const budget=Math.floor(Math.min(spec.limit,spec.budget||Infinity,limit));
-  // Under a tight limit the look line goes first, then the limits line; the change and the
-  // reference map never go.
-  for(const drop of ["look","limits"]){
+  // Under a tight limit, drop look, then limits, then compact keep before failing.
+  // The change and the reference map never go.
+  const shortKeep=pair?"Keep both identities distinct.":"Preserve identity.";
+  for(const step of ["look","limits","keep"]){
     if(budget-render("",[]).length-1>=Math.min(main.length,48)+40)break;
-    if(drop==="look")look="";else limits="";
+    if(step==="look")look="";
+    else if(step==="limits")limits="";
+    else if(budget>=120&&keep.length>shortKeep.length)keep=shortKeep;
   }
   const space=budget-render("",[]).length-1;
   const minScene=Math.min(main.length,Math.max(48,Math.floor(space*0.53)));
@@ -2133,6 +2141,7 @@ function promptFamily(model, editing) {
   if (editing && restyleField(model)) return "restyle";
   if (/seedream|seededit/i.test(id)) return "seedream";
   if (/minimax|hailuo|(?:^|[\/_ -])h3(?:[\/_ -]|$)/i.test(id)) return "minimax";
+  if (/flux[-_ ]?2|klein/i.test(id)) return "flux";
   if (editing) return /qwen/i.test(id) ? "qwen" : "instruct";
   if (wantsTags(model)) return "tags";
   if (/z-?image/i.test(id)) return "zimage";
@@ -2140,11 +2149,12 @@ function promptFamily(model, editing) {
 }
 const promptFamilyNames = {
   seedream: "Seedream style: task first, a job for each picture, the scene in plain sentences, a specific keep list and a leave-out line",
+  flux: "FLUX.2 style: subject and action first, positive-only natural prose with camera and light",
   qwen: "Qwen Edit style: short, identity-first instructions",
   restyle: "repaint style: one description of the whole finished photo, limits written in",
   instruct: "edit instructions: task, a job for each picture, the scene, then what to keep",
   minimax: "MiniMax H3 style: subject and action, then camera, layout, focus and light in full sentences, with a limits list at the end",
-  zimage: "Z-Image style: a long, concrete photo description with limits written in (it ignores negative prompts)",
+  zimage: "Z-Image style: a long, concrete photo description in positive terms only (it ignores negative prompts)",
   natural: "plain descriptive sentences",
   tags: "booru tags",
 };
@@ -2186,23 +2196,50 @@ function referenceEditPrompt(scene, traits, family = "instruct", roles = "", mod
     "Keep the same person as in " + img + " 1 (face, eyes, hair colour, haircut, body type and permanent markings), and keep " + img + " 1’s place, lighting and outfit wherever the scene does not change them. Take the new pose, expression and camera framing from the scene." + look,
     leaveOut,
   ].filter(Boolean).join(" ");
+  // FLUX.2 editors (Venice, Runware, ComfyUI Klein): strictly positive phrasing, subject/scene front-loaded.
+  if (family === "flux") return [
+    "Photograph the exact person from " + img + " 1" + (traits ? " (" + String(traits).trim().replace(/\.$/, "") + ")" : "") + " in this scene: " + sceneText,
+    roles,
+    "Preserve only the person's face, eyes, hair, and build from " + img + " 1; render the pose, expression, outfit, setting, framing, and lighting from the scene description. Natural skin texture, sharp focus on the face, natural anatomy with five separate fingers on each visible hand.",
+  ].filter(Boolean).join(" ");
   // Generic Qwen editors on other providers. SpicyAPI uses its single-source builder.
-  if (family === "qwen") return [
-    roles,
-    sceneText && "Edit " + img + " 1: change the pose, expression, clothing, background and lighting to show this: " + sceneText,
-    "Keep the face, eyes, hair colour, haircut and body of the person in " + img + " 1 unchanged." + look,
-    leaveOut && "No text or watermark, and nobody who is not described.",
-  ].filter(Boolean).join(" ");
-  if (family === "seedream") return [
-    "Image 1 shows the person to picture.",
-    roles,
-    "Using Image 1, create a new photo of this person, as described below.",
-    sceneText && "Scene: " + sceneText,
-    "Keep the person exactly as in Image 1: the same face shape and proportions, eyes, nose, skin details, hair colour, haircut, body type and permanent markings." + look,
-    "Do not copy Image 1’s pose, expression, clothing, jewelry, background, framing or lighting: take all of those from the scene, even where Image 1 shows something different.",
-    seedreamSkin,
-    leaveOut,
-  ].filter(Boolean).join(" ");
+  if (family === "qwen") {
+    const local = spicyLocalEdit(sceneText) || sceneChangeOf(sceneText) === "small";
+    return [
+      roles,
+      sceneText && (local
+        ? "Edit " + img + " 1: " + sceneText + " Keep the face, hair, body, and all unmentioned details of " + img + " 1 unchanged."
+        : "Edit " + img + " 1 to place the same person in this scene: " + sceneText + " Keep the face, eyes, hair colour, haircut and body of the person in " + img + " 1 unchanged."),
+      look,
+    ].filter(Boolean).join(" ");
+  }
+  if (family === "seedream") {
+    const isFive = /5\.5/i.test(String(model || ""));
+    const swapClothes = spicyWardrobeChange(sceneText);
+    const intro = isFive
+      ? [
+          swapClothes
+            ? "Create a new photo of the person from Image 1 wearing the new outfit described below, replacing the clothes from Image 1."
+            : "Create a new photo of the person from Image 1, as described below.",
+          "Image 1 supplies the subject's identity.",
+          roles,
+        ]
+      : [
+          "Image 1 shows the person to picture.",
+          roles,
+          swapClothes
+            ? "Using Image 1 for identity only, replace their clothing with the new outfit and create the photo described below."
+            : "Using Image 1, create a new photo of this person, as described below.",
+        ];
+    return [
+      ...intro,
+      sceneText && "Scene: " + sceneText,
+      "Keep the person exactly as in Image 1: the same face shape and proportions, eyes, nose, skin details, hair colour, haircut, body type and permanent markings." + look,
+      "Take pose, expression, clothing, jewelry, background, framing and lighting entirely from the scene.",
+      seedreamSkin,
+      leaveOut,
+    ].filter(Boolean).join(" ");
+  }
   return [
     "Create a new photo of the person in " + img + " 1, as described below.",
     roles,
@@ -2227,6 +2264,7 @@ function familyWriterHint(family, hearted = false) {
     seedream: " Write short concrete sentences in this order: who is shown (rough age, build, clothing with its fabric and colour, expression, what the hands are doing) and what they are doing; the place, a named light source with its direction and the time of day; then the camera in short technical terms (shot size such as close-up, waist-up or full body, a lens such as 35mm or 85mm, eye level or slightly above or below, depth of field). Name two to four main colours. Replace mood and beauty words with things a camera sees (wet pavement and one street lamp, not moody; visible pores and a slight shine, not perfect skin).",
     zimage: " Be long and concrete, like directing a camera: subject and action, outfit with colours and fabrics, the place, the light source and its direction, then angle and lens. Describe only what should be in the photo: this model draws every word it reads, so never write what to leave out (no “no other people”, “no extra limbs”), and name only the people who should appear.",
     minimax: " Write full sentences in this order: who is shown (rough age and build, clothing with colours and fabrics, expression, what each hand holds) and what they are doing; where the camera is (height, side, distance, and whether it looks up, level or down); what is in the foreground, midground and background; which one subject is sharp and what is soft; then one sentence for the light (source, direction, hardness, time of day) and what it falls on. Turn mood words into camera, light and texture, and give exact counts of people and key props.",
+    flux: " Write three to five natural sentences, most important first: who is shown and what they are doing, then the outfit with colours and fabrics, the place, the light source and its direction, and the camera framing. Describe only what should be visible in positive terms.",
     instruct: " Write three to five plain sentences, most important first: who is shown and what they are doing, then the outfit, the place, the light and the camera. The editor reads natural language and weighs earlier words more, so front-load the pose and the outfit.",
     qwen: " Keep it to two or three short, concrete sentences: the pose and what she is doing, the outfit, then the place and its light. The picture model edits the hearted photo, so name what is different, not mood.",
     restyle: " The picture model repaints the hearted photo, so describe the whole finished photo (pose, outfit, place, light, framing) rather than changes.",
@@ -2434,8 +2472,10 @@ function uncensoredModel(from, editing) {
   if (imageProvider() !== "spicyapi") return "";
   return (editing ? [qwenSpicyEdit] : ["alibaba/z-image-spicy-pro/text-to-image", "alibaba/z-image-spicy/text-to-image"]).find((id) => id !== from && offered(id)) || "";
 }
-function fallbackModel(from, editing) {
-  return uncensoredModel(from, editing);
+function fallbackModel(from, editing, minRefs = 1) {
+  const to = uncensoredModel(from, editing);
+  if (to && (!editing || refCapacity(to).max >= minRefs)) return to;
+  return "";
 }
 // Families whose makers filter explicit content (ByteDance Seedream, MiniMax, OpenAI, Google, Black Forest Labs and
 // other general models), unless the host’s version is marked uncensored or spicy.
@@ -2574,18 +2614,25 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
     try {
       result = await renderPicture(prompt, reference, ratio, token, model, traits, pair, raw, caption, outfitRef, heartExtras, who);
     } catch (e) {
-      const other = !raw && isRefusal(e) ? fallbackModel(model, Boolean(reference || pair)) : "";
-      if (!other) throw e;
+      const minRefs = pair ? 2 : 1;
+      const other = !raw && isRefusal(e) ? fallbackModel(model, Boolean(reference || pair), minRefs) : "";
+      const textFallback = !other && !raw && pair && isRefusal(e) ? uncensoredModel(model, false) : "";
+      if (!other && !textFallback) throw e;
       if (explicitScene(prompt)) await noteExplicitRefusal(model);
-      logStep(model + " turned this picture down (" + String(e.message).slice(0, 160) + "); trying " + other, "warn");
+      const retryModel = other || textFallback;
+      const retryRef = other ? reference : null;
+      const retryPair = other ? pair : null;
+      const retryPrompt = other ? prompt : [prompt, traits && (pair.first + ": " + traits), pair?.traits && (pair.second + ": " + pair.traits)].filter(Boolean).join(" ");
+      logStep(model + " turned this picture down (" + String(e.message).slice(0, 160) + "); trying " + retryModel + (other ? "" : " (text-only fallback for pair)"), "warn");
       if (mark) markerUpdate(mark, "📷 Trying another model…");
       try {
-        result = await renderPicture(prompt, reference, ratio, token, other, traits, pair, raw, caption, outfitRef, heartExtras, who);
+        result = await renderPicture(retryPrompt, retryRef, ratio, token, retryModel, traits, retryPair, raw, caption, other ? outfitRef : null, other ? heartExtras : [], who);
       } catch (e2) {
         const suggested = imageProvider() === "venice" && isRefusal(e2) ? String(e2.body?.suggested_prompt || e.body?.suggested_prompt || "") : "";
         if (!suggested) throw e2;
-        logStep("Venice turned it down on " + other + " too; using the toned-down wording Venice suggested", "warn");
-        result = await renderPicture(suggested, reference, ratio, token, e2.body?.recommended_model || other, traits, pair, true, caption, outfitRef, heartExtras, who);
+        logStep("Venice turned it down on " + retryModel + " too; using the toned-down wording Venice suggested", "warn");
+        // Keep raw = false when editing so reference role instructions stay intact.
+        result = await renderPicture(suggested, retryRef, ratio, token, e2.body?.recommended_model || retryModel, traits, retryPair, !retryRef, caption, other ? outfitRef : null, other ? heartExtras : [], who);
       }
     }
     if (mark) {
@@ -2683,7 +2730,7 @@ async function renderPictureOnce(prompt, reference, ratio, token, model, traits,
       ? sceneText.replace(/[.\s]*$/, ".") + " " + seedreamSkin + (noNegative ? " " + leaveOutLine : "")
       : !raw && family === "zimage"
       ? sceneText.replace(/[.\s]*$/, ".") + " " + (alone ? zimageSolo : zimageOpen)
-      : !raw && family === "natural" && /flux-2/i.test(model) && imageProvider() === "spicyapi"
+      : !raw && family === "flux"
       ? (q => sceneText.replace(/[.\s]*$/, ".") + " " + q.look + " " + q.limits)(spicyQuality("flux", 1, sceneText))
       : sceneText;
     if (raw) return body;
