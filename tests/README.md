@@ -4,6 +4,7 @@ Headless-Chrome checks (Playwright for Python) that load `extension.js` into a p
 
 ```sh
 pip install playwright pillow && python -m playwright install chromium
+python tests/test_jobs.py "extension/Chroma Likeness" out-jobs.png
 python tests/test_gallery.py "extension/Chroma Likeness" out-gallery.png
 python tests/test_full_flow.py "extension/Chroma Likeness" out-full.png
 python tests/test_arena.py     "extension/Chroma Likeness" out-arena.png
@@ -22,6 +23,7 @@ Each script prints its results and ends with `ERRORS: []` when the page threw no
 
 | Test | Covers |
 |---|---|
+| `test_jobs.py` | Phone view of Docker job filters, failure details, pause acknowledgement, saved photo requests, cancellation, confirmation, chat-specific links and older workers. |
 | `test_gallery.py` | At 375 px, 84 items across two chats, duplicate and unrelated rows, search beyond item 80, ratings, hearts, video, favourites, edits and resetting on reopen. Server mode also checks portrait review and protects the worker’s filed photos when editing captions. |
 | `test_full_flow.py` | Settings, test generation and editing, Generate and post, photo sets, Another, Animate, locked photos and Unlock, dares, the reaction loop, closet, album and morning photo (clock pinned to 08:15) |
 | `test_arena.py` | Conversation vs Roleplay detection, Auto-configure, the video switch |

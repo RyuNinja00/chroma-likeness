@@ -1,6 +1,13 @@
 # Chroma Likeness server development handoff
 
-Updated December 21, 2026 · Client **4.5.1-server.36** · Native worker **0.10.0**
+Updated December 21, 2026 · Client **4.5.1-server.37** · Native worker **0.11.0**
+
+## Docker jobs and gallery recovery (0.11.0 / server.37)
+
+- Job cards use the existing eight `recentJobs` snapshots. Only workers advertising `galleryRecovery: 1` enable in-panel recovery. The browser reads the selected target chat and requires the current drain acknowledgement.
+- `serverPhotoRecovery` holds one five-minute list or confirmed restore request per installation. Its receipt is `serverPhotoRecoveryResult`. The worker checks the monitoring scope, selected chat, revision and pause token. Lists show 12 entries per page and omit prompts, credentials and file contents.
+- `server/gallery-recovery.mjs` rejects ambiguous job prefixes, verifies the file using `PhotoSpool.read` and persists `restoreAttempt` before uploading. A known gallery path is returned directly. After an unconfirmed upload, use local export. Recovery keeps the file and does not change chat messages or call a provider.
+- Tests live in `server/test/recovery.test.mjs` and `tests/test_jobs.py`.
 
 ## Find photos (server.36, client only)
 

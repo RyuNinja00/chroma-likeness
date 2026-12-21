@@ -4,9 +4,20 @@
 
 The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling and ComfyUI](#shared-marinara-media-scheduling-and-comfyui) require a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
+## Recover saved photos
+
+**Server-side automatic photos → Recent Docker jobs** shows the last eight worker updates across chats, including provider errors, timestamps, reported costs and the last step. Filter by **In progress** or **Needs attention**. The Activity log keeps a longer history. Older workers can show their recent jobs. Recovery requires worker 0.11.0 and the server.37 client or later.
+
+1. Select the original **Target chat**. It must be in the worker’s monitoring scope. Pause server jobs and wait for Docker to finish the current job and acknowledge the pause.
+2. Open **Recover saved photos → Find saved photos**. This also finds older jobs outside the recent eight. Compare the job ID and timestamp. If Docker already knows the gallery location, use **Open gallery photo**.
+3. Check the chat gallery first. A failed upload confirmation can mean the original picture is already there. Confirm **Restore to gallery** only if you want a copy. The worker verifies the saved file and uploads it to that chat’s gallery. It leaves the chat messages, cursor, provider budget and local file alone.
+4. Open the returned photo link and resume jobs once finished. If a recovery upload is unconfirmed, check the gallery before doing anything else. Docker records the attempt before uploading and never automatically repeats it. [Export the local file](#revision-9--durable-photo-recovery) if needed. The local copy continues to use disk space until you remove it.
+
+The list covers pending review, cancelled after generation and gallery-only jobs with a saved file. A job that never produced a file cannot be recovered. Restoration does not reconstruct the original prompt, metadata or character learning. The worker rejects a request after five minutes, a scope change or a new pause.
+
 ## Manual picture controls
 
-Use client **4.5.1-server.36** with worker **0.10.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.37** with worker **0.11.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -99,7 +110,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.36 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.37 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.

@@ -145,7 +145,7 @@ const logLines = [];
 let logBox = null, logSaveTimer = 0;
 function redact(text) {
   let out = String(text);
-  for (const k of [config?.spicyKey, config?.nanoKey, config?.redpillKey]) if (k && k.length > 6) out = out.split(k).join("•••");
+  for (const k of [config?.spicyKey, config?.nanoKey, config?.redpillKey, config?.veniceKey, config?.runwareKey, config?.ouKey]) if (k && k.length > 6) out = out.split(k).join("•••");
   return out.replace(/(Bearer\s+|x-api-key[:=]\s*)[\w.\-]+/gi, "$1•••");
 }
 function logStep(message, level = "info", timestamp = Date.now()) {
@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.36";
+const manifestVersion = "4.5.1-server.37";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3620,10 +3620,178 @@ serverSection.append(serverModeLine);
 const serverJobLine = node("small");
 serverJobLine.style.whiteSpace = "pre-line";
 serverSection.append(serverJobLine);
+// Recent worker snapshots are global. The gallery recovery controls below are chat-specific.
+const jobPanel = node("div", undefined, "worker-jobs");
+const jobHeading = node("strong","Recent Docker jobs");
+const jobView = node("select"), jobRows = node("div", undefined, "job-list");
+jobView.setAttribute("aria-label","Filter Docker jobs");
+options(jobView,[["all","All recent jobs"],["attention","Needs attention"],["active","In progress"]]);
+const jobHeader = node("div", undefined, "actions");
+jobHeader.append(jobHeading,jobView);
+jobPanel.append(jobHeader,node("small","Last 8 jobs across all chats"),jobRows);
+serverSection.append(jobPanel);
+jobPanel.hidden = true;
+jobPanel.setAttribute("aria-label","Docker jobs across all monitored chats");
+let lastJobView = "";
+jobView.onchange = () => showWorkerJobs(serverData?.serverWorkerStatus);
+
+const jobLabels = {
+  claimed:"Starting", planning:"Planning", generating:"Generating", rendered:"Rendered", uploading:"Uploading",
+  uploaded:"Uploaded", delivering:"Posting", done:"Complete", skipped:"Skipped", cancelled:"Cancelled",
+  "cancelled-after-generation":"Cancelled after rendering", "gallery-only":"In gallery", "needs-review":"Needs review",
+};
+const jobKinds = {
+  reply:"Reply", manual:"Manual photo", scene:"Scene", daily:"Daily photo", retry:"First portrait",
+  "auto-frame":"Next frame", "set-frame":"Set photo", "set-plan":"Set plan", diagnostic:"Test",
+  append:"Extra photo", regenerate:"Alternative", replace:"Replacement", "heart-description":"Heart description",
+  "outfit-learning":"Outfit feedback", "likeness-learning":"Likeness feedback",
+};
+function jobAdvice(job) {
+  const tips = [];
+  if (job.status === "needs-review") {
+    if ([401,403].includes(job.httpStatus)) tips.push("Check access and credentials for the failed step.");
+    if (job.httpStatus === 429) tips.push("Rate limited. Check the provider allowance before starting another job.");
+    if (job.stage === "delivering") tips.push("Check the chat and gallery first. Docker checks for an existing post automatically.");
+    if (job.stage === "generating" && !job.recoverablePhoto)
+      tips.push("The provider may have billed this request. Check its history before generating again.");
+    if (!tips.length && !job.recoverablePhoto) tips.push("Check the Activity log before starting another job.");
+  }
+  if (job.status === "gallery-only") tips.push("The image was saved without posting a new message.");
+  if (job.mirrorFailed) tips.push("The character gallery copy failed. Check the chat gallery.");
+  if (job.postDeliveryWarning) tips.push("Delivery finished, but some follow-up updates failed.");
+  if (job.spoolCleanupWarning) tips.push("Docker could not clean up its saved file.");
+  if (job.recoverablePhoto && ["needs-review","cancelled-after-generation","gallery-only"].includes(job.status))
+    tips.push("Docker has a saved copy. Use Recover saved photos below.");
+  return tips.join(" ");
+}
+function showWorkerJobs(status) {
+  const jobs = status?.runtime === "node" && Array.isArray(status.recentJobs) ?
+    status.recentJobs.slice(0,8).filter(j => /^[a-f0-9]{12}$/.test(j?.id) && workerStates.has(j.status)) : [];
+  const stale = !Number.isFinite(status?.at) || Date.now() - status.at >= 120000;
+  const key = JSON.stringify([jobView.value,stale,jobs]);
+  if (key === lastJobView) return;
+  lastJobView = key;
+  jobRows.replaceChildren();
+  for (const j of jobs) {
+    const active = ["claimed","planning","generating","rendered","uploading","uploaded","delivering"].includes(j.status);
+    const warning = j.status === "needs-review" || j.mirrorFailed || j.spoolCleanupWarning || j.postDeliveryWarning ||
+      (j.status === "cancelled-after-generation" && j.recoverablePhoto);
+    if ((jobView.value === "attention" && !warning) || (jobView.value === "active" && !active)) continue;
+    const item = node("article",undefined,warning ? "warn" : active ? "working" : "");
+    const kind = Object.hasOwn(jobKinds,j.kind) ? jobKinds[j.kind] : "Job";
+    const phase = workerStages.has(j.stage) && j.stage !== j.status ? " · " + j.stage : "";
+    const code = Number.isInteger(j.httpStatus) && j.httpStatus >= 100 && j.httpStatus <= 599 ? " · HTTP " + j.httpStatus : "";
+    const cost = Number.isFinite(j.cost) && j.cost >= 0 ? " · $" + j.cost.toFixed(4) : "";
+    const time = Number.isSafeInteger(j.at) && j.at > 0 && j.at < 8640000000000000 ? new Date(j.at).toLocaleString() + " · " : "";
+    item.append(node("strong",kind + " · " + jobLabels[j.status] + phase + code),
+      node("small",time + j.id + cost));
+    if (active && stale) item.append(node("small","Last known step. Waiting for Docker to check in."));
+    for (const [prefix,value] of [["",j.error],["Writer · ",j.writerReason],["Retried · ",j.recovery]]) {
+      if (typeof value === "string" && value.trim()) item.append(node("small",prefix + redact(value).replace(/[\u0000-\u001f\u007f]+/g," ").slice(0,160)));
+    }
+    const advice = jobAdvice(j);
+    if (advice) item.append(node("small",advice));
+    jobRows.append(item);
+  }
+  if (!jobRows.childElementCount) jobRows.append(node("small",jobs.length ? "No recent jobs match this filter." : "No recent jobs reported."));
+}
+
+const recoveryBox = node("details"), recoveryHint = node("small"), recoveryRows = node("div",undefined,"job-list");
+recoveryBox.append(node("summary","Recover saved photos"),recoveryHint);
+recoveryHint.setAttribute("aria-live","polite");
+const recoveryList = button(recoveryBox,"Find saved photos",() => requestPhotoRecovery("list"));
+recoveryBox.append(recoveryRows);
+jobPanel.append(recoveryBox);
+let lastRecoveryView = "";
+function recoveryPending(shared) {
+  const r = shared?.serverPhotoRecovery, c = shared?.serverRuntime;
+  return !!(r?.id && c?.paused && r.revision === c.revision && r.pauseToken === c.pauseToken &&
+    shared.serverPhotoRecoveryResult?.id !== r.id && Number.isSafeInteger(r.at) && Date.now()-r.at < 300000 && r.at <= Date.now()+30000);
+}
+function recoveryReady(shared,chat) {
+  const c = shared?.serverRuntime;
+  return !!(chat && c?.enabled && c.protocol === "native-v1" && serverDrained(shared) &&
+    shared.serverWorkerStatus.galleryRecovery === 1 && (c.scope === "all" || c.chatIds?.includes(chat)));
+}
+async function requestPhotoRecovery(action, job, offset=0) {
+  const chat = chatId, shared = await serverStore.get(), c = shared?.serverRuntime;
+  if (chat !== chatId || !recoveryReady(shared,chat) || recoveryPending(shared)) throw Error("Wait for Docker to pause and finish pending requests.");
+  if (action === "restore") {
+    const listed = shared.serverPhotoRecoveryResult;
+    if (listed?.id !== shared.serverPhotoRecovery?.id || shared.serverPhotoRecovery?.pauseToken !== c.pauseToken ||
+        listed?.chat !== chat || listed?.status !== "listed" || !listed.photos?.some(p => p.id === job && !p.path && !p.uncertain))
+      throw Error("The saved photo list changed. Find saved photos again.");
+    const name = chats.find(x => x.id === chat)?.name || chat;
+    if (!window.confirm("Restore " + job + " to the gallery for “" + name + "”? Check the gallery first in case the original upload succeeded. This can create a duplicate. No provider call or chat message.")) return;
+  }
+  const req = {id:uid(),at:Date.now(),revision:c.revision,pauseToken:c.pauseToken,chat,action,
+    ...(action === "restore" ? {job,confirm:true} : {offset})};
+  await serverStore.patch({serverPhotoRecovery:req});
+  showPhotoRecovery({...shared,serverPhotoRecovery:req});
+  logStep("Docker · " + (job ? "Gallery recovery requested for " + job : "Requested saved photo list"));
+}
+function showPhotoRecovery(shared) {
+  const chat = chatId, req = shared?.serverPhotoRecovery, c = shared?.serverRuntime;
+  const supported = shared?.serverWorkerStatus?.galleryRecovery === 1;
+  const ready = recoveryReady(shared,chat), pending = recoveryPending(shared);
+  const current = req?.chat === chat && req?.revision === c?.revision && req?.pauseToken === c?.pauseToken;
+  const result = current && req?.id && shared.serverPhotoRecoveryResult?.id === req.id &&
+    shared.serverPhotoRecoveryResult.chat === chat ? shared.serverPhotoRecoveryResult : null;
+  const name = chats.find(x => x.id === chat)?.name || chat;
+  const key = JSON.stringify([chat,name,supported,ready,pending,c?.paused,current,result]);
+  if (key === lastRecoveryView) return;
+  lastRecoveryView = key;
+  recoveryRows.replaceChildren();
+  recoveryList.disabled = !ready || pending;
+  recoveryHint.textContent = !supported ? "Recovery needs Docker worker 0.11.0 or later." :
+    !chat ? "Select a target chat first." : !c?.paused ? "Pause server jobs, then find saved photos for the target chat." :
+    pending ? "Waiting for Docker. Keep jobs paused until the check finishes." :
+    !ready ? "Choose a monitored target chat and wait for Docker to confirm the pause." :
+    "Target chat · " + name + ". Recovery only saves to its gallery. No generation or chat post.";
+  if (!ready || pending) return;
+  if (!result) {
+    if (current && req?.id) recoveryRows.append(node("small","Request expired. Check the gallery and refresh the list."));
+    return;
+  }
+  const link = (parent,path) => {
+    let safe;
+    try { safe = imgPath(path); if (!safe || decodeURIComponent(safe.split("/")[4]) !== chat) return; }
+    catch { return; }
+    const a = node("a","Open gallery photo");
+    a.href = safe; a.target = "_blank"; a.rel = "noopener noreferrer";
+    parent.append(a);
+  };
+  if (result.status === "listed" && Array.isArray(result.photos)) {
+    if (!result.photos.length) recoveryRows.append(node("small","No saved photos found for this chat."));
+    for (const photo of result.photos.slice(0,12)) {
+      if (!/^[a-f0-9]{12}$/.test(photo?.id)) continue;
+      const row = node("article");
+      row.append(node("strong",photo.id),node("small",new Date(photo.at).toLocaleString() + " · " + Math.ceil(photo.bytes/1024) + " KB"));
+      if (photo.path) {
+        link(row,photo.path);
+        if (!row.querySelector("a")) row.append(node("small","The saved link does not match this gallery."));
+      }
+      else if (photo.uncertain) row.append(node("small","Upload unconfirmed. Check the gallery or export the saved file on Docker."));
+      else button(row,"Restore to gallery",() => requestPhotoRecovery("restore",photo.id));
+      recoveryRows.append(row);
+    }
+    if (result.offset > 0) button(recoveryRows,"Newer photos",() => requestPhotoRecovery("list",null,Math.max(0,result.offset-12)));
+    if (result.offset+12 < result.total) button(recoveryRows,"Older photos",() => requestPhotoRecovery("list",null,result.offset+12));
+  } else {
+    const messages = {restored:"Photo restored to the gallery.",existing:"Photo already in the gallery.",
+      uncertain:"Docker could not confirm the upload. Check the gallery. The saved copy is still on Docker.",
+      unreadable:"Docker could not verify the saved file. Check the data volume.",
+      expired:"The request expired or the pause changed. Refresh the list.",
+      unavailable:"The photo or chat is unavailable. Check the monitoring scope and refresh the list."};
+    recoveryRows.append(node("small",messages[result.status] || "Refresh the list and try again."));
+    if (result.path) link(recoveryRows,result.path);
+  }
+}
 const serverPauseButton = button(serverSection, "Pause / resume server jobs", async () => {
   if (!serverStore) throw Error("Marinara shared extension storage is unavailable.");
   const shared=await serverStore.get(), control=shared?.serverRuntime;
   if(!control?.enabled || control.protocol!=="native-v1")throw Error("Enable native server monitoring first.");
+  if(recoveryPending(shared))throw Error("Wait for the saved photo request before resuming.");
   if(control.paused&&pendingWardrobe(shared))throw Error("Wait for wardrobe maintenance acknowledgement before resuming.");
   if(control.paused&&Object.entries(shared).some(([key,req])=>key.startsWith("serverReset/")&&req?.revision===control.revision&&req.pauseToken===control.pauseToken&&shared["serverResetResult/"+key.slice(12)]?.id!==req.id))throw Error("Wait for pending backlog reset acknowledgement before resuming.");
   const next={...control,paused:!control.paused,pauseRequestedAt:control.paused?null:Date.now(),pauseToken:control.paused?null:uid()};
@@ -3675,7 +3843,7 @@ function serverDrained(shared){
   const control=shared?.serverRuntime, status=shared?.serverWorkerStatus;
   return control?.paused===true&&status?.runtime==="node"&&status.drainedRevision===control.revision&&
     typeof control.pauseToken==="string"&&status.drainedToken===control.pauseToken&&
-    Date.now()-Number(status.at||0)>=0&&Date.now()-Number(status.at||0)<120000&&!pendingWardrobe(shared);
+    Date.now()-Number(status.at||0)>=0&&Date.now()-Number(status.at||0)<120000&&!pendingWardrobe(shared)&&!recoveryPending(shared);
 }
 button(serverSection, "Enable / update server monitoring", async () => {
   if (polling || serverGateBusy) throw Error("Wait for current monitoring to finish.");
@@ -7214,6 +7382,7 @@ async function selectChat(id) {
   const previous = id === chatId ? characterSelect.value : "";
   if(chatId!==id){companion.value="";prompt.value="";draftShot="";draftFraming="";}
   chatId = id;
+  showPhotoRecovery(serverData);
   chatSelect.value = id;
   cards = [];
   rows = [];
@@ -7920,17 +8089,19 @@ async function serverModeGate() {
   serverPauseButton.disabled=!active;
   generateAndPostButton.textContent=active?"Queue scene on server (1 text + up to 1 image call)":"Generate and post (1 paid call)";
   setButton.textContent=active?"Queue photo set on server (1 text + 2–4 image calls)":"Generate a photo set (1 text call + 2–4 paid images)";
+  jobPanel.hidden = !active;
+  showWorkerJobs(status);
+  showPhotoRecovery(fresh);
   serverJobLine.textContent="";
   if (active) {
-    if(control.paused)serverModeLine.textContent+=serverDrained(fresh)?" Worker drained; safe to change scope or disable.":" Pause requested; waiting for current work to finish.";
+    if(control.paused)serverModeLine.textContent+=recoveryPending(fresh)?" Waiting for the saved photo request.":serverDrained(fresh)?" Worker drained; safe to change scope or disable.":" Pause requested; waiting for current work to finish.";
     const counts = status.jobs || {};
     if (recent) serverModeLine.textContent += " Completed: " + (counts.done || 0) + " · Needs review: " + (counts["needs-review"] || 0) + ".";
-    const budget=status.budget, jobs=Array.isArray(status.recentJobs)?status.recentJobs.slice(0,8):[];
+    const budget=status.budget;
     const lines=[];
     if(budget&&Number.isFinite(budget.used)&&Number.isFinite(budget.limit))lines.push("Rolling 24-hour job allowance: "+budget.used+" / "+budget.limit);
     if(budget?.text&&budget?.image)lines.push("Provider attempts (24h): text "+budget.text.used+"/"+budget.text.limit+" · image "+budget.image.used+"/"+budget.image.limit);
-    for(const j of jobs)lines.push(String(j.id||"").slice(0,12)+" · "+String(j.kind||"job")+" · "+String(j.status||"unknown")+(j.stage?" ("+j.stage+")":"")+(j.httpStatus?" · HTTP "+j.httpStatus:"")+(j.mirrorFailed?" · gallery copy failed":"")+(j.postDeliveryWarning?" · post-delivery sync warning":"")+(j.recoverablePhoto?" · local recovery copy":""));
-    const id = currentChat();
+    const id = chatId || currentChat();
     const blocked=status.blocked||{}, blockedCount=Object.keys(blocked).length;
     if(blockedCount)lines.push("Blocked chats: "+blockedCount);
     if(blocked[id]?.reason)lines.push("Selected chat: "+blocked[id].reason);

@@ -188,3 +188,15 @@
 #chroma-likeness-wardrobe .photo-tools :is(input, select, button) { min-height: 38px; }
 #chroma-likeness-wardrobe .photo-tools button { justify-self: end; }
 #chroma-likeness-wardrobe .pictures article { min-width: 0; overflow-wrap: anywhere; }
+
+/* Docker history and gallery recovery */
+#chroma-likeness-panel .worker-jobs { display: grid; gap: 10px; min-width: 0; }
+#chroma-likeness-panel .worker-jobs .actions { justify-content: space-between; }
+#chroma-likeness-panel .worker-jobs select { width: auto; }
+#chroma-likeness-panel .job-list { display: grid; gap: 7px; max-height: 325px; overflow: auto; }
+#chroma-likeness-panel .job-list article { background: #302c33; border-left: 3px solid #907b97; border-radius: 5px; padding: 8px; overflow-wrap: anywhere; }
+#chroma-likeness-panel .job-list .warn { border-color: #efb661; }
+#chroma-likeness-panel .job-list .working { border-color: #83cfc4; }
+#chroma-likeness-panel .worker-jobs details[open] > * + * { margin-top: 8px; }
+#chroma-likeness-panel .worker-jobs button { min-height: 36px; }
+#chroma-likeness-panel .worker-jobs a { color: #ebc2f0; }

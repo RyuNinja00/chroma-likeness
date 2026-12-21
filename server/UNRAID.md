@@ -8,13 +8,17 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 Pause jobs and wait for the drained confirmation. Back up the private appdata directory, upgrade the existing extension in place and run the installer below with the same URL and network. Press Enter to retain saved credentials. Confirm worker status before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
 
+## Recover a photo
+
+Install worker 0.11.0 and client server.37, keeping your existing appdata. Choose the original target chat and pause the worker. Open **Server-side automatic photos → Recover saved photos → Find saved photos**. Check the gallery before confirming a restore. [Recovery instructions](README.md#recover-saved-photos) cover lost confirmations and limits. To list local copies in a direct Unraid installation, run `docker exec chroma-likeness node recover-photo.mjs list`.
+
 ## Activity log
 
 Client server.27 and later copy the latest eight job summaries from each worker update into the local Activity log, including jobs seen after reopening Marinara. Fast intermediate steps may be missed. Worker 0.5.1 and later record why a plan was skipped. Older skips without reasons cannot be reconstructed. A writer decline is a photo decision, not a provider authentication error. The new entries omit prompts, replies and credentials.
 
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.36.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.37.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
 2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. **Keys typed here are saved in Marinara and the worker uses them**, so you can press Enter at every key prompt in the installer. A key entered in the installer (or later with `manage.sh keys`) takes precedence over the extension’s copy. Marinara connection credentials are separate. Do this step before the installer: its preflight reads these settings and stops with “No Chroma settings saved yet” otherwise.

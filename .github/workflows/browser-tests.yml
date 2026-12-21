@@ -39,11 +39,13 @@ jobs:
             grep -Fx 'FAILS: []' "$log"
           fi
 
-      - name: Check character photo search on a phone
+      - name: Check photo search and Docker recovery on a phone
         if: matrix.suite == 'continuity'
         run: |
           "$RUNNER_TEMP/browser-tests-venv/bin/python" -u tests/test_gallery.py \
             "extension/Chroma Likeness" "$RUNNER_TEMP/gallery.png"
+          "$RUNNER_TEMP/browser-tests-venv/bin/python" -u tests/test_jobs.py \
+            "extension/Chroma Likeness" "$RUNNER_TEMP/jobs.png"
 
   unit:
     name: Node unit tests
