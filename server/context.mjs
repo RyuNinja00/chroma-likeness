@@ -113,6 +113,12 @@ export async function discover(api,config,chat,people,turns,proposals,allowed){
 export function prepareLooks(people,settings){
   for(const p of people){
     if(p.refs?.length||p.group||!p.name)continue;
+    const pinned=settings["characterMemory/"+p.id]?.appearance;
+    if(ordinary(pinned)){
+      p.appearance=pinned.trim();
+      p.lookSource="pinned";
+      continue;
+    }
     const guess=settings.config?.appearanceMode==="guess";
     if(!guess&&p.explicitLook)continue;
     const fingerprint=jobKey(p.name,p.appearance);

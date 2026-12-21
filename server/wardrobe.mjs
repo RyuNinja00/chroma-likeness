@@ -1,4 +1,5 @@
 // Drained wardrobe maintenance. Only confirmed learning actions may use vision.
+import {rememberOutfits} from "./character-memory.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import {Marinara,parse} from "./api.mjs";
 import {learningActions,learnClothing,approveClothing,verifyProposal,selectEvidence} from "./clothing-learning.mjs";
@@ -199,7 +200,8 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
   }else if(action==="clear"||(action==="remove"&&keys[person]===key)){delete outfits[person];delete keys[person];}
   else if(action==="edit"&&keys[person]===key)outfits[person]=patch[key].outfit;
   else return {ok:true,key:selected};
-  await api.patch(ext,{[stateKey]:{...state,outfits,outfitKeys:keys}});
+  const updated={...state,outfits,outfitKeys:keys};
+  await api.patch(ext,{[stateKey]:action==="wear"?rememberOutfits(state,updated):updated});
   const after=(await check())[stateKey]||{};
   if(after.outfitKeys?.[person]!==keys[person]||after.outfits?.[person]!==outfits[person])throw Error("Worn outfit update not confirmed; inspect state before retrying");
  }

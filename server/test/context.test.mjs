@@ -258,3 +258,69 @@ test("manual corrections made during a writer call win without dropping independ
   assert.equal(s["state/chat"].location,"Cafe");
   assert.equal(s["state/chat"].weather,"Clear");
 }));
+
+import {rememberOutfits} from "../character-memory.mjs";
+test("outfit history is distinct, bounded and stays with each chat",()=>{
+  let state={outfits:{p:"First",q:"Coat"},outfitKeys:{q:"o7"}};
+  for(let i=0;i<10;i++)state=rememberOutfits(state,{...state,outfits:{...state.outfits,p:"Suit "+i}});
+  assert.deepEqual(state.outfitHistory.map(h=>h.outfit),["Suit 8","Suit 7","Suit 6","Suit 5","Suit 4"]);
+  state=rememberOutfits(state,{...state,outfits:{...state.outfits,p:"Suit 7",q:"Parka"}});
+  assert.deepEqual(state.outfitHistory.filter(h=>h.person==="p").map(h=>h.outfit),["Suit 9","Suit 8","Suit 6","Suit 5","Suit 4"]);
+  assert.equal(state.outfitHistory[0].person,"q");
+  for(let i=0;i<25;i++){
+    const id="other"+i;
+    state=rememberOutfits({...state,outfits:{[id]:"Coat"}},{...state,outfits:{[id]:"Dress"}});
+  }
+  assert.equal(state.outfitHistory.length,12);
+});
+test("linked outfit preference is independent for a friend, both ways, and read fresh",()=>fixture(async({s,api,chat,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  const friend="p~friend~f1";
+  const stale=structuredClone(s);
+  s["characterMemory/p"]={carryOutfit:false};
+  s["state/chat"].outfits[friend]="Green jumper";
+  s["state/chat"].outfitHistory=[{person:friend,outfit:"Private"}];
+  await syncScene(api,{},stale,chats,scene,ledger,enabled);
+  assert.deepEqual(s["state/scene"].outfits,{[friend]:"Green jumper"});
+  assert.deepEqual(s["state/scene"].outfitKeys,{});
+  assert.equal(s["state/scene"].outfitHistory,undefined);
+  assert.equal(s["state/scene"].weather,"Rain");
+  end();
+  s["state/scene"].outfits={p:"New coat",[friend]:"Dress"};
+  s["characterMemory/"+friend]={carryOutfit:false};
+  await syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  assert.equal(s["state/chat"].outfits.p,"Blue coat");
+  assert.equal(s["state/chat"].outfits[friend],"Green jumper");
+}));
+test("pinned text overrides cached descriptions but never a main reference or group",()=>{
+  const s={config:{appearanceMode:"guess"},"characterMemory/p":{appearance:"Copper hair"},"appearanceGuess/p":{text:"Old text"}};
+  const p={id:"p",name:"Ren",appearance:"Short hair",explicitLook:true};
+  const people=[{...p},{...p,refs:["ref"]},{...p,group:true}];
+  prepareLooks(people,s);
+  assert.deepEqual(people.map(x=>x.appearance),["Copper hair","Short hair","Short hair"]);
+  assert.equal(people[0].extract,undefined);
+  s["characterMemory/p"].appearance="x".repeat(601);
+  const other={...p};prepareLooks([other],s);assert.equal(other.appearance,"Old text");
+});
+test("a worker photo records the prior outfit once and exposes the manager capability",()=>fixture(async({worker,s,rows,providers,deliveries})=>{
+  s["state/chat"]={outfits:{p:"Old coat"}};
+  rows[0]=user("Send me a photo");
+  providers.plan=async()=>({characterId:"p",prompt:"Walk",updates:{outfits:{p:"New coat"}},outfits:{p:"New coat"}});
+  await worker.tick();
+  assert.equal(deliveries.length,1);
+  assert.equal(s.serverWorkerStatus.characterMemory,1);
+  assert.deepEqual(s["state/chat"].outfitHistory.map(h=>h.outfit),["Old coat"]);
+  assert.equal(s["state/chat"].outfits.p,"New coat");
+}));
+for(const stage of ["plan","image"])test("outfit restored during "+stage+" survives photo delivery",()=>fixture(async({worker,s,rows,api,providers,deliveries})=>{
+  api.storage=async()=>structuredClone(s);
+  s["state/chat"]={outfits:{p:"Old coat"}};
+  const restore=()=>{s["state/chat"]={outfits:{p:"Restored dress"},outfitKeys:{p:"o2"}};};
+  rows[0]=user("Send me a photo");
+  providers.plan=async()=>{if(stage==="plan")restore();return {characterId:"p",prompt:"Walk",updates:{outfits:{p:"New coat"}},outfits:{p:"New coat"}};};
+  providers.image=async()=>{if(stage==="image")restore();return {blob:new Blob(["x"]),model:"mock"};};
+  await worker.tick();
+  assert.equal(deliveries.length,1);
+  assert.equal(s["state/chat"].outfits.p,"Restored dress");
+  assert.equal(s["state/chat"].outfitKeys.p,"o2");
+}));

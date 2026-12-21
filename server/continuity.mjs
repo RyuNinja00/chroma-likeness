@@ -1,3 +1,4 @@
+import {rememberOutfits} from "./character-memory.mjs";
 import {parse} from "./api.mjs";
 import {visible,sceneFields} from "./context.mjs";
 import {jobKey} from "./ledger.mjs";
@@ -28,10 +29,11 @@ function sharedIds(a,b){
   const ids=parse(a.characterIds,[]),other=parse(b.characterIds,[]);
   return Array.isArray(ids)&&Array.isArray(other)?ids.filter(id=>other.includes(id)):[];
 }
-function carry(from,to,ids,link){
+function carry(from,to,ids,shared,link){
   const baseline=link?.baseline;
   const outfits={...to.outfits},outfitKeys={...to.outfitKeys};
   for(const [id,value] of Object.entries(from.outfits||{})){
+    if(shared["characterMemory/"+id]?.carryOutfit===false)continue;
     if(!ids.includes(id.split("~friend~")[0])||typeof value!=="string"||
       (baseline?jobKey(outfits[id],outfitKeys[id])!==baseline[id]:outfits[id]))continue;
     outfits[id]=value;
@@ -48,7 +50,7 @@ function carry(from,to,ids,link){
     const value=from[field].trim().slice(0,160);
     if(value || link)next[field]=value;
   }
-  return next;
+  return rememberOutfits(to,next);
 }
 // Only follow reciprocal, in-scope Engine scene links observed while active.
 // Preserve newer changes in the origin conversation on return.
@@ -73,7 +75,7 @@ export async function syncScene(api,ext,s,chats,scene,ledger,allowed){
     for(const id of Object.keys(before.outfits||{}))if(ids.includes(id.split("~friend~")[0]))baseline[id]=jobKey(before.outfits[id],before.outfitKeys?.[id]);
     baseline.mood=jobKey(before.mood);
     const setting=Object.fromEntries(sceneFields.map(k=>[k,jobKey(before[k])]));
-    const patch={[away]:carry(before,here,ids),[key]:{origin:origin.id,baseline,setting,at:Date.now()}};
+    const patch={[away]:carry(before,here,ids,fresh),[key]:{origin:origin.id,baseline,setting,at:Date.now()}};
     await api.patch(ext,patch);
     Object.assign(s,patch);
     return;
@@ -85,7 +87,7 @@ export async function syncScene(api,ext,s,chats,scene,ledger,allowed){
     delete closed.baseline; delete closed.setting;
     await api.patch(ext,{[key]:closed});s[key]=closed;return;
   }
-  const patch={[home]:carry(here,before,ids,link),[key]:{origin:origin.id,at:link.at,returned:Date.now()}};
+  const patch={[home]:carry(here,before,ids,fresh,link),[key]:{origin:origin.id,at:link.at,returned:Date.now()}};
   await api.patch(ext,patch);
   Object.assign(s,patch);
   if(fresh.config?.serverReturn!=="on")return;

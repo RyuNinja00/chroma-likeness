@@ -1,3 +1,4 @@
+import {rememberOutfits,outfitChanged} from "./character-memory.mjs";
 import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
 import {request as photoIntent,continuation,syncScene,linkedScene} from "./continuity.mjs";
 import {visible,tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
@@ -253,7 +254,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,cardVision:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,cardVision:1,characterMemory:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -437,6 +438,7 @@ export class Worker {
       let next=sceneState(s[stateKey]||{},roster,{},world);
       if(command)next=await applyCommand(this.api,command,roster,next,active);
       if(!await active())return;
+      next=rememberOutfits(s[stateKey],next);
       if(JSON.stringify(next)!==JSON.stringify(s[stateKey])){
         await this.api.patch(ext,{[stateKey]:next});
         s[stateKey]=next;
@@ -544,6 +546,9 @@ export class Worker {
           await this.ledger.mark(id,"skipped",{stage:"follow-up cast changed"});return;
         }
       }
+      // A user may have restored a different outfit during planning or rendering.
+      let expectedWear=s[stateKey];
+      const editedWear=new Set();
       if(capture&&p?.updates){
         const fresh=await this.control(ext,c.revision);
         if(!fresh||fresh.serverRuntime.paused){await this.ledger.mark(id,"cancelled");return;}
@@ -552,15 +557,19 @@ export class Worker {
         // A phone edit made while the writer was running wins over that response.
         const updates={...p.updates};
         for(const field of sceneFields)if(before[field]!==s[stateKey]?.[field])delete updates[field];
-        const next=sceneState(before,people,updates);
-        if(command&&command.action==="wear"&&command.speaker&&before.outfitKeys?.[command.speaker]){
+        for(const person of people)if(outfitChanged(expectedWear,before,person.id)){
+          editedWear.add(person.id);
+        }
+        const next=sceneState(before,people.filter(person=>!editedWear.has(person.id)),updates);
+        if(command&&command.action==="wear"&&command.speaker&&!editedWear.has(command.speaker)&&before.outfitKeys?.[command.speaker]){
           const id=command.speaker;
           const item=people.find(x=>x.id===id)?.closet?.find(x=>x.key===before.outfitKeys[id]);
           if(item&&item.title.toLowerCase()===command.title.toLowerCase()){
             next.outfits[id]=item.outfit;next.outfitKeys[id]=item.key;
           }
         }
-        if(JSON.stringify(before)!==JSON.stringify(next))patch[stateKey]=next;
+        expectedWear=rememberOutfits(before,next);
+        if(JSON.stringify(before)!==JSON.stringify(expectedWear))patch[stateKey]=expectedWear;
         if(Object.keys(patch).length)await this.api.patch(ext,patch);
         await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
       }
@@ -702,14 +711,16 @@ export class Worker {
         }
         if(p.outfits&&Object.keys(p.outfits).length){
           const stateKey="state/"+chat.id, before=fresh[stateKey]||{};
-          const keys={...before.outfitKeys};
+          const keys={...before.outfitKeys},outfits={...before.outfits};
           for(const [person,outfit] of Object.entries(p.outfits)){
+            if(editedWear.has(person)||outfitChanged(expectedWear,before,person))continue;
+            outfits[person]=outfit;
             const selected=p.outfitKeys?.[person];
             const saved=people.find(x=>x.id===person)?.closet?.find(x=>x.key===selected&&x.outfit===outfit);
             if(saved)keys[person]=saved.key;
             else if(before.outfits?.[person]!==outfit||!people.find(x=>x.id===person)?.closet?.some(x=>x.key===keys[person]&&x.outfit===outfit))delete keys[person];
           }
-          patch[stateKey]={...before,outfits:{...before.outfits,...p.outfits},outfitKeys:keys};
+          patch[stateKey]=rememberOutfits(before,{...before,outfits,outfitKeys:keys});
         }
         if(!manual&&!reply&&dayKey)patch[dayKey]={at:Date.now()};
         if(direct)patch["lastScene/"+chat.id+"/"+pictured.slice().sort().join("|")]=p.prompt.slice(0,1800);
