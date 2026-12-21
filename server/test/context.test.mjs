@@ -324,3 +324,16 @@ for(const stage of ["plan","image"])test("outfit restored during "+stage+" survi
   assert.equal(s["state/chat"].outfits.p,"Restored dress");
   assert.equal(s["state/chat"].outfitKeys.p,"o2");
 }));
+
+test("a suggested prompt retry records the model and consumes a second image reservation",()=>fixture(async({worker,rows,providers,ledger,deliveries})=>{
+  rows[0]=user("Send me a photo");
+  providers.plan=async()=>({characterId:"p",prompt:"Walk"});
+  providers.image=async cfg=>{
+    assert.equal(await cfg.onImageRetry({reason:"suggested prompt",model:"suggested-editor"}),true);
+    return {blob:new Blob(["x"]),model:"suggested-editor"};
+  };
+  await worker.tick();
+  assert.equal(deliveries.length,1);
+  assert.equal(ledger.usage().image,2);
+  assert.equal(Object.values(ledger.state.jobs)[0].imageRecovery,"suggested prompt → suggested-editor");
+}));

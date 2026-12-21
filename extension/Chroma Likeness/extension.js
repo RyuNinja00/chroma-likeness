@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.39";
+const manifestVersion = "4.5.1-server.40";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2622,7 +2622,11 @@ async function render(prompt, reference, ratio, token = undefined, model = saved
       const retryModel = other || textFallback;
       const retryRef = other ? reference : null;
       const retryPair = other ? pair : null;
-      const retryPrompt = other ? prompt : [prompt, traits && (pair.first + ": " + traits), pair?.traits && (pair.second + ": " + pair.traits)].filter(Boolean).join(" ");
+      // Without the reference pair, Z-Image infers the cast size from the text.
+      const retryPrompt = other ? prompt : [
+        "Exactly two people in the picture: " + pair.first + " and " + pair.second + ".",
+        prompt, traits && (pair.first + ": " + traits), pair.traits && (pair.second + ": " + pair.traits),
+      ].filter(Boolean).join(" ");
       logStep(model + " turned this picture down (" + String(e.message).slice(0, 160) + "); trying " + retryModel + (other ? "" : " (text-only fallback for pair)"), "warn");
       if (mark) markerUpdate(mark, "📷 Trying another model…");
       try {

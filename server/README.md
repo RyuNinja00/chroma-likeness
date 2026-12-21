@@ -17,7 +17,7 @@ The list covers pending review, cancelled after generation and gallery-only jobs
 
 ## Manual picture controls
 
-Use client **4.5.1-server.39** with worker **0.13.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.40** with worker **0.13.1**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -35,7 +35,8 @@ Use client **4.5.1-server.39** with worker **0.13.0**. The worker advertises sup
 - **Appearance:** the worker uses the extension’s saved look (`appearanceGuess/` for AI-imagined, `appearanceExtract/` for card extraction) when it is newer than its own, so **Regenerate imagined appearance** now changes server pictures.
 - **Likeness ratings:** **Gallery likeness ratings** defaults to Automatic: solo server photos made with the current heart are learned on the server, everything else in the browser. A saved server rating updates Marinara’s shared look when sharing is on.
 - **Wardrobe phrases:** “Save this outfit as Winter”, “Save it as Date night please”, “Wear your Winter outfit”, and untitled “Add this to your wardrobe”, “save this outfit” or “keep this look” (titled from the outfit, never saved twice). The writer sees up to 16 saved outfits, the worn one first.
-- **Pictures:** Settings → Negative prompt reaches Venice models that take one (Lustify, Chroma). A Venice length error is retried once with a prompt that fits, and the limit is remembered (ledger `promptLimits`). A Venice refusal is retried once on Qwen Edit Uncensored (edits) or Lustify v8 (new pictures). Each retry is reserved against the image allowance, recorded (`imageRetrySubmittedAt`) and skipped while paused.
+- **Prompt recovery** · The direct worker adapts prompts to the selected model and sends negative prompts to compatible Venice and Runware generators. It remembers prompt limits reported by Venice, Runware and SpicyAPI. If a fallback editor cannot accept both references, a pair may be generated from written traits alone, which can change the likeness. Venice can also suggest revised wording. The worker reserves a second image call for these recovery requests and records it in `imageRetrySubmittedAt`.
+- **HTTP retries** · Direct Runware and Venice image requests can make up to three attempts on HTTP 429, 502, 503 or 504. Venice can also retry a rejected size as an aspect ratio. These attempts share the initial reservation. A gateway error can leave the upstream result uncertain, so provider charges may differ from the worker’s attempt count. A local network timeout does not trigger this retry.
 - **Costs:** SpicyAPI and Runware costs are recorded per job and totalled per set. The Activity log shows the cost and any retry; the server line shows the set total.
 - **Many chats:** chats whose last activity changed are visited first; every fourth turn follows the plain rotation so quiet chats are still checked.
 
@@ -103,7 +104,7 @@ Select **Target chat** and **Character** under **Chat and character**. Open **Ch
 
 **History and storage** · Pinned text, its last five edits and the scene preference live in Marinara extension storage per person when available. Outfit history starts with changes made after upgrade and keeps up to five previous descriptions per person, twelve total per chat, at most 600 characters each. **Clear outfit history** removes that person’s history in the selected chat. **Reset outfits and mood** also clears all outfit history for that chat. The saved wardrobe stays on the card. The worker sends the current outfit and available wardrobe to the writer. Earlier outfit snapshots stay out of the prompt.
 
-These controls make no paid model calls. Use worker 0.13.0 with client server.39. In active Docker mode the pin and linked-outfit controls stay disabled until the worker reports support. If another device has changed the same setting, refresh and review before saving again.
+These controls make no paid model calls. Use worker 0.13.0 or later with client server.39 or later. In active Docker mode the pin and linked-outfit controls stay disabled until the worker reports support. If another device has changed the same setting, refresh and review before saving again.
 
 ## Context and continuity
 
@@ -132,7 +133,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch main https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.39 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.40 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.

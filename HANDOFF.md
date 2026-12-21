@@ -1,6 +1,6 @@
 # Chroma Likeness server development handoff
 
-Updated December 21, 2026 · Client **4.5.1-server.39** · Native worker **0.13.0**
+Updated December 21, 2026 · Client **4.5.1-server.40** · Native worker **0.13.1**
 
 ## Character memory (0.13.0 / server.39)
 

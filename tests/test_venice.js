@@ -33,7 +33,7 @@ eval(env + span("// Shorten at a whole word", "// NanoGPT")
   + span("const veniceBlocked", "async function ouImage(")
   + span("// Venice is the default. Until a Venice key is saved", "function runwareKey()")
   + line("const nanoApi") + line("const spicyChatUrl") + line("const textProviderNames") + grab("async function sendChat")
-  + line("const veniceHandOff") + grab("function veniceOffers") + grab("function handOffEditor") + line("const qwenSpicyEdit") + "function offered(){return true}" + grab("function uncensoredModel") + grab("function fallbackModel")
+  + line("const veniceHandOff") + grab("function veniceOffers") + grab("function handOffEditor") + line("const qwenSpicyEdit") + "function offered(){return true}" + grab("function uncensoredModel") + grab("function refCapacity") + grab("function fallbackModel")
   + "globalThis.VI = veniceImage; globalThis.VMI = veniceModelInfo; globalThis.VR = veniceRatio; globalThis.IP = imageProvider; globalThis.HO = handOffEditor; globalThis.FB = fallbackModel; globalThis.VC = veniceCatalog; globalThis.LVC = loadVeniceCatalog; globalThis.LVT = loadVeniceTextCatalog; globalThis.VTC = veniceTextCatalog; globalThis.SC = sendChat;");
 
 (async () => {
@@ -87,6 +87,8 @@ eval(env + span("// Shorten at a whole word", "// NanoGPT")
   check("writing models with vision flags", VTC.lists.writer.length === 2 && VTC.lists.vision.map(([id]) => id).join() === "mistral-31-24b");
   // Hand-off and fallback on Venice: Seedream 5.5 gone from the live list → Qwen Edit Uncensored.
   check("hand-off on Venice uses what is listed", HO("x") === "qwen-edit-uncensored" && FB("x", true) === "qwen-edit-uncensored" && FB("lustify-v8", false) === "z-image-turbo", HO("x") + " " + FB("lustify-v8", false));
+  const capacity = VC.meta.get("qwen-edit-uncensored").maxInputs;
+  check("fallback respects the editor's reference limit", FB("x", true, capacity) === "qwen-edit-uncensored" && FB("x", true, capacity + 1) === "");
   // Writing on Venice: its own chat URL, Venice's system prompt off.
   REPLY = () => ({ ok: true, headers: new Map(), json: async () => ({ choices: [{ message: { content: "{}" } }] }) });
   await SC({ model: "venice-uncensored", messages: [{ role: "user", content: "hi" }] }, "vk", "venice");

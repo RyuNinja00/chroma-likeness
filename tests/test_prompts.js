@@ -94,7 +94,9 @@ const tag = (b) => b && b.size ? b.text() : "";
   const q2 = B("qwenspicy", catalog.schemas.get("qwenspicy"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("seed changes between pictures", q.seed !== q2.seed);
   await R("Alex in a hotel bed at night, lying on her side", pic("main"), "3:4", undefined, "qwenspicy", "blonde hair, green eyes", null, false, "", outfit, [pic("x1")]);
-  check("qwen edit: change verbs first, then keep the face", sent.refs.length === 1 && /^All people shown are adults \(18 or older\)\. Edit image 1: change the pose, expression, clothing, background and lighting to show this: Alex in a hotel bed/.test(sent.prompt) && /Keep the face, eyes, hair colour, haircut and body of the person in image 1 unchanged\. Appearance to match: blonde hair, green eyes/.test(sent.prompt), sent.prompt);
+  check("qwen scene edit places the same person and preserves identity", sent.refs.length === 1 && /^All people shown are adults \(18 or older\)\. Edit image 1 to place the same person in this scene: Alex in a hotel bed/.test(sent.prompt) && /Keep the face, eyes, hair colour, haircut and body of the person in image 1 unchanged\.\s+Appearance to match: blonde hair, green eyes/.test(sent.prompt), sent.prompt);
+  await R("Change the jacket to blue", pic("main"), "3:4", undefined, "qwenspicy", "", null, false, "", null, []);
+  check("qwen local edit preserves unmentioned details", sent.refs.length === 1 && /Edit image 1: Change the jacket to blue/.test(sent.prompt) && /all unmentioned details of image 1 unchanged/.test(sent.prompt), sent.prompt);
   // Z-Image restyle: strength set, prompt describes the photo instead of edit instructions.
   const z = B("zrestyle", catalog.schemas.get("zrestyle"), { prompt: "p", refs: ["spicy://a"], ratio: "3:4" });
   check("restyle strength sent", z.strength === 0.6 && !("loras" in z) && !("width" in z), JSON.stringify(z));
@@ -164,14 +166,14 @@ const tag = (b) => b && b.size ? b.text() : "";
   // Shortened Seedream prompt keeps its shape; a POV camera note at the end survives shortening.
   const povScene = "Alex kneels on the rug in front of you in a black lace bodysuit and sheer stockings, ".repeat(16) + "first-person POV, looking down at her kneeling in front of you. First-person point-of-view photo through the viewer’s own eyes.";
   await R(povScene, pic("main"), "3:4", undefined, "seedream", traits, null, false, "", outfit, [pic("x1")]);
-  check("shortened seedream prompt keeps its shape", sent.prompt.length <= 1500 && ["Using Image 1, create a new photo", "Keep the person exactly as in Image 1", "Do not copy Image 1", "Leave out:", "ash-brown wolf cut", "shows the outfit"].every((k) => sent.prompt.includes(k)), "length " + sent.prompt.length + " " + sent.prompt.slice(0, 200));
+  check("shortened seedream prompt keeps its shape", sent.prompt.length <= 1500 && ["Using Image 1, create a new photo", "Keep the person exactly as in Image 1", "background, framing and lighting entirely from the scene.", "Leave out:", "ash-brown wolf cut", "shows the outfit"].every((k) => sent.prompt.includes(k)), "length " + sent.prompt.length + " " + sent.prompt.slice(0, 200));
   check("POV note survives shortening", /looking down at her kneeling in front of you\. First-person point-of-view photo/.test(sent.prompt), sent.prompt.slice(sent.prompt.indexOf("Scene:"), sent.prompt.indexOf("Keep from")).slice(-220));
 
   // Continuing from an earlier picture keeps its place, light and outfit instead of discarding them.
   await R("Alex leans closer on the same sofa, smiling", FO(pic("previous")), "3:4", undefined, "seedream", "", null, false, "", null, []);
   check("follow-on picture keeps place, light and outfit", /next photo of the same moment as Image 1/.test(sent.prompt) && /keep Image 1’s place, lighting and outfit/.test(sent.prompt) && !/Do not copy/.test(sent.prompt), sent.prompt);
   await R("Alex at the gala", pic("main"), "3:4", undefined, "seedream", "", null, false, "", null, [pic("x1")]);
-  check("heart picture still discards the heart's setting", /Do not copy Image 1/.test(sent.prompt) && /Images 1 and 2 all show/.test(sent.prompt), sent.prompt.slice(0, 200));
+  check("heart picture takes the setting from the requested scene", /background, framing and lighting entirely from the scene/.test(sent.prompt) && /Images 1 and 2 all show/.test(sent.prompt), sent.prompt.slice(0, 200));
   // MiniMax H3 Image (and its LoRA versions): own prompt style for new pictures and edits.
   for (const id of ["minimax/h3-image/text-to-image", "minimax/h3-image-lora/text-to-image", "minimax/h3-image/edit"]) catalog.meta.set(id, { gen: !id.endsWith("edit"), edit: id.endsWith("edit"), maxInputs: 9 });
   check("H3 models get the MiniMax style", F("minimax/h3-image/text-to-image", false) === "minimax" && F("minimax/h3-image-lora/text-to-image", false) === "minimax" && F("minimax/h3-image/edit", true) === "minimax" && F("bytedance/seedream-5.5/edit", true) === "seedream");
@@ -200,6 +202,12 @@ const tag = (b) => b && b.size ? b.text() : "";
   globalThis.REFUSE = new Set(["bytedance/seedream-5.0-pro/edit"]); globalThis.CALLS = [];
   await R("Alex at the gala", pic("main"), "3:4", undefined, "bytedance/seedream-5.0-pro/edit", "", null, false, "", null, []);
   check("edit refused by Seedream → tried on Qwen Edit Spicy", JSON.stringify(CALLS) === JSON.stringify(["bytedance/seedream-5.0-pro/edit", "alibaba/qwen-image-spicy-edit/edit"]) && sent.model === "alibaba/qwen-image-spicy-edit/edit", JSON.stringify(CALLS));
+  globalThis.CALLS = [];
+  await R("Alex and Sam at the gala", pic("a"), "4:3", undefined, "bytedance/seedream-5.0-pro/edit", "round glasses", { first: "Alex", second: "Sam", blob: pic("b"), traits: "short curls" });
+  check("pair fallback keeps both written identities when only one reference fits",
+    JSON.stringify(CALLS) === JSON.stringify(["bytedance/seedream-5.0-pro/edit", "alibaba/z-image-spicy-pro/text-to-image"]) &&
+    sent.refs.length === 0 && /Exactly two people in the picture: Alex and Sam/.test(sent.prompt) &&
+    !/Exactly one person|The person shown is an adult/.test(sent.prompt) && sent.prompt.includes("Alex: round glasses") && sent.prompt.includes("Sam: short curls"), sent.prompt);
   globalThis.REFUSE = new Set(["bytedance/seedream-5.0-pro/text-to-image"]); globalThis.CALLS = [];
   await R("Alex at the gala", null, "3:4", undefined, "bytedance/seedream-5.0-pro/text-to-image", "", null, false, "", null, []);
   check("new picture refused → Z-Image Spicy Pro", sent.model === "alibaba/z-image-spicy-pro/text-to-image", JSON.stringify(CALLS));

@@ -644,7 +644,7 @@ export class Worker {
         if(this.usage().image>=this.providerLimits.image||reservedTime(this.quiet)||!await allowed()){await this.ledger.save();return false;}
         const job=this.ledger.state.jobs[id];
         await this.ledger.mark(id,"generating",{imageRetrySubmittedAt:[...(Array.isArray(job?.imageRetrySubmittedAt)?job.imageRetrySubmittedAt:[]),Date.now()],
-          imageRecovery:plan.reason+(plan.reason==="refusal"?" → "+plan.model:" → "+plan.limit+" characters")});
+          imageRecovery:plan.reason+" → "+(plan.reason==="prompt length"?plan.limit+" characters":plan.model)});
         console.log("Image retry "+id.slice(0,12)+": "+plan.reason);
         return true;
       }};
