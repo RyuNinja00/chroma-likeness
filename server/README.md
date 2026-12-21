@@ -17,7 +17,7 @@ The list covers pending review, cancelled after generation and gallery-only jobs
 
 ## Manual picture controls
 
-Use client **4.5.1-server.38** with worker **0.12.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.39** with worker **0.13.0**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -87,11 +87,29 @@ The panel shows key locations without credentials. A reported key has not been a
 3. For optional server learning, select RedPill and a model ID in Docker companion or set the host default via the installer or `CHROMA_REDPILL_VISION_MODEL` in Compose. Use a model that accepts several images and structured JSON. This requires the worker RedPill key. It overrides Venice for both wardrobe and likeness analysis, independently of the writer. A blank setting leaves Venice learning unchanged. To clear a previously saved override in Unraid, enter a single `-`. The separate garment study CLI still uses Venice.
 4. Refresh the extension after changing providers. Confirm the provider shown before sharing photos. Queued requests for a different provider are rejected. Cached observations are separated by provider and model. The worker preflight checks presence of settings only. Real requests may incur charges.
 
+## Character memory
+
+Select **Target chat** and **Character** under **Chat and character**. Open **Character memory** directly below. The header shows the selected person, their main reference, rating count and the current outfit in that chat. Choose **Refresh memory** to read edits from another device. Save any draft before switching characters or closing the panel.
+
+| View | What you can do | Where it applies |
+| --- | --- | --- |
+| **Appearance** | Edit notes for the main heart. Open **Appearance history and sources** and choose **Use in editor** to review older notes or a cached description. Save to apply it. | Heart notes and up to five previous edits per heart live on the character card. The existing automatic sharing setting still applies. |
+| **References** | View the main photo and up to two extras. **Make main** promotes a view, starts fresh notes and ratings, and moves the former main to the extras. **Undo heart change** restores one prior set. **Remove** only detaches the extra. | Card changes affect every chat using this character. Open **Browse character photos** to add another view. Model limits still apply. |
+| **Outfits** | Review what the character wears now, choose **Wear again** for a recent description, or choose **Wear here** from the saved wardrobe. | Wearing an outfit updates the selected chat. A recent description is a snapshot. A wardrobe choice stays linked to the saved item. |
+
+**Characters without a heart** can use **Save pinned look** for a consistent appearance across chats. A heart takes precedence. To return to automatic appearance, clear the pinned description and save. The separate first-portrait retry still starts fresh. Pinning applies to individual characters and recurring friends. Cached descriptions are suggestions and can reflect older card text.
+
+**Linked scenes** carry outfits by default. Choose **Keep outfits separate** for one character to stop future transfers in both directions. This leaves existing outfits, other characters, mood and surroundings alone. Both chats must be monitored for Docker scene transfer. Each recurring friend has independent preferences.
+
+**History and storage** · Pinned text, its last five edits and the scene preference live in Marinara extension storage per person when available. Outfit history starts with changes made after upgrade and keeps up to five previous descriptions per person, twelve total per chat, at most 600 characters each. **Clear outfit history** removes that person’s history in the selected chat. **Reset outfits and mood** also clears all outfit history for that chat. The saved wardrobe stays on the card. The worker sends the current outfit and available wardrobe to the writer. Earlier outfit snapshots stay out of the prompt.
+
+These controls make no paid model calls. Use worker 0.13.0 with client server.39. In active Docker mode the pin and linked-outfit controls stay disabled until the worker reports support. If another device has changed the same setting, refresh and review before saving again.
+
 ## Context and continuity
 
-Select the **Target chat** and open **Generate a picture → Scene memory** in client server.38. Review the location, time of day, story date, weather and activity. Edit a field or clear it, then choose **Save scene details** before switching chats. If another device or Docker changed that field, **Reload scene details** shows the latest values and discards your unsaved edits after confirmation. Resetting outfits and mood leaves these details intact.
+Select the **Target chat** and open **Generate a picture → Scene memory** in client server.38 or later. Review the location, time of day, story date, weather and activity. Edit a field or clear it, then choose **Save scene details** before switching chats. If another device or Docker changed that field, **Reload scene details** shows the latest values and discards your unsaved edits after confirmation. Resetting outfits and mood leaves these details intact.
 
-Worker 0.12.0 fills missing details in a linked scene before planning the first picture, including a manual request. Both chats must be monitored, share a character and point to each other while the scene is active. Sharing a character alone never links two chats. When the scene ends, the worker brings details back one field at a time. If you changed the original location while the scene was open, the new location stays and the scene can still update the weather. Links opened by an older worker keep their original outfit and mood behavior until the next scene.
+Worker 0.12.0 and later fill missing details in a linked scene before planning the first picture, including a manual request. Both chats must be monitored, share a character and point to each other while the scene is active. Sharing a character alone never links two chats. When the scene ends, the worker brings details back one field at a time. If you changed the original location while the scene was open, the new location stays and the scene can still update the weather. Links opened by an older worker keep their original outfit and mood behavior until the next scene.
 
 Reviewing, saving and transferring details make no provider calls. The latest messages and tracker updates can change what the writer remembers. To change the options below, open **Chroma Likeness → Settings** and click **Save settings**. All three switches default off. Each extra writer call uses the worker's job and text allowance. Each generated image also uses image allowance.
 
@@ -114,7 +132,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch server-side https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.38 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.39 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.

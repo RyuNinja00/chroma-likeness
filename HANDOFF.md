@@ -1,6 +1,12 @@
 # Chroma Likeness server development handoff
 
-Updated December 21, 2026 · Client **4.5.1-server.38** · Native worker **0.12.0**
+Updated December 21, 2026 · Client **4.5.1-server.39** · Native worker **0.13.0**
+
+## Character memory (0.13.0 / server.39)
+
+- The panel reads the selected card and shared state on demand. Card notes retain five previous entries per revision. Reference promotion uses the existing single rollback slot. Pinned appearance and the outfit transfer switch live in `characterMemory/<person>`. The worker advertises `characterMemory: 1` in its status.
+- Keep `rememberOutfits` in `server/character-memory.mjs` and the extension aligned. The bounded `state/<chat>.outfitHistory` contains text snapshots. The worker checks for manual changes during planning and image generation. Linked scenes use the current transfer switch on entry and return. Snapshot checks reduce conflicts but Marinara still patches whole storage keys.
+- See [controls and limits](server/README.md#character-memory), `server/test/context.test.mjs` and `tests/test_character_memory.py`.
 
 ## Linked scene memory (0.12.0 / server.38)
 

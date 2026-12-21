@@ -75,7 +75,7 @@ async function localStore(table, op, key, value) {
 const serverStore = typeof marinara.storage?.get === "function" && typeof marinara.storage?.patch === "function" ? marinara.storage : null;
 let serverData = null, serverError = "", serverPending = {}, serverTimer = 0;
 function syncedKey(key) {
-  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|picinfo|copied|appearanceGuess|appearanceExtract|daily)\//.test(key));
+  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|picinfo|copied|appearanceGuess|appearanceExtract|daily|characterMemory)\//.test(key));
 }
 function copyOf(v) {
   return v === undefined || v === null ? v : JSON.parse(JSON.stringify(v));
@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.38";
+const manifestVersion = "4.5.1-server.39";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2924,10 +2924,26 @@ async function sceneState(chat) {
   }
   return st;
 }
+// Mirrored in server/character-memory.mjs. History stays with its chat. Never put photos,
+// card data or the other chat's history in the shared scene record.
+function rememberOutfits(before, next) {
+  let history = Array.isArray(before.outfitHistory) ? before.outfitHistory : [];
+  for (const [person, value] of Object.entries(next.outfits || {})) {
+    const old = before.outfits?.[person];
+    if (typeof old !== "string" || !old.trim() || typeof value !== "string" || old.trim() === value.trim()) continue;
+    const outfit = old.trim().slice(0, 600);
+    let count = 0;
+    const entry = { person, outfit, at: Date.now() };
+    history = [entry, ...history.filter(h => h && (h.person !== person ||
+      (h.outfit !== outfit && h.outfit !== value.trim() && ++count < 5)))].slice(0, 12);
+  }
+  return history.length ? { ...next, outfitHistory: history } : next;
+}
+
 async function saveSceneState(chat, patch) {
   const current = await sceneState(chat);
   const keys = Object.fromEntries(Object.entries({ ...(current.outfitKeys || {}), ...(patch.outfitKeys || {}) }).filter(([, v]) => v));
-  const next = { ...current, ...patch, outfits: { ...current.outfits, ...(patch.outfits || {}) }, outfitKeys: keys };
+  const next = rememberOutfits(current,{ ...current, ...patch, outfits: { ...current.outfits, ...(patch.outfits || {}) }, outfitKeys: keys });
   await store("settings", "put", "state/" + chat, next);
   return next;
 }
@@ -3184,9 +3200,9 @@ function closetExt(id, map) {
   const [owner, slot] = id.split("~friend~");
   return { owner, extensions: slot ? { chromaLikenessFriends: { [slot]: { closet: map } } } : { chromaLikenessCloset: map } };
 }
-async function readCloset(id) {
+async function readCloset(id, row) {
   const [owner, slot] = id.split("~friend~");
-  const raw = parse((await host("/characters/" + enc(owner))).data, {});
+  const raw = parse((row || await host("/characters/" + enc(owner))).data, {});
   const ext = (raw.data ?? raw).extensions || {};
   const map = slot ? ext.chromaLikenessFriends?.[slot]?.closet : ext.chromaLikenessCloset;
   return Object.entries(map || {}).filter(([, v]) => v && typeof v.outfit === "string")
@@ -4965,6 +4981,12 @@ const chatSelect = label(scope, "Target chat", node("select")),
 const arenaLine = node("small");
 arenaLine.style.whiteSpace = "pre-line";
 scope.append(arenaLine);
+const memoryPanel = section("Character memory");
+memoryPanel.classList.add("character-memory");
+memoryPanel.parentElement.ontoggle = () => {
+  if (memoryPanel.parentElement.open) loadMemory();
+  else clearMemory();
+};
 // ---------- Marinara’s own trackers (Character Tracker, World State) ----------
 // In Roleplay and Game chats Marinara can run Character Tracker (each present character’s outfit, mood and look) and
 // World State (date, time, weather, location) after every reply. Their latest snapshot is at GET /chats/:id/game-state.
@@ -5867,13 +5889,17 @@ function showSceneMemory(id,state,force=false) {
   }
   settingNote.textContent = !id ? "Choose a target chat." : Object.keys(values).length ? "Remembered for this chat." : "No scene details yet.";
 }
-async function latestSceneRecord(id) {
+async function sceneStorage(id) {
   const key = "state/" + id;
   if (serverPending[key] !== undefined) await flushServer();
   if (serverPending[key] !== undefined) throw Error("Could not sync this chat. Check the connection and try again.");
   const shared = serverStore && await serverStore.get();
   if (serverStore && !shared) throw Error("Marinara storage is unavailable.");
-  return shared ? shared[key] || {} : await sceneState(id);
+  return shared;
+}
+async function latestSceneRecord(id) {
+  const shared=await sceneStorage(id);
+  return shared ? shared["state/"+id] || {} : await sceneState(id);
 }
 async function writeSceneRecord(id,next) {
   if (serverStore) await serverStore.patch({["state/" + id]:next});
@@ -5940,7 +5966,9 @@ button(stateControls, "Save outfit now", async () => {
 button(stateControls, "Reset outfits and mood", async () => {
   if (!chatId) throw Error("Select a chat first.");
   const selected = chatId, state = await latestSceneRecord(selected);
-  await writeSceneRecord(selected,{ ...state, outfits: {}, outfitKeys: {}, mood: null });
+  const cleared = { ...state, outfits: {}, outfitKeys: {}, mood: null };
+  delete cleared.outfitHistory;
+  await writeSceneRecord(selected,cleared);
   await paintState();
   note("Outfits and mood cleared for this chat.");
 });
@@ -6293,6 +6321,8 @@ function appearanceCardText(c) {
 }
 async function appearanceFor(c) {
   if (!c) return "";
+  const pinned = (await store("settings","get","characterMemory/" + c.id))?.appearance;
+  if (!c.group && typeof pinned === "string" && pinned.trim().length >= 4 && pinned.length <= 600 && !mentionsMinor(pinned)) return pinned.trim();
   if (config.appearanceMode !== "guess") {
     const explicit = String(c.appearance || "").trim();
     if (explicit) {
@@ -6564,8 +6594,9 @@ function showPortrait(shared){
     if(portraitImage.getAttribute("src")!==path)portraitImage.src=path;
   }else portraitImage.removeAttribute("src");
 }
-async function portraitProfile(id){
-  const [owner,slot]=id.split("~friend~"),row=await host("/characters/"+enc(owner));
+async function portraitProfile(id,row){
+  const [owner,slot]=id.split("~friend~");
+  row ||= await host("/characters/"+enc(owner));
   if(row.id!==owner||slot&&!pickCard(row).friends.some(f=>f.id===id))throw Error("Character changed. Refresh the chat.");
   const p=readProfile(row,slot);
   if(p!=null&&p.version!==1)throw Error("Unsupported likeness profile.");
@@ -7479,6 +7510,7 @@ async function chatCast(id) {
 async function selectChat(id) {
   const previous = id === chatId ? characterSelect.value : "";
   if(chatId!==id){companion.value="";prompt.value="";draftShot="";draftFraming="";}
+  if (chatId !== id) clearMemory();
   chatId = id;
   showPhotoRecovery(serverData);
   if (!id) showSceneMemory("",{},true);
@@ -7556,6 +7588,278 @@ function targetFor(row) {
   return refs.characterIds[0];
 }
 const traitKeys = ["face", "eyes", "nose", "hair", "skin", "build"];
+// Character memory reads a snapshot only while expanded. Buttons capture the
+// chat, person and card revision that the user actually reviewed.
+let memoryTarget = null, memoryRequest = 0;
+function clearMemory() {
+  memoryTarget = null;
+  memoryRequest++;
+  memoryPanel.replaceChildren(node("small","Choose a target chat and character above."));
+}
+function appearanceHistory(history, before, after) {
+  const items = Array.isArray(history) ? history : [];
+  const previous = typeof before === "string" && before.trim() && before !== after
+    ? [{text:before.slice(0,600),at:Date.now()}] : [];
+  return [...previous,...items.filter(h => typeof h?.text === "string" && h.text !== before && h.text !== after)].slice(0,5);
+}
+function memoryImage(entry, alt) {
+  if (!entry || typeof entry.bytes !== "string" || entry.bytes.length > 4*1024*1024 ||
+      !/^image\/(png|jpeg|webp|gif|avif)$/i.test(entry.mime)) return node("span","No photo");
+  const img = node("img");
+  img.alt = alt;
+  img.src = "data:" + entry.mime + ";base64," + entry.bytes;
+  return img;
+}
+async function loadMemory(tab="Appearance", message="") {
+  const chat=chatId, id=characterSelect.value, c=cards.find(x=>x.id===id);
+  if (!chat || !c) { clearMemory(); return; }
+  const request=++memoryRequest;
+  memoryTarget=chat+"/"+id;
+  const current=()=>request===memoryRequest && chatId===chat && characterSelect.value===id;
+  const key="characterMemory/"+id;
+  memoryPanel.replaceChildren(node("small","Reading character memory…"));
+  try {
+    const [row,shared]=await Promise.all([host("/characters/"+enc(c.owner || id)),sceneStorage(chat)]);
+    const profile=await portraitProfile(id,row), closet=await readCloset(id,row);
+    const state=shared ? shared["state/"+chat] || {} : await sceneState(chat);
+    const prefs=(shared ? shared[key] : await store("settings","get",key)) || {};
+    if (!current()) return;
+    const ref=profile.anchor ? unpackProfile(profile) : null;
+    const root=pickCard(row), card=c.owner ? root.friends.find(f=>f.id===id) : root;
+    const ready=!shared?.serverRuntime?.enabled || !!shared.serverWorkerStatus?.characterMemory;
+    const status=node("small",message,"memory-status");
+    status.setAttribute("role","status");
+    const hero=node("div",undefined,"memory-hero"), summary=node("div");
+    const avatar=ref ? memoryImage(profile.anchor,"Current main heart") : node("span",c.name.slice(0,1).toUpperCase());
+    const votes=Object.values(ref?.votes || {});
+    const outfit=state.outfits?.[id];
+    summary.append(node("strong",c.name),node("small",ref ? "♥ Main heart · "+ref.extras.length+" extra · "+votes.length+" rated" :
+      prefs.appearance ? "Pinned appearance" : "No main heart"),node("div",outfit || "No outfit in this chat","memory-current"));
+    hero.append(avatar,summary);
+    const tabs=node("div",undefined,"memory-nav"), actions=node("div",undefined,"actions");
+    tabs.setAttribute("role","group");
+    tabs.setAttribute("aria-label","Character memory views");
+    const panes={}, nav={};
+    function select(name) {
+      tab=name;
+      for (const k of Object.keys(panes)) {
+        panes[k].hidden=k!==name;
+        nav[k].setAttribute("aria-pressed",String(k===name));
+      }
+    }
+    for (const name of ["Appearance","References","Outfits"]) {
+      panes[name]=node("div",undefined,"memory-pane");
+      nav[name]=button(tabs,name,()=>{
+        if (name!==tab && notes.value!==original) {
+          if (!window.confirm("Discard unsaved appearance edits?")) return;
+          notes.value=original;
+        }
+        select(name);
+      });
+    }
+    const changed=()=>Error("Memory changed elsewhere. Refresh memory and review before saving.");
+    function control(parent,title,fn) {
+      return button(parent,title,async()=>{
+        if (!current()) return;
+        try { await fn(); }
+        catch(e) { if(current())status.textContent=e.message; }
+      });
+    }
+    async function savePrefs(changes) {
+      const fresh=await sceneStorage(chat);
+      if (fresh?.serverRuntime?.enabled && !fresh.serverWorkerStatus?.characterMemory)
+        throw Error("Update Docker to worker 0.13.0 and wait for its status.");
+      const latest=(fresh ? fresh[key] : await store("settings","get",key)) || {};
+      if (!current() || Object.keys(changes).some(k=>JSON.stringify(latest[k])!==JSON.stringify(prefs[k]))) throw changed();
+      const next={...latest,...changes};
+      if (serverStore) await serverStore.patch({[key]:next});
+      if (serverData) serverData[key]=copyOf(next);
+      await localStore("settings","put",key,next);
+    }
+    async function cardEdit(patch,notice) {
+      await verifyPortraitTarget(chat,id,profile);
+      if (!current()) throw changed();
+      await saveProfile(id,patch);
+      await paint();
+      await loadMemory(tab,notice);
+    }
+    const common={chat,id,c,profile,ref,prefs,current,control,changed,savePrefs,ready};
+    const {notes,original}=await memoryAppearance({...common,card,shared,status,look:panes.Appearance});
+    memoryReferences({...common,cardEdit,refs:panes.References});
+    memoryOutfits({...common,state,closet,outfit,wear:panes.Outfits});
+    control(actions,"Refresh memory",async()=>{
+      if (notes.value!==original && !window.confirm("Discard unsaved appearance edits?")) return;
+      await loadMemory(tab,"Memory refreshed.");
+    });
+    if (!ready) actions.append(node("small","Update Docker to worker 0.13.0 for pinned looks, outfit history and scene controls."));
+    if (!current()) return;
+    select(tab);
+    memoryPanel.replaceChildren(hero,tabs,status,...Object.values(panes),actions);
+  } catch(e) {
+    if (!current()) return;
+    memoryPanel.replaceChildren(node("small","Could not read memory. "+e.message));
+    button(memoryPanel,"Try again",()=>loadMemory(tab));
+  }
+}
+
+async function memoryAppearance({chat,id,card,profile,ref,prefs,shared,ready,current,control,changed,savePrefs,status,look}) {
+  const info=profile.learning?.[ref?.revision];
+  const original=ref ? ref.traits : prefs.appearance || "";
+  const notes=label(look,ref ? "Appearance notes for this heart" : "Pinned appearance across chats",node("textarea"));
+  notes.rows=3;
+  notes.maxLength=ref ? 450 : 600;
+  notes.value=original;
+  notes.placeholder="Hair, eyes, build and distinguishing features";
+  look.append(node("small",ref ? "Saved on the character card. Edits apply to this heart across chats." :
+    "Used until you heart a photo. Leave blank to use automatic appearance again."));
+  const saveLook=control(look,ref ? "Save heart notes" : "Save pinned look",async()=>{
+    const text=notes.value.trim();
+    if (text===original) { status.textContent="No changes to save."; return; }
+    if (text.length>notes.maxLength || (!ref && text && (text.length<4 || mentionsMinor(text))))
+      throw Error("Use an adult character description of 4–600 characters.");
+    if (ref) {
+      await verifyPortraitTarget(chat,id,profile);
+      if (!current()) throw changed();
+      refCache.delete(id);
+      await updateReference(id,ref,r=>({...r,traits:text,manual:true}));
+      await autoShare(id);
+      await paint();
+    } else {
+      if ((await portraitProfile(id)).anchor) throw changed();
+      await savePrefs({appearance:text,history:appearanceHistory(prefs.history,original,text)});
+    }
+    await loadMemory("Appearance","Appearance saved.");
+  });
+  saveLook.disabled=!ref && (!ready || card.group);
+  const history=ref ? info?.history : prefs.history;
+  const past=Array.isArray(history) ? history.filter(h=>typeof h?.text==="string").slice(0,5) : [];
+  const sources=[["Character card",card.appearance],["Pinned look",prefs.appearance]];
+  for (const [revision,record] of Object.entries(profile.learning||{}).reverse()) {
+    if (revision!==ref?.revision && record?.traits) sources.push(["Previous heart",record.traits]);
+    if (sources.length===7) break;
+  }
+  for (const [prefix,title] of [["nativeLook/card/","Docker extraction"],["nativeLook/guess/","Docker impression"],
+    ["appearanceExtract/","Browser extraction"],["appearanceGuess/","Browser impression"]]) {
+    const item=shared ? shared[prefix+id] : await store("settings","get",prefix+id);
+    if (item?.text) sources.push([title,item.text]);
+  }
+  const seen=new Set([original]);
+  const list=node("details");
+  list.append(node("summary","Appearance history and sources"));
+  const choices=[...past.map(h=>["Previous · "+new Date(h.at).toLocaleDateString(),h.text]),...sources];
+  for (const [title,text] of choices) {
+    if (typeof text!=="string" || !text.trim() || seen.has(text)) continue;
+    seen.add(text);
+    const row=node("div",undefined,"memory-row");
+    row.append(node("small",title),node("div",text.slice(0,600)));
+    control(row,"Use in editor",()=>{
+      notes.value=text.slice(0,notes.maxLength);
+      status.textContent="Review the text and save to apply it.";
+      notes.focus();
+    });
+    list.append(row);
+  }
+  if (list.childElementCount===1) list.append(node("small","Previous descriptions appear here after you edit this look."));
+  look.append(list);
+  return {notes,original};
+}
+
+function memoryReferences({id,c,profile,ref,current,control,cardEdit,refs}) {
+  if (ref) {
+    const strip=node("div",undefined,"memory-strip");
+    const photos=[profile.anchor,...ref.extras.map(e=>profile.extras.find(x=>x?.url===e.url))];
+    for (const [i,photo] of photos.entries()) {
+      const tile=node("div",undefined,"memory-tile"), title=i?"Extra "+i:"Main";
+      tile.append(memoryImage(photo,title+" reference"),node("strong",title));
+      if (i) {
+        control(tile,"Make main",async()=>{
+          if (!window.confirm("Make this the main heart for "+c.name+"? Start fresh notes and ratings. Keep the old main as an extra and one previous set for undo.")) return;
+          const patch=freshPortraitPatch(profile,photo,photo.url,uid());
+          patch.extras=photos.filter(x=>x!==photo);
+          await cardEdit(patch,"Main heart changed. You can undo this below.");
+        });
+        control(tile,"Remove",async()=>{
+          if (!window.confirm("Remove this extra reference for "+c.name+"? Its gallery photo stays.")) return;
+          await cardEdit({version:1,extras:profile.extras.filter(x=>x?.url!==photo.url)},"Extra reference removed.");
+        });
+      }
+      strip.append(tile);
+    }
+    refs.append(strip,node("small","The main heart comes first. The model and photo type determine how many extras can be used."));
+    if (ref.canRestore) {
+      const previous=profile.previousLook[0];
+      const undo=node("div",undefined,"memory-undo");
+      undo.append(memoryImage(previous.anchor,"Previous main heart"));
+      control(undo,"Undo heart change",async()=>{
+        if (!window.confirm("Restore the previous heart, extra references, notes and ratings?")) return;
+        unpackProfile({version:1,anchor:previous.anchor,extras:previous.extras});
+        await cardEdit({version:1,anchor:previous.anchor,extras:previous.extras,previousLook:[]},"Previous heart restored.");
+      });
+      refs.append(undo);
+    }
+  } else refs.append(node("small","Choose a main heart in the character’s photo folder. Use ♥+ for up to two extra views."));
+  control(refs,"Browse character photos",async()=>{
+    await openPerson(id);
+    outfitBox.addEventListener("close",()=>{
+      if (current()) loadMemory("References");
+    },{once:true});
+    jumpPhotos.click();
+  });
+}
+
+function memoryOutfits({chat,id,c,state,closet,outfit,prefs,current,control,changed,savePrefs,ready,wear}) {
+  const carry=prefs.carryOutfit!==false;
+  if (outfit) wear.append(node("small","Wearing now"),node("div",outfit));
+  wear.append(node("strong",carry?"Outfit follows linked scenes":"Outfit stays in each chat"),
+    node("small","Applies to "+c.name+" in both directions. Other people and scene details keep their own settings."));
+  control(wear,carry?"Keep outfits separate":"Carry outfit across scenes",async()=>{
+    await savePrefs({carryOutfit:!carry});
+    await loadMemory("Outfits","Outfit preference saved.");
+  }).disabled=!ready;
+  const recent=(Array.isArray(state.outfitHistory)?state.outfitHistory:[]).filter(h=>h?.person===id && h.outfit && h.outfit!==outfit);
+  async function applyWear(text,item) {
+    if (item && !(await readCloset(id)).some(v=>v.key===item.key && v.outfit===text)) throw changed();
+    const fresh=await latestSceneRecord(chat);
+    if (!current() || fresh.outfits?.[id]!==outfit || fresh.outfitKeys?.[id]!==state.outfitKeys?.[id]) throw changed();
+    const keys={...fresh.outfitKeys};
+    if (item) keys[id]=item.key;
+    else delete keys[id];
+    const next=rememberOutfits(fresh,{...fresh,outfits:{...fresh.outfits,[id]:text},outfitKeys:keys});
+    await writeSceneRecord(chat,next);
+    await paintState();
+    await loadMemory("Outfits","Outfit changed in this chat.");
+  }
+  wear.append(node("strong","Recent in this chat"));
+  if (!recent.length) wear.append(node("small","Outfits appear here when they change."));
+  for (const h of recent.slice(0,5)) {
+    const row=node("div",undefined,"memory-row");
+    row.append(node("small",new Date(h.at).toLocaleString()),node("div",h.outfit));
+    control(row,"Wear again",()=>applyWear(h.outfit));
+    wear.append(row);
+  }
+  if (recent.length) control(wear,"Clear outfit history",async()=>{
+    if (!window.confirm("Forget previous outfits for "+c.name+" in this chat? The current outfit and wardrobe stay.")) return;
+    const fresh=await latestSceneRecord(chat);
+    const mine=s=>(s.outfitHistory||[]).filter(h=>h.person===id);
+    if(!current() || JSON.stringify(mine(fresh))!==JSON.stringify(mine(state)))throw changed();
+    await writeSceneRecord(chat,{...fresh,outfitHistory:fresh.outfitHistory.filter(h=>h.person!==id)});
+    await loadMemory("Outfits","History cleared for this character in this chat.");
+  });
+  const wardrobe=node("details");
+  wardrobe.append(node("summary","Saved wardrobe · "+closet.length));
+  for (const item of closet) {
+    const row=node("div",undefined,"memory-row");
+    if (item.picture && imgPath(item.picture)) {
+      const img=node("img"); img.src=imgPath(item.picture); img.alt=item.title||"Outfit"; img.loading="lazy";
+      row.append(img);
+    }
+    row.append(node("strong",item.title||"Untitled"),node("div",item.outfit));
+    control(row,"Wear here",()=>applyWear(item.outfit,item));
+    wardrobe.append(row);
+  }
+  wear.append(wardrobe);
+}
+
 function traitsForEdit(ref) {
   if (!ref) return "";
   const totals = Object.fromEntries(traitKeys.map(k => [k, 0]));
@@ -7675,6 +7979,13 @@ async function updateReference(id, expected, change) {
   const fields={};
   for(const k of ["traits","manual","features"]) if(next[k]!==current[k]) fields[k]=next[k];
   const patch={version:1};
+  if (fields.traits !== undefined) {
+    const profile = await portraitProfile(id);
+    const learning = profile.learning?.[current.revision];
+    if (profile.anchor?.revision !== current.revision || (learning?.traits || "") !== current.traits)
+      throw Error("Appearance changed. Refresh before editing.");
+    fields.history = appearanceHistory(learning?.history,current.traits,fields.traits);
+  }
   if(Object.keys(fields).length)patch.learning={[current.revision]:fields};
   if(next.votes!==current.votes){
     const diff={};
@@ -7896,6 +8207,7 @@ async function heart(row) {
 
 }
 async function paint() {
+  if (memoryPanel.parentElement.open && memoryTarget !== chatId + "/" + characterSelect.value) loadMemory();
   const ref =
     characterSelect.value &&
     (await cardReference(characterSelect.value));
@@ -8105,10 +8417,18 @@ async function linkChats(chat) {
     if (origin && !(await store("settings", "get", "link/" + chat))) await linkScene(chat, origin);
   }
 }
+async function carriedOutfits(state) {
+  const result = {};
+  for (const [id,text] of Object.entries(state.outfits || {})) {
+    if ((await store("settings","get","characterMemory/" + id))?.carryOutfit !== false) result[id] = text;
+  }
+  return result;
+}
 async function linkScene(scene, origin) {
   const from = await sceneState(origin), here = await sceneState(scene);
-  const carried = Object.keys(from.outfits || {}).length > 0 || Boolean(from.mood);
-  if (!Object.keys(here.outfits || {}).length) await saveSceneState(scene, { outfits: { ...(from.outfits || {}) }, mood: here.mood || from.mood || null });
+  const outfits = await carriedOutfits(from);
+  const carried = Object.keys(outfits).length > 0 || Boolean(from.mood);
+  if (!Object.keys(here.outfits || {}).length) await saveSceneState(scene, { outfits, mood: here.mood || from.mood || null });
   await store("settings", "put", "link/" + scene, { origin, at: Date.now() });
   const links = ((await store("settings", "get", "links")) || []).filter((l) => l.scene !== scene);
   links.push({ scene, origin, at: Date.now() });
@@ -8132,7 +8452,7 @@ async function checkReturns(chat, info) {
     await store("settings", "put", "links", links);
     if (!scene) continue; // abandoned and deleted: nothing to bring back
     const st = await sceneState(link.scene);
-    if (Object.keys(st.outfits || {}).length || st.mood) await saveSceneState(chat, { outfits: st.outfits || {}, ...(st.mood ? { mood: st.mood } : {}) });
+    if (Object.keys(st.outfits || {}).length || st.mood) await saveSceneState(chat, { outfits: await carriedOutfits(st), ...(st.mood ? { mood: st.mood } : {}) });
     const cast = await chatCast(link.scene).catch(() => []);
     let pick = null;
     for (const c of cast) {
