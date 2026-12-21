@@ -14,7 +14,7 @@ Client server.27 and later copy the latest eight job summaries from each worker 
 
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.31.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.36.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
 2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. **Keys typed here are saved in Marinara and the worker uses them**, so you can press Enter at every key prompt in the installer. A key entered in the installer (or later with `manage.sh keys`) takes precedence over the extension’s copy. Marinara connection credentials are separate. Do this step before the installer: its preflight reads these settings and stops with “No Chroma settings saved yet” otherwise.
@@ -74,7 +74,7 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 | RedPill API key | Paste the key at the hidden prompt for RedPill writing or server vision |
 | RedPill multi-image model ID | Optional. When set, sends confirmed server likeness and wardrobe comparisons to RedPill in place of Venice. Enter a single `-` to remove the override. |
 
-**RedPill writing + SpicyAPI pictures**. Import server.28, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
+**RedPill writing + SpicyAPI pictures**. Use the client ZIP above, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
 
 For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. For optional server learning, enter a Venice or RedPill key and select the vision provider and model in the extension. For **Venice writing + Venice pictures**, one Venice key covers both.
 

@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.35";
+const manifestVersion = "4.5.1-server.36";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -6637,16 +6637,14 @@ const albumBox = section("Album · favourites", false);
 albumBox.append(node("small", "★ any picture to keep it here for the selected character. Send again posts it into the current chat."));
 const albumGrid = node("div", undefined, "pictures");
 albumBox.append(albumGrid);
-async function paintAlbum() {
-  const id = characterSelect.value;
+function paintAlbum(id, favourites) {
   albumGrid.replaceChildren();
-  if (!id) return;
-  for (const fav of await albumOf(id)) {
+  for (const fav of favourites) {
     const item = node("article"), im = node("img");
     im.src = fav.path; im.alt = fav.caption || "Favourite"; im.loading = "lazy";
     item.append(im, node("small", fav.caption ? fav.caption.slice(0, 80) : "Favourite"));
     button(item, "📤 Send again", async () => { await sendFavourite(id, fav); note("Sent again."); });
-    button(item, "Remove", async () => { await toggleFavourite(id, { url: fav.path }); await paintAlbum(); note("Removed from the album."); });
+    button(item, "Remove", async () => { await toggleFavourite(id, { url: fav.path }); await paintPhotos(id, await cardReference(id)); note("Removed from the album."); });
     albumGrid.append(item);
   }
   if (!albumGrid.children.length) albumGrid.append(node("small", "No favourites yet."));
@@ -6670,6 +6668,34 @@ gallery.append(grid);
 // ---------- Characters: a thumbnail per character, and a folder for each ----------
 // Everything about one character lives in their folder: the hearted reference, appearance, sharing,
 // outfits, favourites and all their photos. The panel keeps only the thumbnails.
+// Keep the search while returning from picture info or an outfit, but start fresh on folder open.
+const photoTools = node("div", undefined, "photo-tools");
+const photoQuery = label(photoTools, "Search photos", node("input"));
+photoQuery.type = "search";
+photoQuery.placeholder = "Title, #tag, caption, notes, prompt, model…";
+const photoScope = node("select"), photoFilter = node("select");
+photoScope.setAttribute("aria-label", "Chat");
+photoFilter.setAttribute("aria-label", "Photo filter");
+options(photoScope, [["all", "All chats"], ["here", "This chat"], ["other", "Other chats"]]);
+options(photoFilter, [["all", "All photos"], ["favourite", "★ Favourites"], ["heart", "♥ Hearts"],
+  ["up", "👍 Good likeness"], ["down", "👎 Poor likeness"], ["unrated", "Unrated"], ["video", "Moving photos"]]);
+const photoSummary = node("small"), photoReset = node("button", "Clear filters"), photoMore = node("button");
+photoSummary.setAttribute("role", "status");
+photoMore.type = photoReset.type = "button";
+photoTools.append(photoScope, photoFilter, photoSummary, photoReset);
+const photoBatch = 24;
+let photoLimit = photoBatch;
+function resetPhotoFilters() {
+  photoQuery.value = "";
+  photoScope.value = photoFilter.value = "all";
+  photoLimit = photoBatch;
+}
+const jumpPhotos = node("button", "Find photos");
+jumpPhotos.type = "button";
+jumpPhotos.onclick = () => {
+  photoQuery.focus({ preventScroll: true });
+  photoTools.scrollIntoView({ block: "start" });
+};
 const personPane = node("div", undefined, "section");
 const ageBox = node("div", undefined, "actions");
 const ageInput = label(ageBox, "Age in picture prompts · any age; empty uses the card, then 24", node("input"));
@@ -6698,7 +6724,7 @@ button(ageBox, "Clear", async () => {
   const moved = [...gallery.childNodes].filter((n) => n !== clipShelf && n !== grid);
   const wardrobeNodes = [...wardrobeSection.childNodes], albumNodes = [...albumBox.childNodes];
   personPane.append(...moved, ageBox, node("h3", "Outfits"), ...wardrobeNodes, node("h3", "Favourites"), ...albumNodes,
-    node("h3", "Photos"), node("small", "Pictures of this character in the selected chat, plus Likeness pictures of them from other chats. ♡ makes one the hearted reference; 👍/👎 rate the likeness."), clipShelf, grid);
+    node("h3", "Photos"), node("small", "Pictures of this character in the selected chat, plus Likeness pictures of them from other chats. ♡ makes one the hearted reference; 👍/👎 rate the likeness."), clipShelf, photoTools, grid, photoMore);
   wardrobeSection.parentElement.remove();
   albumBox.parentElement.remove();
   gallery.parentElement.querySelector("summary").textContent = "Characters";
@@ -6732,6 +6758,7 @@ async function paintCharacters() {
   characterGrid.replaceChildren(...(tiles.length ? tiles : [node("small", "Select a chat with characters.")]));
 }
 async function openPerson(id) {
+  if (openedPerson !== id) resetPhotoFilters();
   openedPerson = id;
   openedOutfit = null;
   ageInput.value = config.ages?.[id] || "";
@@ -6745,14 +6772,20 @@ async function openPerson(id) {
   const head = node("header"), close = node("button", "Close");
   close.type = "button";
   close.onclick = () => outfitBox.close();
-  head.append(node("h2", (c?.name || "Character") + (c?.owner ? " · friend" : "")), close);
+  head.append(node("h2", (c?.name || "Character") + (c?.owner ? " · friend" : "")), jumpPhotos, close);
   mirrorOut = outfitOut;
   outfitOut.textContent = "";
   outfitBox.replaceChildren(head, outfitOut, personPane);
   await paint();
   if (!outfitBox.open) outfitBox.showModal();
 }
-outfitBox.addEventListener("close", () => { openedPerson = ""; openedOutfit = null; });
+outfitBox.addEventListener("close", () => {
+  openedPerson = ""; openedOutfit = null;
+  // Release the search index, thumbnails and video players when the folder closes.
+  photoQuery.oninput = photoScope.onchange = photoFilter.onchange = photoReset.onclick = photoMore.onclick = null;
+  grid.replaceChildren();
+  albumGrid.replaceChildren();
+});
 // ---------- Picture info ----------
 // Everything Likeness knows about a picture in one place, all of it editable. Marinara’s gallery rows can’t
 // be changed from an extension, so edits are kept in Likeness’s own storage (picinfo/<id>), shown on the
@@ -6913,7 +6946,9 @@ async function savePicInfo(row, values, who) {
   // Keep the other places that show this picture in step.
   const ids = [...new Set([who, targetFor(row)].filter(Boolean))];
   if (info.caption) for (const id of ids) {
-    for (const table of ["photos/", "album/"]) {
+    // The worker can file a new photo while this editor is open. In server mode
+    // keep the caption in picinfo instead of replacing the worker’s whole list.
+    for (const table of serverData?.serverRuntime?.enabled ? ["album/"] : ["photos/", "album/"]) {
       const list = await store("settings", "get", table + id).catch(() => null);
       if (Array.isArray(list) && list.some((x) => x.path === path)) await store("settings", "put", table + id, list.map((x) => x.path === path ? { ...x, caption: info.caption } : x));
     }
@@ -7617,97 +7652,146 @@ async function paint() {
       ". Editing model " + (editModel || "not chosen") + ": " + capacityText(editModel) + "." +
       (n > plan.hearts ? " ⚠ Only " + plan.hearts + " of your " + n + " extra hearts fit with this model; the rest are skipped." : "");
   }
-  grid.replaceChildren();
-  paintAlbum().catch(() => {});
   paintCharacters().catch(() => {});
-  const locked = await lockedEntries();
-  const who = characterSelect.value;
-  const filed = who ? (await store("settings", "get", "photos/" + who).catch(() => null)) || [] : [];
-  const shown = rows.filter((r) => !who || !targetFor(r) || targetFor(r) === who);
-  const elsewhere = filed.filter((x) => !shown.some((r) => imgPath(r.url) === x.path))
-    .map((x) => ({ id: x.id, url: x.path, chatId: x.chat, provider: own, model: "from another chat", prompt: x.caption }));
-  const listed = [...shown, ...elsewhere].slice(0, 80);
-  const infos = new Map(await Promise.all(listed.map(async (r) => [picKey(r), await picInfo(r)])));
-  for (const r of listed) {
-    const path = imgPath(r.url), item = node("article"), mine = infos.get(picKey(r)) || {};
-    const isVideo = /\.(mp4|webm|mov)$/i.test(path) || /video/i.test(String(r.type || r.mediaType || ""));
-    if (isVideo) {
-      const v = node("video");
-      v.src = path; v.controls = true; v.muted = true; v.playsInline = true; v.preload = "metadata";
-      v.style.cssText = "width:100%;height:140px;background:#141217";
-      item.append(v, node("small", "Moving photo · " + (r.model || "video")));
-      grid.append(item);
-      continue;
-    }
-    const im = node("img");
-    im.src = path;
-    im.alt = r.model || "Gallery picture";
-    im.loading = "lazy";
-    item.append(im);
-    const lock = locked[path];
-    if (lock) {
-      item.append(node("small", lock.unlocked ? "Locked teaser · unlocked" : "🔒 Locked teaser"));
-      if (!lock.unlocked) button(item, "🔓 Unlock", async () => { await unlockPhoto(path); note("Unlocked: the full photo is now in the chat."); await refreshRows(); });
-      grid.append(item);
-      continue;
-    }
-    item.append(node("small", mine.title ? mine.title + " · " + (mine.fields?.model ?? r.model ?? "Image") : (mine.fields?.provider ?? r.provider) === own ? "Likeness · " + (mine.fields?.model ?? r.model ?? "Image") : "Marinara · " + (mine.fields?.model ?? r.model ?? "Image")));
-    if (mine.tags?.length) item.append(node("small", mine.tags.map((t) => "#" + t).join(" ")));
-    const portrait=serverData?.["serverPortrait/"+chatId];
-    const review=portrait&&portrait.galleryId===r.id&&portrait.person===who&&portrait.path===path&&ref?.url!==path&&portrait.anchorRevision===(ref?.revision??null);
-    if(review)button(item,"Use fresh look",acceptPortrait);
-    else button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
-    if (!review && ref && ref.url !== path && who) {
-      const isExtra = ref.extras?.some((e) => e.url === path);
-      button(item, isExtra ? "♥+" : "♡+", async () => { if (!isExtra && !(await heartCheck(r))) throw Error(notMadeText); const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
-    }
-    if(!review && ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
-      const b=button(item,label,async()=>{await rate(r,dir);await paint();});
-      b.title=dir==="up"?"Good likeness":"Poor likeness";
-      b.setAttribute("aria-label",b.title);b.setAttribute("aria-pressed",String(ref.votes?.[path]?.direction===dir));
-    }
-    if (characterSelect.value) {
-      const faved = (await albumOf(characterSelect.value)).some((f) => f.path === path);
-      button(item, faved ? "★" : "☆", async () => {
-        const added = await toggleFavourite(characterSelect.value, r);
-        await paint();
-        note(added ? "Added to the album." : "Removed from the album.");
-      }).title = faved ? "In favourites (tap to remove)" : "Add to favourites";
-    }
-    {
-      const b = button(item, "📸", async () => {
-        await anotherShot(r, characterSelect.value);
-        await refreshRows();
-      });
-      b.title = "The next, slightly bolder shot from this one (1 text call + 1 paid image call)";
-    }
-    if (videoEnabled()) {
-      const b = button(item, "🎬", async () => {
-        const c = cards.find((x) => x.id === characterSelect.value);
-        await animatePicture(r, c ? c.owner || c.id : "");
-        await refreshRows();
-      });
-      b.title = "Turn this photo into a short clip (1 text call + 1 paid video call)";
-    }
-    const shownPrompt = mine.fields?.prompt ?? r.prompt;
-    if (shownPrompt) {
-      const detail = node("details");
-      detail.append(
-        node("summary", "Submitted prompt"),
-        node("small", shownPrompt),
-      );
-      if (mine.notes) detail.append(node("small", "Notes: " + mine.notes));
-      item.append(detail);
-    }
-    button(item, "ⓘ", () => openInfo(r, who)).title = "Edit this picture’s info: title, caption, tags, notes and every detail";
-    if (r.prompt)
-      button(item, "✎", () => openRedo(r, who)).title = "Redo with an edited prompt";
-    // Buttons sit in one compact row under the picture; the prompt details go last.
-    const bar = node("div", undefined, "actions");
-    bar.append(...item.querySelectorAll(":scope > button"));
-    item.insertBefore(bar, item.querySelector(":scope > details"));
-    grid.append(item);
+  if (openedPerson && openedPerson === characterSelect.value && personPane.isConnected)
+    await paintPhotos(openedPerson, ref);
+}
+
+// Only read picture metadata for an open character folder. Search the whole list before
+// making cards, so a busy chat cannot hide an older match or crowd out other chats.
+async function paintPhotos(who, ref) {
+  const selectedChat = chatId;
+  const [locked, filed, favourites] = await Promise.all([
+    lockedEntries(), store("settings", "get", "photos/" + who).catch(() => null), albumOf(who),
+  ]);
+  const stars = new Set(favourites.map((f) => f.path));
+  const hearts = new Set([ref?.url, ...(ref?.extras || []).map((e) => e.url)]);
+  const listed = new Map();
+  for (const r of rows) {
+    const target = targetFor(r), path = imgPath(r.url);
+    if ((!target || target === who) && !listed.has(path)) listed.set(path, r);
   }
+  for (const x of filed || []) {
+    const path = imgPath(x.path);
+    if (path && !listed.has(path)) listed.set(path, {
+      id: x.id, url: path, chatId: x.chat, provider: own, model: x.chat === selectedChat ? "Image" : "from another chat", prompt: x.caption,
+    });
+  }
+  const photos = await Promise.all([...listed].map(async ([path, r]) => {
+    const mine = await picInfo(r), fields = mine.fields || {};
+    const isVideo = /\.(mp4|webm|mov)$/i.test(path) || /video/i.test(String(r.type || r.mediaType || ""));
+    const tags = (mine.tags || []).map((tag) => "#" + tag);
+    const text = [mine.title, mine.caption, mine.notes, ...tags, fields.prompt ?? r.prompt,
+      fields.model ?? r.model, fields.provider ?? r.provider, ...(mine.extra || []).flatMap((e) => [e.key, e.value])]
+      .join(" ").toLowerCase();
+    const rating = ref?.votes?.[path]?.direction;
+    const filters = {
+      all: true, favourite: stars.has(path), heart: hearts.has(path), video: isVideo,
+      up: rating === "up", down: rating === "down",
+      unrated: !rating && !isVideo && !locked[path] && path !== ref?.url,
+    };
+    return { r, path, mine, isVideo, text, filters, scope: !r.chatId || r.chatId === selectedChat ? "here" : "other" };
+  }));
+  if (openedPerson !== who || selectedChat !== chatId || !personPane.isConnected) return;
+  paintAlbum(who, favourites);
+  let matches;
+  function showBatch() {
+    const visible = Math.min(matches.length, photoLimit);
+    for (let i = grid.childElementCount; i < visible; i++) {
+      const photo = matches[i];
+      grid.append(photoCard(photo, who, ref, locked[photo.path], photo.filters.favourite));
+    }
+    photoSummary.textContent = !photos.length ? "No photos yet." : !matches.length ? "No matching photos." :
+      "Showing " + visible + " of " + matches.length + (matches.length === 1 ? " photo" : " photos");
+    photoMore.hidden = visible === matches.length;
+    photoMore.textContent = "Show more (" + (matches.length - visible) + " left)";
+  }
+  function filterPhotos() {
+    const terms = photoQuery.value.toLowerCase().split(/\s+/).filter(Boolean);
+    matches = photos.filter((p) => (photoScope.value === "all" || photoScope.value === p.scope)
+      && p.filters[photoFilter.value] && terms.every((word) => p.text.includes(word)));
+    photoReset.hidden = !photoQuery.value && photoScope.value === "all" && photoFilter.value === "all";
+    grid.replaceChildren();
+    showBatch();
+  }
+  photoQuery.oninput = photoScope.onchange = photoFilter.onchange = () => { photoLimit = photoBatch; filterPhotos(); };
+  photoReset.onclick = () => { resetPhotoFilters(); filterPhotos(); };
+  photoMore.onclick = () => { photoLimit += photoBatch; showBatch(); };
+  filterPhotos();
+}
+
+function photoCard({ r, path, mine, isVideo }, who, ref, lock, faved) {
+  const item = node("article");
+  if (isVideo) {
+    const v = node("video");
+    v.src = path; v.controls = true; v.muted = true; v.playsInline = true; v.preload = "metadata";
+    v.style.cssText = "width:100%;height:140px;background:#141217";
+    item.append(v, node("small", "Moving photo · " + (r.model || "video")));
+    return item;
+  }
+  const im = node("img");
+  im.src = path;
+  im.alt = mine.title || mine.caption || r.model || "Gallery picture";
+  im.loading = "lazy";
+  item.append(im);
+  if (lock) {
+    item.append(node("small", lock.unlocked ? "Locked teaser · unlocked" : "🔒 Locked teaser"));
+    if (!lock.unlocked) button(item, "🔓 Unlock", async () => { await unlockPhoto(path); note("Unlocked: the full photo is now in the chat."); await refreshRows(); });
+    return item;
+  }
+  item.append(node("small", mine.title ? mine.title + " · " + (mine.fields?.model ?? r.model ?? "Image") : (mine.fields?.provider ?? r.provider) === own ? "Likeness · " + (mine.fields?.model ?? r.model ?? "Image") : "Marinara · " + (mine.fields?.model ?? r.model ?? "Image")));
+  if (mine.tags?.length) item.append(node("small", mine.tags.map((t) => "#" + t).join(" ")));
+  const portrait=serverData?.["serverPortrait/"+chatId];
+  const review=portrait&&portrait.galleryId===r.id&&portrait.person===who&&portrait.path===path&&ref?.url!==path&&portrait.anchorRevision===(ref?.revision??null);
+  if(review)button(item,"Use fresh look",acceptPortrait);
+  else button(item, ref?.url === path ? "♥" : "♡", () => heart(r)).title = ref?.url === path ? "The main heart" : "Use as the main heart";
+  if (!review && ref && ref.url !== path && who) {
+    const isExtra = ref.extras?.some((e) => e.url === path);
+    button(item, isExtra ? "♥+" : "♡+", async () => { if (!isExtra && !(await heartCheck(r))) throw Error(notMadeText); const msg = await toggleExtraHeart(who, path); await paint(); note(msg); }).title = isExtra ? "Extra heart · tap to remove" : "Add as an extra heart (another angle, up to 2)";
+  }
+  if(!review && ref && ref.url!==path) for(const [dir,label] of [["up","👍"],["down","👎"]]){
+    const b=button(item,label,async()=>{await rate(r,dir);await paint();});
+    b.title=dir==="up"?"Good likeness":"Poor likeness";
+    b.setAttribute("aria-label",b.title);b.setAttribute("aria-pressed",String(ref.votes?.[path]?.direction===dir));
+  }
+  button(item, faved ? "★" : "☆", async () => {
+    const added = await toggleFavourite(who, r);
+    await paintPhotos(who, ref);
+    note(added ? "Added to the album." : "Removed from the album.");
+  }).title = faved ? "In favourites (tap to remove)" : "Add to favourites";
+  {
+    const b = button(item, "📸", async () => {
+      await anotherShot(r, characterSelect.value);
+      await refreshRows();
+    });
+    b.title = "The next, slightly bolder shot from this one (1 text call + 1 paid image call)";
+  }
+  if (videoEnabled()) {
+    const b = button(item, "🎬", async () => {
+      const c = cards.find((x) => x.id === characterSelect.value);
+      await animatePicture(r, c ? c.owner || c.id : "");
+      await refreshRows();
+    });
+    b.title = "Turn this photo into a short clip (1 text call + 1 paid video call)";
+  }
+  const shownPrompt = mine.fields?.prompt ?? r.prompt;
+  if (shownPrompt) {
+    const detail = node("details");
+    detail.append(
+      node("summary", "Submitted prompt"),
+      node("small", shownPrompt),
+    );
+    if (mine.notes) detail.append(node("small", "Notes: " + mine.notes));
+    item.append(detail);
+  }
+  button(item, "ⓘ", () => openInfo(r, who)).title = "Edit this picture’s info: title, caption, tags, notes and every detail";
+  if (r.prompt)
+    button(item, "✎", () => openRedo(r, who)).title = "Redo with an edited prompt";
+  // Buttons sit in one compact row under the picture; the prompt details go last.
+  const bar = node("div", undefined, "actions");
+  bar.append(...item.querySelectorAll(":scope > button"));
+  item.insertBefore(bar, item.querySelector(":scope > details"));
+  return item;
 }
 let lastPollError = "", pollChat = "", warnedMissing = "";
 // What happened with the latest reply in each chat, for the status line.

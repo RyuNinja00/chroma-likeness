@@ -130,12 +130,12 @@
 #chroma-likeness-panel .wardrobe .outfit-tile { display: grid; gap: 4px; padding: 6px; text-align: left; }
 #chroma-likeness-panel .wardrobe .outfit-tile img { height: 150px; border-radius: 5px; }
 #chroma-likeness-panel .wardrobe .outfit-empty { display: grid; place-items: center; height: 150px; font-size: 42px; background: #141217; border-radius: 5px; }
-#chroma-likeness-wardrobe { padding: 20px; border: 1px solid #87718d; border-radius: 15px; width: min(640px, 94vw); max-height: 88vh; overflow: auto; background: #211f25; color: #f6eff5; font: 14px/1.5 system-ui; color-scheme: dark; }
+#chroma-likeness-wardrobe { box-sizing: border-box; padding: clamp(10px, 3vw, 20px); border: 1px solid #87718d; border-radius: 15px; width: min(640px, 94vw); max-height: 88vh; overflow: auto; background: #211f25; color: #f6eff5; font: 14px/1.5 system-ui; color-scheme: dark; }
 #chroma-likeness-wardrobe::backdrop { background: #000a; }
 #chroma-likeness-wardrobe header, #chroma-likeness-wardrobe .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #chroma-likeness-wardrobe header { justify-content: space-between; margin-bottom: 10px; }
 #chroma-likeness-wardrobe h2 { margin: 0; font: 600 19px system-ui; }
-#chroma-likeness-wardrobe .section { display: grid; gap: 9px; }
+#chroma-likeness-wardrobe .section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 #chroma-likeness-wardrobe label { display: grid; gap: 4px; }
 #chroma-likeness-wardrobe input, #chroma-likeness-wardrobe textarea { box-sizing: border-box; width: 100%; background: #302c33; border: 1px solid #756a78; border-radius: 6px; padding: 6px; color: white; font: inherit; }
 #chroma-likeness-wardrobe button { background: #45354c; color: white; border: 1px solid #8e7896; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
@@ -145,7 +145,7 @@
 #chroma-likeness-wardrobe output { background: #312c35; padding: 9px; border-radius: 6px; white-space: pre-wrap; min-height: 1em; }
 #chroma-likeness-wardrobe output:empty { display: none; }
 #chroma-likeness-wardrobe .outfit-ref { width: 100%; max-height: 360px; object-fit: contain; background: #141217; border-radius: 8px; }
-#chroma-likeness-wardrobe .pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+#chroma-likeness-wardrobe .pictures { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(140px, 100%), 1fr)); gap: 10px; }
 #chroma-likeness-wardrobe figure { margin: 0; display: grid; gap: 4px; }
 #chroma-likeness-wardrobe figure img { width: 100%; height: 160px; object-fit: contain; background: #141217; border-radius: 5px; }
 #chroma-likeness-wardrobe figure button { padding: 3px 7px; }
@@ -175,3 +175,16 @@
 .chroma-likeness-ask span { flex: 1 1 100%; }
 .chroma-likeness-ask button { font: inherit; padding: 6px 12px; border-radius: 999px; border: 1px solid #87718d; background: #3a3340; color: #f6eff5; cursor: pointer; }
 .chroma-likeness-ask button:first-of-type { background: #87718d; color: #fff; }
+/* Character photo search */
+#chroma-likeness-wardrobe .photo-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 8px;
+  align-items: center;
+  scroll-margin-top: 12px;
+}
+#chroma-likeness-wardrobe .photo-tools label { grid-column: 1 / -1; }
+#chroma-likeness-wardrobe .photo-tools input { font-size: 16px; }
+#chroma-likeness-wardrobe .photo-tools :is(input, select, button) { min-height: 38px; }
+#chroma-likeness-wardrobe .photo-tools button { justify-self: end; }
+#chroma-likeness-wardrobe .pictures article { min-width: 0; overflow-wrap: anywhere; }

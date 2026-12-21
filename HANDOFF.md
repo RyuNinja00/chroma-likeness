@@ -1,6 +1,13 @@
 # Chroma Likeness server development handoff
 
-Updated December 18, 2026 · Client **4.5.1-server.35** · Native worker **0.10.0**
+Updated December 21, 2026 · Client **4.5.1-server.36** · Native worker **0.10.0**
+
+## Find photos (server.36, client only)
+
+- Import the server.36 ZIP, approve it and reload. Worker 0.10.0 and its storage format are unchanged.
+- Search includes the selected gallery and the character’s recently filed pictures. Opening an older chat makes its full gallery available. The client keeps the worker’s **Use fresh look** review action.
+- A caption edit in server mode updates picture info, favourites and the chat attachment. It leaves `photos/<person>` to the worker so an older browser snapshot cannot replace a newly filed picture or its learning details.
+- `tests/test_gallery.py` covers server mode. The Roleplay mock now provides shared storage so the client can verify browser mode before polling.
 
 ## Heart descriptions and outfit learning on Docker (0.10.0 / server.35)
 

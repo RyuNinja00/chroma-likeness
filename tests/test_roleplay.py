@@ -15,7 +15,8 @@ page_html = f"""<!doctype html><html><head><meta charset="utf-8"><style>{css}</s
 window.__inval=[];(()=>{{const client={{getQueryCache(){{return{{}}}},invalidateQueries(o){{const keys=[["chats","c1","messages"],["chats","c2","messages"],["characters"]];window.__inval.push(keys.filter(k=>o.predicate({{queryKey:k}})).map(k=>k.join("/")).join(","));}}}};
 const leaf={{memoizedProps:{{}}}};const prov={{memoizedProps:{{client}},child:leaf}};const top={{memoizedProps:{{}},child:{{memoizedProps:{{}},sibling:prov}}}};
 document.getElementById("root")["__reactContainer$abc"]=top;}})();</script><script>
-window.marinara = {{ fetch: (...a) => window.fetch(...a), onCleanup(){{}}, setInterval: (f,t)=>setInterval(f,Math.min(t,1500)),
+const shared = {{}};
+window.marinara = {{ storage: {{ get: async () => structuredClone(shared), patch: async values => Object.assign(shared, structuredClone(values)) }}, fetch: (...a) => window.fetch(...a), onCleanup(){{}}, setInterval: (f,t)=>setInterval(f,Math.min(t,1500)),
   setTimeout: (f,t)=>setTimeout(f,Math.min(t,300)), clearTimeout: (t)=>clearTimeout(t) }};
 window.__errors = []; window.addEventListener('error', e => __errors.push(String(e.message)));
 window.addEventListener('unhandledrejection', e => __errors.push(String(e.reason)));
