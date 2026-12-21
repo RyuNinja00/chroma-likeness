@@ -162,3 +162,99 @@ test("Regenerate imagined appearance in the extension reaches the worker",()=>{
   const newer={...p};prepareLooks([newer],{config:{appearanceMode:"guess"},"appearanceGuess/p":{text:"Shared look",at:1},"nativeLook/guess/p":{fingerprint:valid.extract.fingerprint,text:"Newer worker look",at:5}});
   assert.equal(newer.appearance,"Newer worker look","a newer, valid worker look wins");
 });
+
+function linkedFixture(home,api,s) {
+  home.metadata={activeSceneChatId:"scene"};
+  const scene={id:"scene",mode:"roleplay",characterIds:'["p","guest"]',
+    metadata:{sceneOriginChatId:home.id,sceneStatus:"active"}};
+  const chats=[home,scene];
+  api.chats=async()=>chats;
+  api.chat=async id=>chats.find(c=>c.id===id);
+  api.storage=async()=>structuredClone(s);
+  s["state/chat"]={location:"Station",weather:"Rain",date:"Friday",time:"Dusk",activity:"Buying a ticket",
+    outfits:{p:"Blue coat",visitor:"Hoodie"},outfitKeys:{p:"o1"},mood:{level:3},private:"Not shared"};
+  const end=()=>{scene.metadata.sceneStatus="concluded";home.metadata={};};
+  return {scene,chats,end};
+}
+test("scene details fill only gaps and return per field without erasing newer home edits",()=>fixture(async({s,chat,api,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  s["state/scene"]={location:"Platform",outfits:{guest:"Green shirt"}};
+  const sync=()=>syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  await sync();
+  assert.deepEqual(s["state/scene"],{location:"Platform",weather:"Rain",date:"Friday",time:"Dusk",
+    activity:"Buying a ticket",outfits:{p:"Blue coat",guest:"Green shirt"},outfitKeys:{p:"o1"},mood:{level:3}});
+  const stale=structuredClone(s);
+  Object.assign(s["state/scene"],{location:"Harbour",weather:"Sunny",date:"Saturday",activity:"",time:"Noon"});
+  Object.assign(s["state/chat"],{location:"Cafe",time:"Evening"});
+  end();
+  await syncScene(api,{},stale,chats,scene,ledger,enabled);
+  assert.deepEqual(s["state/chat"],{location:"Cafe",time:"Evening",weather:"Sunny",date:"Saturday",activity:"",
+    outfits:{p:"Blue coat",visitor:"Hoodie"},outfitKeys:{p:"o1"},mood:{level:3},private:"Not shared"});
+  s["state/scene"].date="Sunday";
+  await sync();
+  assert.equal(s["state/chat"].date,"Saturday");
+}));
+test("first manual scene picture and first home picture both see the correct setting",()=>fixture(async({worker,chat,s,api,providers,ledger})=>{
+  const {scene,end}=linkedFixture(chat,api,s);
+  const seen=[];
+  providers.plan=async(...args)=>{seen.push(args[6]);return {picture:false};};
+  s["serverManual/scene"]={id:"first",revision:"r",kind:"scene",replyId:reply.id,scene:"On the platform",at:Date.now(),characterIds:["p"]};
+  await worker.tick();
+  assert.equal(seen[0].location,"Station");
+  assert.equal(seen[0].outfitKeys.p,"o1");
+  assert.equal(seen[0].private,undefined);
+  end();
+  s["state/scene"].location="Terminal";
+  s["serverManual/chat"]={id:"next",revision:"r",kind:"scene",scene:"At the gate",at:Date.now(),characterIds:["p"]};
+  const restarted=new Worker(api,ledger,providers);
+  await restarted.tick();
+  assert.equal(seen[1].location,"Terminal");
+  assert.ok(s["nativeLink/scene"].returned);
+  assert.equal(ledger.usage().image,0);
+}));
+test("one-off manual requests outside scope do not transfer state",()=>fixture(async({worker,chat,s,api,providers})=>{
+  linkedFixture(chat,api,s);
+  Object.assign(s.serverRuntime,{scope:"selected",chatIds:["chat"]});
+  s["serverManual/scene"]={id:"once",once:true,revision:"r",kind:"scene",replyId:reply.id,scene:"Portrait",at:Date.now(),characterIds:["p"]};
+  let memory;
+  providers.plan=async(...args)=>{memory=args[6];return {picture:false};};
+  await worker.tick();
+  assert.equal(memory.location,undefined);
+  assert.equal(s["nativeLink/scene"],undefined);
+}));
+test("old links, unshared casts and nonreciprocal scenes never import stale surroundings",()=>fixture(async({s,chat,api,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  const sync=()=>syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  chat.metadata={};await sync();assert.equal(s["state/scene"],undefined);
+  chat.metadata.activeSceneChatId="scene";scene.characterIds=["guest"];
+  await sync();assert.equal(s["state/scene"],undefined);
+  scene.characterIds=["p"];await sync();
+  delete s["nativeLink/scene"].setting;
+  s["state/scene"].location="Harbour";
+  s["state/scene"].outfits.p="Green coat";
+  end();await sync();
+  assert.equal(s["state/chat"].location,"Station");
+  assert.equal(s["state/chat"].outfits.p,"Green coat");
+}));
+test("a later scene supersedes a pending older return",()=>fixture(async({s,chat,api,ledger})=>{
+  const {scene,chats,end}=linkedFixture(chat,api,s);
+  const sync=()=>syncScene(api,{},structuredClone(s),chats,scene,ledger,enabled);
+  await sync();end();
+  s["state/scene"].location="Old scene";
+  s["nativeLink/later"]={origin:"chat",at:s["nativeLink/scene"].at+1,returned:Date.now()};
+  await sync();
+  assert.equal(s["state/chat"].location,"Station");
+  assert.ok(s["nativeLink/scene"].superseded);
+}));
+test("manual corrections made during a writer call win without dropping independent changes",()=>fixture(async({worker,api,s,providers})=>{
+  s.config.serverMemory="on";
+  api.storage=async()=>structuredClone(s);
+  s["state/chat"]={location:"Station",weather:"Rain"};
+  providers.plan=async()=>{
+    s["state/chat"].location="Cafe";
+    return {picture:false,updates:{location:"Harbour",weather:"Clear"}};
+  };
+  await worker.tick();
+  assert.equal(s["state/chat"].location,"Cafe");
+  assert.equal(s["state/chat"].weather,"Clear");
+}));

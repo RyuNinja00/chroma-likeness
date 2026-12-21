@@ -26,11 +26,12 @@ export async function tracker(api,chat,reply,config){
     return {location:clip(g.location),time:clip(g.time),date:clip(g.date),weather:clip(g.weather),presentCharacters};
   }catch{return;}
 }
+export const sceneFields = ["location","time","date","weather","activity"];
 export function sceneState(before,people,updates={},world){
   const outfits={...before.outfits},outfitKeys={...before.outfitKeys};
   const next={...before,outfits,outfitKeys};
   if(Number.isFinite(updates.mood?.level))next.mood={level:Math.max(0,Math.min(10,Math.round(updates.mood.level))),note:clip(updates.mood.note,60)};
-  for(const k of ["location","time","date","weather","activity"]){
+  for(const k of sceneFields){
     const value=clip(updates[k])||clip(world?.[k]);
     if(value)next[k]=value;
   }

@@ -1,6 +1,6 @@
 import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
-import {request as photoIntent,continuation,syncScene} from "./continuity.mjs";
-import {visible,tracker,sceneState,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
+import {request as photoIntent,continuation,syncScene,linkedScene} from "./continuity.mjs";
+import {visible,tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse, variantSource } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
@@ -320,9 +320,10 @@ export class Worker {
     const chat=manual?.chat||pickChat(chats,this.lastChatId,this.chatSeen,this.chatTurn);
     if(!manual){this.lastChatId=chat.id;const t=activityOf(chat);if(t!==null)this.chatSeen.set(chat.id,t);}
     const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
-    if(!manual&&chat.mode!=="conversation"&&parse(chat.metadata)?.sceneOriginChatId){
-      await syncScene(this.api,ext,s,chats,chat,this.ledger,active);
-      if(parse(chat.metadata)?.sceneStatus==="concluded"){
+    const linked=linkedScene(chats,chat,s);
+    if(linked){
+      await syncScene(this.api,ext,s,chats,linked,this.ledger,active);
+      if(!manual && linked.id===chat.id && parse(chat.metadata)?.sceneStatus==="concluded"){
         await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
       }
     }
@@ -421,6 +422,7 @@ export class Worker {
     if(manual&&current["serverManual/"+chat.id]?.id!==manual.req.id)return;
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     const stateKey="state/"+chat.id;
+    s[stateKey]=current[stateKey]||{};
     const stateOnly=!!(!manual&&reply&&!continuing&&!automaticEligible(context,chat.mode,s.config));
     const world=reply&&!direct?await tracker(this.api,chat,reply,s.config):undefined;
     const command=!manual&&reply&&wardrobeCommand(context);
@@ -547,7 +549,10 @@ export class Worker {
         if(!fresh||fresh.serverRuntime.paused){await this.ledger.mark(id,"cancelled");return;}
         const patch=rememberLooks(people,p.updates.looks,fresh);
         const before=fresh[stateKey]||{};
-        const next=sceneState(before,people,p.updates);
+        // A phone edit made while the writer was running wins over that response.
+        const updates={...p.updates};
+        for(const field of sceneFields)if(before[field]!==s[stateKey]?.[field])delete updates[field];
+        const next=sceneState(before,people,updates);
         if(command&&command.action==="wear"&&command.speaker&&before.outfitKeys?.[command.speaker]){
           const id=command.speaker;
           const item=people.find(x=>x.id===id)?.closet?.find(x=>x.key===before.outfitKeys[id]);
