@@ -1,3 +1,4 @@
+from pathlib import Path
 import asyncio, base64, json, sys, io
 from playwright.async_api import async_playwright
 from PIL import Image, ImageDraw
@@ -20,7 +21,7 @@ window.addEventListener('unhandledrejection', e => __errors.push(String(e.reason
 }})().catch(e => __errors.push('init: ' + e));
 </script></body></html>"""
 
-MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 200
+MP4 = (Path(__file__).parent / "fixtures/clip.mp4").read_bytes()
 SCHEMAS = {
     "alibaba/wan-2.2-spicy/image-to-video": {"type": "object", "required": ["prompt", "image_url"], "properties": {
         "prompt": {"type": "string"}, "image_url": {"type": "string"}, "duration_seconds": {"type": "integer", "enum": [8, 5]},
@@ -68,10 +69,16 @@ async def handle(route):
             if req.method == "PATCH":
                 body = json.loads(req.post_data); merge(state["char"], body["data"]); state["log"].append("PATCH card " + ",".join(body["data"].get("extensions", {}).keys()))
             return await j(route, {"id": "ch1", "data": json.dumps({"data": state["char"]})})
+        if path == "/characters/ch1/gallery/videos/upload":
+            assert MP4 in req.post_data_buffer
+            return await j(route, {"id": "uploaded:clip", "url": "/api/characters/ch1/gallery/videos/file/clip.mp4"})
+        if path == "/characters/ch1/gallery/videos/file/clip.mp4":
+            return await route.fulfill(content_type="video/mp4", body=MP4)
         if path == "/gallery/c1/upload":
             gid = "g%d" % (len(state["gallery"]) + 2)
             raw = req.post_data_buffer or b""
-            ext = "mp4" if b"likeness.mp4" in raw else "jpg" if b"likeness.jpeg" in raw else "png"
+            assert b"video/" not in raw
+            ext = "jpg" if b"likeness.jpeg" in raw else "png"
             state["log"].append("upload " + ext)
             item = {"id": gid, "url": "/api/gallery/file/c1/%s.%s" % (gid, ext), "chatId": "c1", "provider": "chroma-likeness", "model": "m", "prompt": "p", "createdAt": "2026-11-18T10:%02d" % len(state["gallery"])}
             state["gallery"].insert(0, item); return await j(route, item)
@@ -251,6 +258,7 @@ async def main():
         await click("Generate a photo set", 9000); print("SET:", await out())
         print("OUTFIT after set:", await page.locator("#chroma-likeness-panel label", has_text="Current outfit").locator("textarea").input_value())
         await folder(); await fbtn("🎬").first.click(); await page.wait_for_timeout(4000); print("ANIMATE:", await out())
+        assert any("POSTED ['video:clip.mp4" in line for line in state["log"]), state["log"][-5:]
         await fbtn("📸").first.click(); await page.wait_for_timeout(3500); print("ANOTHER:", await out()); await folder(False)
         closet = lambda: sel("Closet").evaluate("s => [...s.options].map(o => o.text)")
         await page.wait_for_timeout(800); print("CLOSET auto-collected:", await closet())

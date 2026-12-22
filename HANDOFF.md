@@ -1,12 +1,20 @@
 # Chroma Likeness handoff
 
-Updated December 22, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.2**
+Updated December 22, 2026 · [Client 4.5.1-server.41](releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip) · Native Docker worker **0.13.2**
 
 ## Where to resume
 
-**Start from [main](https://github.com/RyuNinja00/chroma-likeness/tree/main).** The browser and Docker work merged in [7ec9744](https://github.com/RyuNinja00/chroma-likeness/commit/7ec9744358e5f452c57c3a4a2eea2b52dbb896e9). Earlier instructions to stage through `server-side` or `feature/picture-test` are historical. The latest browser build is [63bba19](https://github.com/RyuNinja00/chroma-likeness/commit/63bba19c98e4b3e81efe6bbc95dabbd9ac79aad7). The patch is already applied. No one-time patch script is needed.
+**The server.41 video fix builds on [main](https://github.com/RyuNinja00/chroma-likeness/tree/main).** The browser and Docker work merged in [7ec9744](https://github.com/RyuNinja00/chroma-likeness/commit/7ec9744358e5f452c57c3a4a2eea2b52dbb896e9). Earlier instructions to stage through `server-side` or `feature/picture-test` are historical. The earlier server.40 browser build is [63bba19](https://github.com/RyuNinja00/chroma-likeness/commit/63bba19c98e4b3e81efe6bbc95dabbd9ac79aad7). The patch is already applied. No one-time patch script is needed.
 
 **Deployment status** · The code and client ZIP are on GitHub. This update did not change the live Marinara or Docker installation. Live image quality, recovery rates and provider billing still need verification.
+
+## Video playback in server.41
+
+The browser uploads MP4 and WebM clips to the character video route. The chat gallery upload route accepts still images. The browser checks the first frame at the returned URL before posting a video attachment. Uploaded clips are stored on the host card and indexed under `clips/<person>`. Docker photo records and the worker package are unchanged.
+
+[Send saved clip](README.md#moving-photos) can post a previously downloaded file without calling a provider. Existing broken messages are left alone. Verify the clip on the target device and after reloading the chat. Check **Gallery → Videos** before repeating a failed send. A successful upload can outlive a failed playback check or chat post.
+
+The packaged client passed `tests/test_video.py` against mocked Marinara and SpicyAPI routes. Chromium played MP4 and WebM attachments through the end from a fresh browser profile. Tests also cover a thumbnail before the video in the provider response, a broken file, a different card’s URL, and a missing route. These tests do not confirm the installed Engine version or a particular provider codec.
 
 ## Handy Adaptive compatibility in worker 0.13.2
 
@@ -18,7 +26,7 @@ Handy marks the saved reply with `extra.handyPicture`. A drawing or completed pi
 
 | Download | Use |
 | --- | --- |
-| [Client server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) | Import in Marinara for a fresh install or an older client. |
+| [Client server.41](releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip) | Import in Marinara for a fresh install or an older client. |
 | [Portable Unraid installer](releases/Chroma-Unraid-0.13.2.sh) | Direct mode. [Verify the checksum and install](server/UNRAID.md#2-install-from-the-unraid-terminal). |
 | [Worker source bundle](releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz) and [SHA-256](releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz.sha256) | [Build with Compose](server/README.md#install-or-upgrade). Preserve the existing project and volume. |
 
@@ -37,8 +45,8 @@ Both worker downloads were built from commit `29a2e6c`. For a later release, reg
 
 ## Upgrade and verification
 
-1. **Browser only** · Keep server.40. For an older client, replace it with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
-2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Keep server.40 or update an older client as above. Update the existing worker using [Unraid](server/UNRAID.md#upgrading-picture-controls) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
+1. **Browser only** · For moving photos, replace older clients with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
+2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Install server.41 as above. Keep worker 0.13.2 if already installed. Upgrade older workers using [Unraid](server/UNRAID.md#upgrading-picture-controls) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
 3. **Before resuming** · Confirm the client version in the Activity log and worker 0.13.2 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
 
 **Earlier checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).

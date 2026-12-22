@@ -6,7 +6,7 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 ## Upgrading picture controls
 
-For the Handy compatibility update, keep client **4.5.1-server.40** if installed. Pause jobs and wait for the drained confirmation. Back up the private appdata directory. Update older clients in place, then repeat [step 2](#2-install-from-the-unraid-terminal) using the same URL and network. Press Enter to retain saved credentials. Confirm **0.13.2** in the Docker companion panel before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
+For video playback, install client **4.5.1-server.41**. A client-only update needs no worker rebuild. For a worker upgrade, follow these steps. Pause jobs and wait for the drained confirmation. Back up the private appdata directory. Update older clients in place, then repeat [step 2](#2-install-from-the-unraid-terminal) using the same URL and network. Press Enter to retain saved credentials. Confirm **0.13.2** in the Docker companion panel before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
 
 ## Recover a photo
 
@@ -18,12 +18,12 @@ Client server.27 and later copy the latest eight job summaries from each worker 
 
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.40.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.41.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
 2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. **Keys typed here are saved in Marinara and the worker uses them**, so you can press Enter at every key prompt in the installer. A key entered in the installer (or later with `manage.sh keys`) takes precedence over the extension’s copy. Marinara connection credentials are separate. Do this step before the installer: its preflight reads these settings and stops with “No Chroma settings saved yet” otherwise.
 
-Use worker 0.13.2 with client server.40 for [Character memory](README.md#character-memory). Check the reported worker version after the upgrade, then refresh memory. Monitor both the original conversation and its linked scene to carry outfits and scene details between them. See [context and continuity](README.md#context-and-continuity) for the scene editor and optional settings.
+Use worker 0.13.2 with client server.41 for [Character memory](README.md#character-memory). Check the reported worker version after the upgrade, then refresh memory. Monitor both the original conversation and its linked scene to carry outfits and scene details between them. See [context and continuity](README.md#context-and-continuity) for the scene editor and optional settings.
 
 **After upgrading** open **Chroma Likeness → Settings and diagnostics → Docker companion**. Check the reported writer and picture models, key locations and server vision model. Adjust the settings and click **Save settings**. Wait for **Docker applied the saved settings**. See [Docker companion settings](README.md#docker-companion-settings) for limits and scheduling. The terminal key manager remains available for rotating private keys.
 

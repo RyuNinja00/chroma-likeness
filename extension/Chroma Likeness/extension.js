@@ -75,7 +75,7 @@ async function localStore(table, op, key, value) {
 const serverStore = typeof marinara.storage?.get === "function" && typeof marinara.storage?.patch === "function" ? marinara.storage : null;
 let serverData = null, serverError = "", serverPending = {}, serverTimer = 0;
 function syncedKey(key) {
-  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|picinfo|copied|appearanceGuess|appearanceExtract|daily|characterMemory)\//.test(key));
+  return typeof key === "string" && (["config", "lockedIndex", "links"].includes(key) || /^(state|album|lastScene|link|photos|clips|picinfo|copied|appearanceGuess|appearanceExtract|daily|characterMemory)\//.test(key));
 }
 function copyOf(v) {
   return v === undefined || v === null ? v : JSON.parse(JSON.stringify(v));
@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.40";
+const manifestVersion = "4.5.1-server.41";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -1930,7 +1930,7 @@ async function ouImage(prompt, model, ratio, width, height, references, key) {
   logStep("OpenUncensored picture received after " + Math.round((Date.now() - started) / 1000) + "s" + (json?.ou?.provider ? " · via " + json.ou.provider : "") + (cost !== undefined ? " · $" + cost.toFixed(4) : ""));
   return { blob, cost, mime: blob.type };
 }
-async function spicyImage(prompt, model, ratio, width, height, references, key, timeoutMs = 360000) {
+async function spicyImage(prompt, model, ratio, width, height, references, key, timeoutMs = 360000, wantVideo = false) {
   if (!key) throw Error("Enter your SpicyAPI key in Settings.");
   const schema = await modelSchema(model, key);
   const refs = await Promise.all(references.map((b) => spicyUpload(b, key)));
@@ -1947,7 +1947,9 @@ async function spicyImage(prompt, model, ratio, width, height, references, key, 
   for (;;) {
     const state = String(task?.state || "").toLowerCase();
     if (state && state !== loggedState) { loggedState = state; logStep("SpicyAPI job " + taskId + ": " + state + " (" + Math.round((Date.now() - started) / 1000) + "s)", /failed|expired|cancel/.test(state) ? "error" : "info"); }
-    const asset = (task?.output?.assets || []).find((a) => a?.url && !a.pending);
+    const assets = (task?.output?.assets || []).filter((a) => a?.url && !a.pending);
+    const asset = (wantVideo && assets.find((a) =>
+      /^video\//i.test(a.mime || a.contentType || "") || /\.(mp4|webm)(?:[?#]|$)/i.test(a.url))) || assets[0];
     if (state === "succeeded" && asset) {
       const blob = await downloadPicture(asset.url, "SpicyAPI", 3);
       logStep("SpicyAPI job " + taskId + ": picture downloaded after " + Math.round((Date.now() - started) / 1000) + "s");
@@ -3191,6 +3193,78 @@ async function unlockPhoto(path) {
   entry.unlocked = Date.now();
   await store("settings", "put", "lockedIndex", index);
 }
+// Marinara validates chat gallery uploads as still images. Its card video
+// endpoint serves seekable media that the native chat player can load.
+function cardVideoPath(owner, value) {
+  if (!owner || !value) return "";
+  try {
+    const u = new URL(value, location.origin);
+    const prefix = "/api/characters/" + enc(owner) + "/gallery/videos/file/";
+    return u.origin === location.origin && u.pathname.startsWith(prefix) &&
+      /^[a-zA-Z0-9_-]+\.(mp4|webm)$/i.test(u.pathname.slice(prefix.length)) ? u.pathname : "";
+  } catch { return ""; }
+}
+async function clipFile(blob) {
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const type = head.length >= 12 && String.fromCharCode(...head.slice(4, 8)) === "ftyp" ? "mp4"
+    : head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3 ? "webm" : "";
+  if (!type) throw Error("Expected an MP4 or WebM video. No message sent.");
+  return { type, blob: blob.slice(0, blob.size, "video/" + type) };
+}
+function checkClipPlayback(path) {
+  // Check the saved URL, including authorization and decoding, just as chat does.
+  return new Promise((resolve, reject) => {
+    const player = node("video");
+    const finish = (error) => {
+      marinara.clearTimeout(timer);
+      player.onloadeddata = player.onerror = null;
+      const duration = player.duration;
+      player.removeAttribute("src");
+      player.load();
+      if (error) reject(Error(error));
+      else resolve(Number.isFinite(duration) && duration > 0 ? duration : undefined);
+    };
+    const timer = marinara.setTimeout(() => finish("Timed out loading the saved video."), 30000);
+    player.onloadeddata = () => finish(player.videoWidth ? "" : "The file has no visible video track.");
+    player.onerror = () => finish("This browser could not play the saved video (media error " + (player.error?.code || "unknown") + ").");
+    player.playsInline = true;
+    player.muted = true;
+    player.preload = "auto";
+    player.src = path;
+  });
+}
+async function sendClip(chat, person, clip) {
+  const owner = person.split("~friend~")[0];
+  const data = new FormData();
+  data.append("provider", own);
+  data.append("model", clip.model);
+  data.append("prompt", clip.submitted);
+  data.append("label", "Chroma moving photo");
+  data.append("file", clip.blob, "likeness." + clip.type);
+  let stage = "Video upload failed";
+  try {
+    const saved = await host("/characters/" + enc(owner) + "/gallery/videos/upload", "POST", data);
+    const url = cardVideoPath(owner, saved?.url);
+    if (!url) throw Error("Marinara did not return a character video link.");
+    stage = "Saved in the character gallery. Playback check failed before posting";
+    const durationSeconds = await checkClipPlayback(url);
+    const item = { id: saved.id, url, mediaType: "video", durationSeconds, prompt: clip.submitted };
+    // Keep clips separate from the photo ledger managed by the Docker worker.
+    try {
+      const key = "clips/" + person;
+      const list = (await store("settings", "get", key)) || [];
+      await store("settings", "put", key, [{ id: saved.id, url, chatId: chat, model: clip.model,
+        prompt: clip.submitted }, ...list.filter(x => x.url !== url)].slice(0, 80));
+    } catch { logStep("Could not index the saved video in the Chroma folder.", "warn"); }
+    stage = "Saved in the character gallery. Check the chat before sending again";
+    await postMedia(chat, owner, [item], []);
+    note("Video saved in the character gallery and posted to the chat" + (clip.costText || "") + ".");
+  } catch (e) {
+    const message = stage + ". " + e.message + " Download the clip before reloading.";
+    logStep(message, "warn");
+    showClip(clip.blob, message);
+  }
+}
 // Moving photos: animate a still with the SpicyAPI video model.
 async function animatePicture(row, character) {
   const mark = markerStart("🎬 Making a moving photo…");
@@ -3199,6 +3273,11 @@ async function animatePicture(row, character) {
 async function animatePictureNow(row, character) {
   const model = modelFor("video");
   if (!videoEnabled()) throw Error("Moving photos are switched off in Settings.");
+  if (!character) throw Error("Open the pictured character’s folder to animate this photo.");
+  if (config.charGallery === "off" && !window.confirm("Posting this clip requires saving it in the character’s Marinara video gallery. Allow this one upload?")) {
+    note("Cancelled before generation.");
+    return;
+  }
   await browserSpendGate("moving photo (1 text call + 1 video)");
   const path = imgPath(row.url);
   if (!path) throw Error("Unsupported image address.");
@@ -3218,19 +3297,8 @@ async function animatePictureNow(row, character) {
     : "She shifts her weight and breathes, absorbed in the moment; her hair and clothes move slightly; the camera drifts in a little.";
   note("Animating with " + model + "… (video tasks can take a few minutes)");
   const ratioOf = row.width && row.height ? (row.width === row.height ? "1:1" : row.width > row.height ? "4:3" : "3:4") : (config.ratio && config.ratio !== "auto" ? config.ratio : "3:4");
-  const result = await spicyImage(adultAnchor + " " + motion, model, ratioOf, 896, 1152, [await getPicture(path)], spicyKey(), 15 * 60000);
-  const head = new Uint8Array(await result.blob.slice(0, 12).arrayBuffer());
-  const isMp4 = String.fromCharCode(...head.slice(4, 8)) === "ftyp", isWebm = head[0] === 0x1a && head[1] === 0x45;
-  if (!isMp4 && !isWebm && !/video/.test(result.mime || "")) throw Error("SpicyAPI returned something other than a video.");
-  const type = isWebm ? "webm" : "mp4";
-  const clip = { blob: result.blob.slice(0, result.blob.size, "video/" + type), type, model, submitted: motion };
-  try {
-    const item = await upload(chat, clip);
-    await postMedia(chat, character || targetFor(row) || cards[0]?.owner || cards[0]?.id, [{ ...item, mediaType: "video", durationSeconds: 5, prompt: motion }], []);
-    note("Moving photo saved in the Gallery and posted to the chat" + costText(result) + ".");
-  } catch (e) {
-    showClip(clip.blob, "Marinara did not accept the clip (" + e.message + "). It is below; tap ⋯ on the player to save it.");
-  }
+  const result = await spicyImage(adultAnchor + " " + motion, model, ratioOf, 896, 1152, [await getPicture(path)], spicyKey(), 15 * 60000, true);
+  await sendClip(chat, character, { ...await clipFile(result.blob), model, submitted: motion, costText: costText(result) });
 }
 // ---------- Closet, album, reaction loop, daily photos ----------
 // Closet: saved outfits per person, kept on the character card (friends inside the host card).
@@ -3593,7 +3661,7 @@ async function postMedia(id, character, items, pictured, extra = {}, content = "
   const attachments = items.map((item) => ({
     type: item.mediaType || "image",
     url: item.url,
-    galleryId: item.id,
+    ...(item.mediaType === "video" ? { videoId: item.id, filename: item.url.split("/").pop() } : { galleryId: item.id }),
     name: item.label || (item.mediaType === "video" ? "Character video" : "Character picture"),
     prompt: item.prompt,
     ...(item.mediaType === "video" ? { durationSeconds: item.durationSeconds } : {}),
@@ -6997,20 +7065,57 @@ function paintAlbum(id, favourites) {
   }
   if (!albumGrid.children.length) albumGrid.append(node("small", "No favourites yet."));
 }
+const clipUrls = new Set();
 const clipShelf = node("div", undefined, "pictures");
 gallery.append(clipShelf);
 function showClip(blob, message) {
   const item = node("article"), v = node("video"), a = node("a", "Download clip");
   const url = URL.createObjectURL(blob);
-  testUrls.push(url);
+  clipUrls.add(url);
   v.src = url; v.controls = true; v.playsInline = true;
   v.style.cssText = "width:100%;max-height:260px;background:#141217";
   a.href = url; a.download = "likeness-clip." + (blob.type.includes("webm") ? "webm" : "mp4"); a.style.color = "#e7c9f0";
   item.append(v, a);
+  button(item, "Dismiss", async () => {
+    URL.revokeObjectURL(url);
+    clipUrls.delete(url);
+    item.remove();
+  });
   clipShelf.prepend(item);
   openPanel();
+  if (outfitBox.open && outfitOut.isConnected) outfitOut.after(clipShelf);
+  else output.after(clipShelf);
+  item.scrollIntoView({ block: "center" });
   note(message);
 }
+// Reuse a downloaded clip without creating another paid provider task.
+const savedClip = node("input");
+savedClip.type = "file";
+savedClip.accept = "video/mp4,video/webm,.mp4,.webm";
+savedClip.hidden = true;
+gallery.append(savedClip);
+button(gallery, "Send saved clip", async () => {
+  const person = characterSelect.value, chat = chatId;
+  const owner = cards.find(c => c.id === person.split("~friend~")[0]);
+  if (!owner || !chat) throw Error("Choose a chat and character first.");
+  const target = chatSelect.selectedOptions[0]?.textContent || chat;
+  savedClip.value = "";
+  savedClip.onchange = () => action(async () => {
+    const file = savedClip.files[0];
+    if (!file || person !== characterSelect.value || chat !== chatId) return;
+    savedClip.value = "";
+    const clip = await clipFile(file);
+    // Check a user-selected file before adding it to the permanent gallery.
+    const local = URL.createObjectURL(clip.blob);
+    try { await checkClipPlayback(local); }
+    catch { throw Error("This browser cannot play the selected clip. Try an H.264 MP4. Nothing was uploaded."); }
+    finally { URL.revokeObjectURL(local); }
+    if (!window.confirm("Save this video in " + owner.name + "’s gallery and send it to " + target + "? No generation charge.")) return;
+    await sendClip(chat, person, { ...clip, model: "Saved clip", submitted: "" });
+    await paint();
+  });
+  savedClip.click();
+});
 const grid = node("div", undefined, "pictures");
 gallery.append(grid);
 // ---------- Characters: a thumbnail per character, and a folder for each ----------
@@ -8292,12 +8397,16 @@ async function paint() {
 // making cards, so a busy chat cannot hide an older match or crowd out other chats.
 async function paintPhotos(who, ref) {
   const selectedChat = chatId;
-  const [locked, filed, favourites] = await Promise.all([
-    lockedEntries(), store("settings", "get", "photos/" + who).catch(() => null), albumOf(who),
+  const [locked, filed, favourites, clips] = await Promise.all([
+    lockedEntries(), store("settings", "get", "photos/" + who).catch(() => null), albumOf(who), store("settings", "get", "clips/" + who).catch(() => null),
   ]);
   const stars = new Set(favourites.map((f) => f.path));
   const hearts = new Set([ref?.url, ...(ref?.extras || []).map((e) => e.url)]);
   const listed = new Map();
+  for (const clip of Array.isArray(clips) ? clips : []) {
+    const path = cardVideoPath(who.split("~friend~")[0], clip?.url);
+    if (path) listed.set(path, { ...clip, url: path, mediaType: "video", provider: own });
+  }
   for (const r of rows) {
     const target = targetFor(r), path = imgPath(r.url);
     if ((!target || target === who) && !listed.has(path)) listed.set(path, r);
@@ -8400,7 +8509,7 @@ function photoCard({ r, path, mine, isVideo }, who, ref, lock, faved) {
   if (videoEnabled()) {
     const b = button(item, "🎬", async () => {
       const c = cards.find((x) => x.id === characterSelect.value);
-      await animatePicture(r, c ? c.owner || c.id : "");
+      await animatePicture(r, c?.id);
       await refreshRows();
     });
     b.title = "Turn this photo into a short clip (1 text call + 1 paid video call)";
@@ -8775,8 +8884,8 @@ for(const [op,caption,title] of [["heart","♡","Use as reference"],["up","👍"
       if(op==="redo"){openPanel();await openRedo(row,cid||known||"");return;}
       if(op==="animate"){
         toastResult("Animating… this can take a few minutes.");
-        const c=cards.find(x=>x.id===(cid||known))||cards.find(x=>!x.owner);
-        await animatePicture(row,c?c.owner||c.id:"");toastResult(lastNote);return;
+        const c=cards.find(x=>x.id===(cid||known)) || (cards.length===1 ? cards[0] : null);
+        await animatePicture(row,c?.id);toastResult(lastNote);return;
       }
       if(!cid){
         characterSelect.value="";rows=[row,...rows.filter(r=>r!==row)];await paint();openPanel();
@@ -8794,6 +8903,7 @@ marinara.onCleanup(() => {
   document.removeEventListener("pointerover", hover, true);
   window.removeEventListener("scroll", hide, true);
   if (previewUrl) URL.revokeObjectURL(previewUrl);
+  for (const url of clipUrls) URL.revokeObjectURL(url);
   feedbackToast.remove();inline.remove();askEl?.remove();
   panel.remove();
   document.getElementById("chroma-likeness-wardrobe")?.remove();

@@ -1,8 +1,10 @@
 # Chroma Likeness
 
-**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.2** · [Release notes and handoff](HANDOFF.md#where-to-resume)
+**[Download client 4.5.1-server.41](releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip)** · Browser mode or optional Docker worker **0.13.2** · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
-**Using Handy Adaptive?** Keep the server.40 client if it’s already installed. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
+**Video playback** · Upgrade the extension to server.41. Keep your existing Docker worker. [Send a saved clip](#moving-photos) to test playback without a new generation charge.
+
+**Using Handy Adaptive?** Both server.40 and server.41 work with Handy. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
 
 This build adapts image prompts to the selected model and recovers from more prompt-length and image-size errors. When a fallback editor only accepts one photo, two-person requests can continue with written descriptions. [Review retry behavior and billing considerations](HANDOFF.md#prompt-recovery-in-server40-and-worker-0131).
 
@@ -38,12 +40,22 @@ The features below describe browser mode. In server mode, Docker handles automat
 
 Use the current build for character memory, scene memory and Docker controls. The [standalone 4.6.0 ZIP](releases/Chroma-Likeness-Marinara-4.6.0.zip) includes photo search for users who prefer the earlier browser-only client. Choose one ZIP and replace your existing copy.
 
-1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
+1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
 2. Approve it. Marinara asks again after every change to the extension.
 3. Reload the browser tab. The Marinara server doesn't need restarting.
 4. Open the Likeness panel, add your Venice and NanoGPT keys (and SpicyAPI’s for moving photos), and press **Auto-configure**. Turn Illustrator off in your chats; Likeness makes the pictures.
 
 `relay/likeness-relay.mjs` is an optional local relay, needed only if a provider blocks requests sent from the browser (CORS). Run `node relay/likeness-relay.mjs` and put its address in the Relay setting.
+
+## Moving photos
+
+Open **Chat and character** and choose the target chat. Under **Characters**, open the pictured person’s folder.
+
+- Use **Send saved clip** to select an existing MP4 or WebM file. Confirm the gallery owner and chat. This sends the file to Marinara without contacting a generation provider. Old messages stay unchanged.
+- Use **🎬** on a photo to generate a new clip with SpicyAPI. This can incur charges. The clip goes to the photo’s original chat.
+- Marinara keeps the file under the character’s **Gallery → Videos**. Friends share their host card’s gallery. Chroma checks that the browser can load a frame from the saved video before attaching it to the chat. The **Moving photos** filter includes the last 80 verified clips per person.
+
+If sending fails, choose **Download clip** before reloading the tab. Check the character gallery and chat before trying again. For broad browser support, try an H.264 MP4. HTTP 404 on the video upload route can indicate an older Marinara build or a missing character card.
 
 ## Repository layout
 
