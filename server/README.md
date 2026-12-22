@@ -130,6 +130,24 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 
 ## Install or upgrade
 
+**Existing server.40 installations** can keep the approved browser client. Browser-only use needs no Docker update. For direct Unraid deployments, follow [the Unraid update instructions](UNRAID.md#upgrading-picture-controls).
+
+### Update an existing Compose worker to 0.13.2
+
+1. Pause jobs in Chroma and wait for the drained confirmation. Back up Marinara, the worker volume and your private configuration. Keep the original project name, network, volume, Compose files and environment options.
+2. In your existing Chroma checkout on `main`, run `git pull --ff-only origin main`. For a source-only installation, download the [0.13.2 worker bundle](https://github.com/RyuNinja00/chroma-likeness/blob/main/releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz) and its [checksum](https://github.com/RyuNinja00/chroma-likeness/blob/main/releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz.sha256). Run `sha256sum -c chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz.sha256` beside the download, extract it into a staging folder and update the worker modules, package.json and Dockerfile in the original build directory. Keep the existing `.env`.
+3. From the original `server/` folder, run the commands below. For shared scheduling, add `-f compose.yaml -f compose.shared.yaml` after **each** `docker compose`. Retain any other flags used by the original project.
+
+```sh
+docker compose build chroma-worker &&
+  docker compose run --rm chroma-worker node doctor.mjs &&
+  docker compose up -d --no-deps chroma-worker
+```
+
+4. In **Settings and diagnostics → Docker companion**, confirm one worker reporting **0.13.2**, the expected providers and the original chat scope before resuming. If verification fails, keep jobs paused and redeploy the previous worker with the same data volume. Avoid starting a second worker.
+
+### First Compose installation
+
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch main https://github.com/RyuNinja00/chroma-likeness.git`

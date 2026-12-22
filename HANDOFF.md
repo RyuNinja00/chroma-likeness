@@ -1,6 +1,6 @@
 # Chroma Likeness handoff
 
-Updated December 21, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.2**
+Updated December 22, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.2**
 
 ## Where to resume
 
@@ -10,7 +10,19 @@ Updated December 21, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-M
 
 ## Handy Adaptive compatibility in worker 0.13.2
 
-Keep client server.40 and upgrade only the Docker worker. The worker removes Handy controls from writer context and checks for a Handy picture before rendering and again before delivery. If Handy reports a failure, Chroma can still picture the reply.
+[Worker 0.13.2](https://github.com/RyuNinja00/chroma-likeness/commit/29a2e6cb548946541e675d8f0399678ef2f841d8) pairs with the unchanged server.40 client and [Handy Adaptive](https://github.com/RyuNinja00/handy-adaptive/blob/main/docs/MARINARA.md#using-handy-with-chroma-likeness). The worker removes `<handy>` and legacy `<pics=…>` controls from writer context and photo detection while preserving the original reply for delivery. It allows 25 seconds from the reply timestamp for explicit Handy picture requests. It checks tagged replies before rendering and again before delivery, including separate Conversation posts.
+
+Handy marks the saved reply with `extra.handyPicture`. A drawing or completed picture blocks a second delivery. A failed request lets Chroma apply its own picture settings. There is no atomic lock between providers. If Handy claims the reply during rendering, check the Gallery and Activity log before retrying. A provider may have billed the render.
+
+**Verified build** · [GitHub checks](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50960702973) passed. Local checks passed 365 worker tests, 23 HTTP cases inside the packaged Docker image and 40 combined browser checks against [Handy #41](https://github.com/RyuNinja00/handy-adaptive/pull/41). The browser suite passed on rerun after a picture-settings timeout. These checks used mock services. To reproduce the combined run, put both repositories side by side and follow [Handy’s compatibility test instructions](https://github.com/RyuNinja00/handy-adaptive/blob/main/docs/BEHAVIOR.md#marinara-coexistence-with-chroma-likeness).
+
+| Download | Use |
+| --- | --- |
+| [Client server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) | Import in Marinara for a fresh install or an older client. |
+| [Portable Unraid installer](releases/Chroma-Unraid-0.13.2.sh) | Direct mode. [Verify the checksum and install](server/UNRAID.md#2-install-from-the-unraid-terminal). |
+| [Worker source bundle](releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz) and [SHA-256](releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz.sha256) | [Build with Compose](server/README.md#install-or-upgrade). Preserve the existing project and volume. |
+
+Both worker downloads were built from commit `29a2e6c`. For a later release, regenerate them with `scripts/package-unraid.sh` and `scripts/package-native-worker.sh` from the desired committed revision.
 
 ## Prompt recovery in server.40 and worker 0.13.1
 
@@ -25,11 +37,11 @@ Keep client server.40 and upgrade only the Docker worker. The worker removes Han
 
 ## Upgrade and verification
 
-1. **Browser only** · Replace the current extension with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
-2. **Docker installations** · Before replacing the extension, pause jobs, wait for the drained confirmation and back up Marinara and worker data. Upgrade the extension as above. Update the existing worker using [Unraid](server/UNRAID.md#upgrading-picture-controls) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
+1. **Browser only** · Keep server.40. For an older client, replace it with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
+2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Keep server.40 or update an older client as above. Update the existing worker using [Unraid](server/UNRAID.md#upgrading-picture-controls) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
 3. **Before resuming** · Confirm the client version in the Activity log and worker 0.13.2 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
 
-**Checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).
+**Earlier checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).
 
 **Next check** · On staging, compare a solo edit, a two-person scene and a wardrobe change. Record the provider and model, whether references were used, the retry reason, output count and billed attempts. Check for a single delivery before repeating a request. Keep credentials, private prompts and photos out of shared reports.
 

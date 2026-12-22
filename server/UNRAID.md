@@ -6,7 +6,7 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 ## Upgrading picture controls
 
-Pause jobs and wait for the drained confirmation. Back up the private appdata directory, upgrade the existing extension in place and run the installer below with the same URL and network. Press Enter to retain saved credentials. Confirm worker status before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
+For the Handy compatibility update, keep client **4.5.1-server.40** if installed. Pause jobs and wait for the drained confirmation. Back up the private appdata directory. Update older clients in place, then repeat [step 2](#2-install-from-the-unraid-terminal) using the same URL and network. Press Enter to retain saved credentials. Confirm **0.13.2** in the Docker companion panel before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
 
 ## Recover a photo
 
@@ -43,7 +43,9 @@ Open **Unraid → Terminal** and paste the whole block. Use the same command for
 
 **If Git or authenticated access is unavailable on Unraid**, sign in to GitHub on your computer, open the [main branch](https://github.com/RyuNinja00/chroma-likeness/tree/main) and choose **Code → Download ZIP**. Extract the ZIP, copy the project to Unraid and run `bash scripts/install-unraid.sh` from the project root. Keep the `server` and `scripts` directories together.
 
-For offline source transfer, the optional portable installer still works with `bash /path/to/Chroma-Unraid.sh`. From an existing trusted checkout, run `bash scripts/install-unraid.sh` at the repository root. Docker pulls the Node base image and installs the worker dependencies during the build. No GitHub access is required by the running container.
+**Single-file alternative for direct mode** · Download the raw [Chroma-Unraid-0.13.2.sh](../releases/Chroma-Unraid-0.13.2.sh) file from GitHub and copy it to Unraid. Run `sha256sum Chroma-Unraid-0.13.2.sh` in that folder. Check that it matches `1199e5709c89b9aa6b6f29e9e61e2a2ebccab585d93106b28edc49f8154a502e` before running `bash Chroma-Unraid-0.13.2.sh`. Choose one installation method.
+
+From an existing trusted checkout, run `bash scripts/install-unraid.sh` at the repository root. Docker pulls the Node base image and installs the worker dependencies during the build. No GitHub access is required by the running container.
 
 ## 3. Answer the prompts and save the keys
 
@@ -93,6 +95,8 @@ docker logs --tail 30 chroma-likeness
 To update the code or change the URL, pause and drain, back up appdata, and repeat step 2 with the new installer. The container is named `chroma-likeness`. The ledger, lock and recovery spool live in `/mnt/user/appdata/chroma-likeness/data`. Keep that directory intact. Never delete it to clear a failed startup. If replacement is interrupted and a container named `chroma-likeness-previous` exists, inspect both containers before starting either one.
 
 ## Existing Compose installations
+
+For a worker upgrade, use [the Compose build and verification steps](README.md#install-or-upgrade). The commands below are for changing keys with the existing image.
 
 Pause and drain in the extension. From your original checkout’s `server` folder, keep your original project name and Compose files. Edit the existing `.env` privately with `nano .env`. The writer variables are `CHROMA_REDPILL_KEY`, `CHROMA_NANOGPT_KEY` and `CHROMA_VENICE_KEY`. Direct pictures use `CHROMA_VENICE_KEY`, `CHROMA_RUNWARE_KEY` or `CHROMA_SPICYAPI_KEY`. Optional visual learning uses `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL`. In nano press Ctrl+O, Enter, then Ctrl+X. Keep the rest of your settings unchanged.
 

@@ -2,6 +2,8 @@
 
 **[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.2** · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
+**Using Handy Adaptive?** Keep the server.40 client if it’s already installed. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
+
 This build adapts image prompts to the selected model and recovers from more prompt-length and image-size errors. When a fallback editor only accepts one photo, two-person requests can continue with written descriptions. [Review retry behavior and billing considerations](HANDOFF.md#prompt-recovery-in-server40-and-worker-0131).
 
 - **Install or update** · [Browser extension](#install) · [Unraid](server/UNRAID.md) · [Docker Compose](server/README.md#install-or-upgrade) · [Shared scheduling and ComfyUI](server/README.md#shared-marinara-media-scheduling-and-comfyui)
@@ -48,7 +50,8 @@ Use the current build for character memory, scene memory and Docker controls. Th
 | Path | What it is |
 |---|---|
 | `extension/Chroma Likeness/` | Source: `manifest.json`, `extension.js` (everything; about 157 KB), `extension.css` |
-| `releases/` | The ZIP to import into Marinara, plus the original 1.7.0 for reference |
+| `releases/` | Marinara client ZIPs, the [portable Unraid installer](server/UNRAID.md#2-install-from-the-unraid-terminal) and the [Compose source bundle](server/README.md#install-or-upgrade) |
+| `server/` | Docker worker, Compose definitions, tests and upgrade instructions |
 | `relay/` | Optional CORS relay |
 | `tests/` | Headless-Chrome tests against mocked Marinara, SpicyAPI and NanoGPT |
 | `docs/PROJECT-HISTORY.md` | Version-by-version history: each problem, its cause and the fix |
