@@ -90,3 +90,15 @@ test("two-person edit reserves one reference per character with safe mode off as
  });
  assert.equal(r.model,"test");assert.deepEqual(body.images,[a.refs[0],b.refs[0]]);assert.equal(body.aspect_ratio,"4:3");assert.equal(body.safe_mode,false);
 });
+
+test("Handy picture requests get the browser grace period and failed pictures can fall back",()=>{
+ const row=m("a",1000),next=(message,age)=>nextReply([message],{enabledAt:1},"chat",null,1000+age);
+ row.content='Garden. <handy img="portrait"/>';
+ assert.equal(next(row,18000).pending,true);
+ assert.equal(next({...row,content:'Garden. <pics="portrait">'},18000).pending,true);
+ assert.equal(next(row,25000).reply,row);
+ const failed={...row,extra:JSON.stringify({handyPicture:{state:"failed"}})};
+ assert.equal(next(failed,18000).reply,failed);
+ assert.equal(next({...row,content:'Garden. <handy act="wave"/>'},18000).reply.id,"a");
+ assert.equal(next({...row,content:'<handy stop/>'},30000).advance.id,"a");
+});

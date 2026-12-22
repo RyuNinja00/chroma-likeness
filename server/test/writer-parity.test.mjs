@@ -169,3 +169,18 @@ test("a set with a shot involving a minor is refused whole; too few shots is an 
   await plan(cfg,turns,people,"conversation",null,list.fetcher,{},true,{scene:"",characterIds:["p"]},{set:{scenes:["At a café","In the park"]}});
   assert.deepEqual(JSON.parse(list.calls[0].messages[1].content).requestedShots,["At a café","In the park"]);
 });
+
+test("Handy controls stay out of writer context and photo cues without changing the delivery target",async()=>{
+  const {photoRequested}=await import("../worker.mjs");
+  const tag='<HANDY her="Dana" img="photo at the pier" intensity="0.5"/>';
+  const answer={...turns[1],content:"She waves. "+tag+" See you soon."};
+  const rows=[{role:"user",content:"Hello <handy stop></handy> there"},{role:"assistant",content:'<handy stop/><pics="photo">'},answer];
+  const w=writer({picture:false});
+  await plan(cfg,rows,people,"roleplay",null,w.fetcher);
+  const {recent}=JSON.parse(w.calls[0].messages[1].content);
+  assert.deepEqual(recent.map(m=>m.content),["Hello there","She waves. See you soon."]);
+  assert.equal(recent[1].characterId,"p");
+  assert.equal(photoRequested(rows),false);
+  assert.equal(photoRequested([{...answer,content:"She takes a selfie. "+tag}]),true);
+  assert.equal(answer.content,"She waves. "+tag+" See you soon.");
+});

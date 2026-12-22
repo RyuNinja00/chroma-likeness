@@ -1,6 +1,6 @@
 # Chroma Likeness
 
-**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.1** · [Release notes and handoff](HANDOFF.md#where-to-resume)
+**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.2** · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
 This build adapts image prompts to the selected model and recovers from more prompt-length and image-size errors. When a fallback editor only accepts one photo, two-person requests can continue with written descriptions. [Review retry behavior and billing considerations](HANDOFF.md#prompt-recovery-in-server40-and-worker-0131).
 

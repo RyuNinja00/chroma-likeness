@@ -145,3 +145,49 @@ test("manual append includes the pictured reply once outside automatic scope",as
  assert.equal(counts.image,1);assert.equal(reply.extra.attachments.length,3);
  assert.deepEqual(shared.serverRuntime.chatIds,["different"]);
 }));
+
+for(const mode of ["conversation","roleplay","game"]){
+ test(mode+" skips the image call when Handy reserves the reply during planning",async()=>fixture(mode,async({worker,shared,reply,counts})=>{
+  delete shared["serverManual/a"];
+  shared.config.initiative="often";
+  reply.content+=' <handy img="garden portrait"/>';
+  worker.providers.plan=async()=>{
+   counts.plan++;
+   reply.extra.handyPicture={state:"drawing",at:Date.now(),requestId:"tab-1"};
+   return {characterId:"p",prompt:"Garden portrait"};
+  };
+  await worker.tick();
+  assert.deepEqual(counts,{plan:1,image:0,upload:0,post:0,patch:0});
+  assert.equal(reply.extra.handyPicture.requestId,"tab-1");
+ }));
+}
+
+test("Conversation keeps the render in the gallery if Handy finishes during generation",async()=>fixture("conversation",async({api,reply,counts})=>{
+ reply.content+=' <handy img="garden portrait"/>';
+ const before={...reply};
+ reply.extra={...reply.extra,handyPicture:{state:"done"}};
+ await assert.rejects(api.deliver({id:"a",mode:"conversation"},before,"p",{id:"g",url:"/api/gallery/file/a/g.png"},"Garden","job"),/already has an image/);
+ assert.equal(counts.post+counts.patch,0);
+}));
+
+for(const mode of ["conversation","roleplay"]){
+ test(mode+" delivers once after Handy fails and preserves the tagged reply",async()=>fixture(mode,async({worker,shared,reply,counts,messages})=>{
+  delete shared["serverManual/a"];
+  shared.config.initiative="often";
+  const original=reply.content+' <handy img="garden portrait"/>';
+  reply.content=original;
+  reply.extra.handyPicture={state:"failed"};
+  worker.providers.plan=async()=>{
+   counts.plan++;
+   return {characterId:"p",prompt:"Garden portrait",text:"Here is the garden!"};
+  };
+  await worker.tick();
+  await worker.tick();
+  const post=mode==="conversation"?1:0;
+  assert.deepEqual(counts,{plan:1,image:1,upload:1,post,patch:1-post});
+  assert.equal(reply.content,original);
+  assert.equal(reply.extra.handyPicture.state,"failed");
+  assert.equal(reply.extra.tracker,"preserve");
+  assert.equal(messages.at(-1).extra.attachments[0].galleryId,"g");
+ }));
+}

@@ -4,6 +4,8 @@ export const parse = (x, fallback = {}) => {
   try { return JSON.parse(x); } catch { return fallback; }
 };
 export const enc = encodeURIComponent;
+// Handy Adaptive also accepts the legacy <pics="…"> syntax.
+export const hasHandyTag = message => /<(?:handy\b|pics\s*=)/i.test(message.content);
 // Keep the job marker with each attachment as well as the legacy message marker.
 function delivered(message,id,url) {
   const e=parse(message.extra)||{};
@@ -139,7 +141,7 @@ export class Marinara {
     if (turns.some(m => parse(m.extra)?.chromaServerJob === jobId || parse(m.extra)?.attachments?.some(a=>a.chromaServerJob===jobId))) throw new Error("Conflicting delivery marker");
     if(await this.deliveryConfirmed(chat.id,jobId,row.url))return;
     let post=true;
-    if ((chat.mode !== "conversation" || edit) && reply) {
+    if (reply && (chat.mode !== "conversation" || edit || hasHandyTag(reply))) {
       const target = turns.find(m => m.id === reply.id) || await this.findMessage(chat.id,m=>m.id===reply.id);
       if (!target) throw new Error("Target reply missing; picture retained in gallery");
       if(target.content!==reply.content||target.createdAt!==reply.createdAt||target.role!==reply.role||target.characterId!==reply.characterId)throw new Error("Target reply changed; picture retained in gallery");

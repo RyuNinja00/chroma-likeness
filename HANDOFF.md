@@ -1,12 +1,16 @@
 # Chroma Likeness handoff
 
-Updated December 21, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.1**
+Updated December 21, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.2**
 
 ## Where to resume
 
-**Start from [main](https://github.com/RyuNinja00/chroma-likeness/tree/main).** The browser and Docker work merged in [7ec9744](https://github.com/RyuNinja00/chroma-likeness/commit/7ec9744358e5f452c57c3a4a2eea2b52dbb896e9). Earlier instructions to stage through `server-side` or `feature/picture-test` are historical. The latest application build is [63bba19](https://github.com/RyuNinja00/chroma-likeness/commit/63bba19c98e4b3e81efe6bbc95dabbd9ac79aad7). The patch is already applied. No one-time patch script is needed.
+**Start from [main](https://github.com/RyuNinja00/chroma-likeness/tree/main).** The browser and Docker work merged in [7ec9744](https://github.com/RyuNinja00/chroma-likeness/commit/7ec9744358e5f452c57c3a4a2eea2b52dbb896e9). Earlier instructions to stage through `server-side` or `feature/picture-test` are historical. The latest browser build is [63bba19](https://github.com/RyuNinja00/chroma-likeness/commit/63bba19c98e4b3e81efe6bbc95dabbd9ac79aad7). The patch is already applied. No one-time patch script is needed.
 
 **Deployment status** · The code and client ZIP are on GitHub. This update did not change the live Marinara or Docker installation. Live image quality, recovery rates and provider billing still need verification.
+
+## Handy Adaptive compatibility in worker 0.13.2
+
+Keep client server.40 and upgrade only the Docker worker. The worker removes Handy controls from writer context and checks for a Handy picture before rendering and again before delivery. If Handy reports a failure, Chroma can still picture the reply.
 
 ## Prompt recovery in server.40 and worker 0.13.1
 
@@ -23,7 +27,7 @@ Updated December 21, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-M
 
 1. **Browser only** · Replace the current extension with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
 2. **Docker installations** · Before replacing the extension, pause jobs, wait for the drained confirmation and back up Marinara and worker data. Upgrade the extension as above. Update the existing worker using [Unraid](server/UNRAID.md#upgrading-picture-controls) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
-3. **Before resuming** · Confirm the client version in the Activity log and worker 0.13.1 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
+3. **Before resuming** · Confirm the client version in the Activity log and worker 0.13.2 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
 
 **Checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).
 

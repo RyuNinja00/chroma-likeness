@@ -1,4 +1,5 @@
 import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange,spicyQuality} from "./spicy-prompts.mjs";
+import { storyTurn } from "./context.mjs";
 import { HttpError, parse } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {adultAnchor,adultWording,heatRule,mentionsMinor} from "./adult-rules.mjs";
@@ -432,7 +433,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   const rows=turns.filter(t=>{
     const extra=parse(t.extra)||{};
     return ["assistant","character","model","narrator","user"].includes(t.role)&&!extra.hiddenFromAI&&!extra.hiddenFromAICharacterIds?.length&&(!extra.chromaLikeness||(manual&&options.includeReply&&options.includeReply===t.id));
-  }).slice(-10);
+  }).slice(-10).map(storyTurn).filter(Boolean);
   const recent=rows.map((t,i)=>{
     const speaker=people.find(x=>x.id===t.characterId);
     const limit=i>=rows.length-2?6000:1200, text=String(t.content||"");

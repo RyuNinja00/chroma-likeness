@@ -1,9 +1,9 @@
 import {rememberOutfits,outfitChanged} from "./character-memory.mjs";
 import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
 import {request as photoIntent,continuation,syncScene,linkedScene} from "./continuity.mjs";
-import {visible,tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
+import {storyTurn,visible,tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
-import { Marinara, parse, variantSource } from "./api.mjs";
+import { Marinara, parse, variantSource, hasHandyTag } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -46,6 +46,8 @@ export function candidate(turns,control,chatId,cursor) {
   return m;
 }
 const replyRoles=new Set(["assistant","character","model","narrator"]);
+// Match the browser's 25-second grace period for an explicit Handy picture.
+const handyPictureRequest=/<(?:handy\b[^>]*\bimg|pics)\s*=\s*["'][^"']+["']/i;
 const msgTime=m=>Date.parse(m?.createdAt||"");
 const messageCursor=m=>({id:m.id,createdAt:m.createdAt});
 export function nextReply(messages,control,chatId,cursor,now=Date.now()){
@@ -61,8 +63,9 @@ export function nextReply(messages,control,chatId,cursor,now=Date.now()){
     if(!replyRoles.has(m.role)||!String(m.content||"").trim()){advance=messageCursor(m);continue;}
     const extra=parse(m.extra)||{};
     if(extra.hiddenFromAI===true||extra.hiddenFromAICharacterIds?.length||extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done"){advance=messageCursor(m);continue;}
-    if(now-at<15000 || (extra.handyPicture?.state==="drawing"&&now-Number(extra.handyPicture.at||at)<600000))return {advance,reply:null,pending:true};
-    if(extra.handyPicture?.state==="drawing"){advance=messageCursor(m);continue;}
+    const waitingForHandy=now-at<25000&&extra.handyPicture?.state!=="failed"&&handyPictureRequest.test(m.content);
+    if(waitingForHandy||now-at<15000 || (extra.handyPicture?.state==="drawing"&&now-Number(extra.handyPicture.at||at)<600000))return {advance,reply:null,pending:true};
+    if(extra.handyPicture?.state==="drawing"||(!storyTurn(m)&&extra.handyPicture?.state!=="failed")){advance=messageCursor(m);continue;}
     return {advance,reply:m,pending:false};
   }
   return {advance,reply:null,pending:false};
@@ -123,6 +126,7 @@ export function manualTarget(turns,id,now=Date.now(),edit=null) {
 // your last message, or a photo taken in it or the latest reply), plus the earlier check
 // for a photo mentioned in either of the last two turns.
 export function photoRequested(turns) {
+  turns=turns.map(storyTurn).filter(Boolean);
   const cue=photoCue(turns);
   return cue.asked||cue.taken||turns.slice(-2).some(t=>{
     const text=String(t.content||"");
@@ -651,6 +655,16 @@ export class Worker {
       if(series||intent.follow){
         if(!await sourceCurrent()){
           await this.ledger.mark(id,"cancelled",{stage:"conversation changed"});return;
+        }
+      }
+      // Handy may have claimed the reply during planning. Check before a paid
+      // render, including Conversation mode where delivery posts a new message.
+      if(reply&&!edit&&hasHandyTag(reply)){
+        const current=await this.api.findMessage(chat.id,m=>m.id===reply.id);
+        const target=manualTarget(current?[current]:[],reply.id);
+        if(!target.reply||current.content!==reply.content||current.activeSwipeIndex!==reply.activeSwipeIndex){
+          await this.ledger.mark(id,"skipped",{stage:target.reason||(target.pending?"Handy picture pending":"reply changed")});
+          return;
         }
       }
       const request=cfg.shared?imageRequest(cfg,p,cast):null;

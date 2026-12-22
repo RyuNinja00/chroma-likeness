@@ -17,7 +17,7 @@ The list covers pending review, cancelled after generation and gallery-only jobs
 
 ## Manual picture controls
 
-Use client **4.5.1-server.40** with worker **0.13.1**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.40** with worker **0.13.2**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
