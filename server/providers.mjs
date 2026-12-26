@@ -2,7 +2,7 @@ import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange,spic
 import { storyTurn } from "./context.mjs";
 import { HttpError, parse } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import {adultAnchor,adultWording,heatRule,mentionsMinor} from "./adult-rules.mjs";
+import {adultAnchor,adultWording,heatRule,mentionsMinor,minorMatch} from "./adult-rules.mjs";
 const roots={redpill:"https://api.redpill.ai/v1/chat/completions",nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions",spicyapi:"https://api.spicyapi.ai/v1/chat/completions"};
 const imageRoot="https://api.venice.ai/api/v1/image/";
 export const spicyGenerators=new Set(["bytedance/seedream-5.0-pro/text-to-image","bytedance/seedream-5.5/text-to-image",
@@ -452,6 +452,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     options.discover?"For recurring named adult fictional speakers only, return newPeople as [{host:card ID,name,appearance}]. Exclude the player.":"",
     options.stateOnly?"State update only. Always return picture false.":"",
     options.caption?"Include text, one brief in-character line accompanying a photo.":"",
+    options.frame?"Describe only photo "+options.frame.index+" of "+options.frame.total+" in the requested sequence. Return one standalone prompt for this frame, never a collage or a list.":"",
     options.previousPhoto?"Keep the cast, setting and wardrobe consistent with the previous frame. Vary camera angle and pose.":""
   ].join(" ");
   state=wardrobeState(state,people);
@@ -486,6 +487,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     "Choose only supplied character IDs; at most two pictured people. Name each visible person with their current pose, clothes and surroundings, consistent with the latest scene. Use an existing wardrobe key only when the scene clearly uses that exact saved outfit; never invent a key.",
     direct?"For a requested scene, use only the selected cast and picture the requested scene as asked; never change its subject.":"",
     "Every person pictured is an adult: never change a character's stated age, never describe anyone as a child or teenager, and return picture:false if the moment involves a minor. For uncertain identity, an unknown subject or a larger group, return picture:false.",
+    "Describe the visible scene in positive terms. Do not repeat these rules or append disclaimers or negative prompts to the description.",
     "Scene tone: "+heatRule(options.heat,memory.mood)+hint,
     instructions
   ].filter(Boolean).join(" ");
@@ -530,7 +532,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     if(list.length<2)throw new Error("Writer returned no usable photo set");
     const shots=[];
     for(const shot of list){
-      const one=shape({...shot,framing:shot.framing||p.framing});
+      const one=shape({...shot,framing:shot.framing||p.framing},{index:shots.length+1,total:list.length});
       if(!one)return null;
       shots.push(one);
     }
@@ -538,9 +540,16 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   }
   const one=shape(p);
   return one&&{...(updates?{updates}:{}),...(options.caption?{text:clean(p.text,300)}:{}),...one};
-  function shape(p){
+  function shape(p,frame=options.frame){
   if(!people.some(c=>c.id===p.characterId)||typeof p.prompt!=="string"||!p.prompt.trim()||p.prompt.length>promptMax)throw new Error("Invalid photo plan");
-  if(mentionsMinor(p.prompt)) return skip("prompt rejected by validation");
+  // Some writers echo the rule as a separate last sentence. Never strip
+  // words from the subject description or send the disclaimer to the renderer.
+  const prompt=p.prompt.trim().replace(/([.!?])\s+no minors\.?$/i,"$1");
+  const match=minorMatch(prompt);
+  if(match){
+    options.onRejectedPrompt?.({prompt:p.prompt,match,frame});
+    return skip("prompt rejected by validation");
+  }
   const requested=Array.isArray(p.characterIds)&&p.characterIds.length?p.characterIds:[p.characterId];
   const ids=[...new Set(requested)];
   if(ids.length>2||ids.some(id=>!people.some(c=>c.id===id&&!c.group))||!ids.includes(p.characterId))throw new Error("Invalid pictured cast");
@@ -561,7 +570,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   }
   const requestedRatio={"portrait":"3:4","landscape":"4:3","square":"1:1"}[p.framing];
   const ratio=["1:1","3:4","4:3","2:3","3:2","9:16","16:9"].includes(cfg.ratio)?cfg.ratio:requestedRatio||(mode==="conversation"?"3:4":"4:3");
-  return {characterId:p.characterId,characterIds:ids,prompt:adultAnchor+" "+adultWording(p.prompt),ratio,outfits,outfitKeys,...(spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{}),
+  return {characterId:p.characterId,characterIds:ids,prompt:adultAnchor+" "+adultWording(prompt),ratio,outfits,outfitKeys,...(spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{}),
     ...(editor&&spicyLocalEdit(direct?.scene)?{localEdit:true}:{})};
   }
 }

@@ -52,6 +52,21 @@ test("a violent story beat is no longer refused by word matching",async()=>{
   assert.ok(await plan(cfg,turns,people,"roleplay",null,w.fetcher));
 });
 
+test("only a standalone trailing No minors sentence is treated as writer boilerplate",async()=>{
+  const run=async prompt=>{
+    const w=writer({picture:true,characterId:"p",prompt});
+    return plan(cfg,[],people,"conversation",null,w.fetcher);
+  };
+  for(const suffix of [" No minors.","\nNO MINORS  "]){
+    const result=await run("Pat, an adult, at the pier."+suffix);
+    assert.equal(result?.prompt,adultAnchor+" Pat, an adult, at the pier.");
+  }
+  for(const prompt of ["No minors.","A child in the park. No minors.","A 16-year-old. No minors.",
+      "Pat at the lake. No minors except a visitor.","Pat in a group of minors.","A teenager. No minors."]){
+    assert.equal(await run(prompt),null,prompt);
+  }
+});
+
 test("anything involving a minor is still refused",async()=>{
   for(const prompt of ["Pat with a teenage girl at the mall","A 16 year old in a classroom","Pat and a schoolgirl"]){
     const w=writer({picture:true,characterId:"p",prompt});

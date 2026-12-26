@@ -2,12 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {once} from "node:events";
-import {mkdtemp,rm} from "node:fs/promises";
+import {mkdtemp,rm,readFile,lstat} from "node:fs/promises";
+import {spawn} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Marinara} from "../api.mjs";
 import {Ledger,jobKey} from "../ledger.mjs";
 import {Worker} from "../worker.mjs";
+import {plan} from "../providers.mjs";
 import {PhotoSpool} from "../recovery.mjs";
 const pic=()=>new Blob([Uint8Array.from([137,80,78,71,13,10,26,10,0])],{type:"image/png"});
 async function fixture(mode,fn){
@@ -36,7 +39,7 @@ async function fixture(mode,fn){
     out={id:"g",url:"/api/gallery/file/a/g.png"};
    }else if(path==="/api/chats/a/messages"&&req.method==="GET")out=messages.slice(-Number(url.searchParams.get("limit")||32));
    else if(path==="/api/chats/a/messages"&&req.method==="POST"){
-    counts.post++;messages.push({...json(),id:"photo1",createdAt:new Date().toISOString()});out=messages.at(-1);
+    counts.post++;messages.push({...json(),id:"photo"+counts.post,createdAt:new Date().toISOString()});out=messages.at(-1);
    }else if(path==="/api/chats/a/messages/reply1/extra"&&req.method==="PATCH"){
     counts.patch++;reply.extra={...reply.extra,...json()};out=reply;
    }else{res.writeHead(404);res.end();return;}
@@ -52,6 +55,79 @@ async function fixture(mode,fn){
   await fn({api,ledger,worker,shared,reply,messages,counts});
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});}
 }
+function automaticPhotos({worker,shared,messages,counts},prompts){
+ delete shared["serverManual/a"];
+ shared.config.serverSets="on";
+ messages.unshift({id:"user",role:"user",content:"Can you please send me 3 different photos at the pier?",createdAt:new Date(Date.now()-80000).toISOString()});
+ worker.providers.validate=()=>({provider:"nanogpt",writer:"mock",textKey:"test"});
+ const requests=[];
+ worker.providers.plan=(...args)=>{
+  args[5]=async(_,opts)=>{
+   const body=JSON.parse(opts.body);
+   requests.push(body.messages);
+   const prompt=prompts[counts.plan++];
+   return Response.json({choices:[{message:{content:JSON.stringify({picture:true,characterId:"p",prompt})}}]});
+  };
+  return plan(...args);
+ };
+ return requests;
+}
+
+test("Conversation requests plan and deliver exactly three individual photos over HTTP",()=>fixture("conversation",async ctx=>{
+ const {worker,ledger,messages,counts}=ctx;
+ const requests=automaticPhotos(ctx,["Pat, an adult, at the pier. No minors.","Pat smiling beside the water.","Pat waves."]);
+ for(let i=0;i<5;i++)await worker.tick();
+ assert.deepEqual(counts,{plan:3,image:3,upload:3,post:3,patch:0});
+ assert.deepEqual(ledger.usage(),{claims:3,text:3,image:3});
+ assert.equal(new Set(messages.slice(2).map(m=>m.extra.chromaServerJob)).size,3);
+ assert.doesNotMatch(messages[2].extra.attachments[0].prompt,/minors/i);
+ requests.forEach(([system,input],i)=>{
+  assert.ok(system.content.includes("photo "+(i+1)+" of 3"));
+  assert.deepEqual(JSON.parse(input.content).frame,{index:i+1,total:3});
+ });
+}));
+
+test("a rejected frame stops the set and only a one-shot local viewer gets the prompt",{timeout:10000},()=>fixture("conversation",async ctx=>{
+ const {worker,ledger,shared,counts}=ctx;
+ const prompt="PrivateMarker: Pat with a child at the pier.\n\u001b[31m";
+ automaticPhotos(ctx,["Pat at the pier.",prompt,"Should never run"]);
+ const viewer=spawn(process.execPath,[fileURLToPath(new URL("../inspect-prompt.mjs",import.meta.url))],
+   {env:{...process.env,DATA_DIR:ledger.dir},stdio:["ignore","pipe","pipe"]});
+ const exit=once(viewer,"close");
+ let output="";
+ viewer.stdout.setEncoding("utf8").on("data",data=>{output+=data;});
+ try{
+  const [ready]=await once(viewer.stderr,"data");
+  assert.match(String(ready),/Waiting/);
+  const path=join(ledger.dir,".chroma-inspect-prompt.fifo");
+  assert.equal((await lstat(path)).mode&0o077,0);
+  for(let i=0;i<4;i++)await worker.tick();
+  assert.deepEqual(counts,{plan:2,image:1,upload:1,post:1,patch:0});
+  const rejected=shared.serverWorkerStatus.recentJobs.find(job=>job.status==="skipped");
+  assert.equal(rejected.kind,"auto-frame");
+  assert.equal(rejected.imageAt,null);
+  assert.match(rejected.error,/Age check.*photo 2 of 3/);
+  assert.equal(rejected.writerReason,null);
+  assert.doesNotMatch(JSON.stringify(shared)+await readFile(ledger.path,"utf8"),/PrivateMarker|child at the pier/);
+  assert.equal((await exit)[0],0);
+  assert.deepEqual(JSON.parse(output),{job:rejected.id,frame:{index:2,total:3},match:"child",prompt});
+  assert.ok(!output.includes("\u001b"));
+  await assert.rejects(lstat(path),{code:"ENOENT"});
+ }finally{if(viewer.exitCode===null)viewer.kill("SIGKILL");}
+}));
+
+test("with sets off the same request stays a single reply and private validation details are discarded",()=>fixture("conversation",async ctx=>{
+ const {worker,ledger,shared,counts}=ctx;
+ automaticPhotos(ctx,["PrivateMarker: Pat and a teenager"]);
+ delete shared.config.serverSets;
+ await worker.tick();await worker.tick();
+ assert.deepEqual(counts,{plan:1,image:0,upload:0,post:0,patch:0});
+ const [job]=ledger.recent();
+ assert.equal(job.kind,"reply");assert.equal(job.stage,"prompt rejected by validation");
+ assert.match(job.error,/Age check.*Conversation photo sets are off/);
+ assert.doesNotMatch(JSON.stringify(shared)+await readFile(ledger.path,"utf8"),/PrivateMarker|teenager/);
+}));
+
 test("actual HTTP worker path posts one conversation image with persistent job marker",async()=>fixture("conversation",async({worker,shared,messages,counts,ledger})=>{
  await worker.tick();const id=jobKey("scene","a","q");
  assert.equal(ledger.state.jobs[id].status,"done");

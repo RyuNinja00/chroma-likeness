@@ -13,6 +13,7 @@ export const WORKER_VERSION=(()=>{try{return String(JSON.parse(readFileSync(new 
 import { MEDIA_DIR, ready, exchange, takeResult, acknowledge } from "./media-exchange.mjs";
 import { recoverGalleryPhoto } from "./gallery-recovery.mjs";
 import { PhotoSpool } from "./recovery.mjs";
+import { reportRejectedPrompt } from "./inspect-prompt.mjs";
 import { pathToFileURL } from "node:url";
 const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) && !(parse(c.metadata)||{}).internalAssistant;
 export function scopeChats(chats,control) {
@@ -522,8 +523,9 @@ export class Worker {
         isSet?(legacySet?manual.req.scenes[setIndex]:manual.req.premise||manual.req.dare||manual.req.scenes?.join("\n")||""):manual?.req.scene;
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
-      let skipStage=stateOnly?"state update only":"no usable photo plan",writerReason="";
+      let skipStage=stateOnly?"state update only":"no usable photo plan",writerReason="",rejectedPrompt;
       const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&(!direct||isSet)?reply?.id:undefined,onSkip:(reason,why)=>{skipStage=reason;writerReason=why||"";},
+        onRejectedPrompt:details=>{rejectedPrompt=details;},
         onRetry:async()=>{
           // Reserve the insisting retry against the same rolling text allowance.
           if(this.usage().text>=this.providerLimits.text||reservedTime(this.quiet)||!await allowed())return false;
@@ -584,7 +586,15 @@ export class Worker {
         await this.heartbeat(ext,"photo set planned");return;
       }
       if(planningSet&&p&&p.picture!==false)throw new Error("Writer returned no usable photo set");
-      if(!p||p.picture===false||stateOnly){await this.ledger.mark(id,"skipped",{stage:skipStage,...(writerReason?{writerReason}:{})});console.log("Skipped "+id.slice(0,12)+": "+skipStage+(writerReason?" ("+writerReason+")":""));return;}
+      if(!p||p.picture===false||stateOnly){
+        const shot=rejectedPrompt?.frame;
+        const error=rejectedPrompt?"Age check flagged the writer's prompt"+(shot?" for photo "+shot.index+" of "+shot.total:"")+
+          ". No image submitted for this job."+(intent.setsDisabled?" Conversation photo sets are off.":""):"";
+        await this.ledger.mark(id,"skipped",{stage:skipStage,...(writerReason?{writerReason}:{}),...(error?{error}:{})});
+        console.log("Skipped "+id.slice(0,12)+": "+skipStage+(writerReason?" ("+writerReason+")":"")+(error?" "+error:""));
+        if(rejectedPrompt)await reportRejectedPrompt(this.ledger.dir,id,rejectedPrompt);
+        return;
+      }
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();

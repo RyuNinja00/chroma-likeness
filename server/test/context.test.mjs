@@ -92,6 +92,27 @@ test("opt-in memory can never turn a non-photo turn into an image",()=>fixture(a
 }));
 
 import {syncScene,request} from "../continuity.mjs";
+test("explicit Conversation sets understand polite requests and standalone counts only with opt-in",()=>{
+ for(const [content,n] of [
+  ["Can you please send me three photos at the pier?",3],
+  ["PLEASE, send me 3 different pictures",3],
+  ["Could I get two selfies?",2],
+  ["Would you take a set of four photographs?",4],
+  ["Send me   3 separate pics of you",3],
+  ["Three photos, please!",3],["4 photos",4],
+ ]){
+  const rows=[user(content),reply];
+  assert.equal(request(rows,null,true).total,n,content);
+  assert.equal(request(rows,null,false).total,1,content);
+ }
+ for(const content of ["I took three photos","Three photos arrived today","Can you send me five photos?",
+    "Don't send three photos","Please dont send me 3 pics","Send 3 pics? No, just one.",
+    "Send 3 pictures instead of four? Cancel that.","Send me one picture of three photos",
+    "Send me a photo. Then send me three photos.","Someone said ‘send me three photos’"]){
+  assert.ok(!(request([user(content),reply],null,true).total>1),content);
+ }
+ assert.equal(request([user("hi"),{...reply,content:"I'll send three photos"}],null,true).total,1);
+});
 test("explicit set persists across restarts, changes framing and stops at requested count",()=>fixture(async({worker,s,rows,providers,ledger,api,deliveries})=>{
  s.config.serverSets="on";
  rows[0]=user("Send me three photos at the pier");

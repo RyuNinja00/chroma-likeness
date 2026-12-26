@@ -15,9 +15,24 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 The list covers pending review, cancelled after generation and gallery-only jobs with a saved file. A job that never produced a file cannot be recovered. Restoration does not reconstruct the original prompt, metadata or character learning. The worker rejects a request after five minutes, a scope change or a new pause.
 
+## Inspect a rejected photo prompt
+
+`skipped (prompt rejected by validation)` means the worker’s age check matched wording in a proposed photo description. The writer ran, but that job made no image request. The match alone cannot establish who was in the scene. In 0.13.3, a standalone “No minors.” sentence at the end of a longer description is removed before validation. All other scene wording is still checked. The Activity log and Recent Docker jobs show the reason and, for a set, the affected frame.
+
+On **worker 0.13.3 or later**, start the viewer in a private terminal **before** sending a fresh request. Use the command for your running container.
+
+| Installation | Command |
+| --- | --- |
+| Direct Unraid | `docker exec -it chroma-likeness node inspect-prompt.mjs` |
+| Compose, from the existing project | `docker compose exec chroma-worker node inspect-prompt.mjs` |
+
+The viewer waits up to five minutes for the next age-check rejection across **all monitored chats**. It prints the short job ID, frame if present, first matching term and proposed photo prompt, then exits. Check the ID against the Activity log. Press Ctrl+C to cancel. Keep the terminal output private. This uses a one-shot local pipe and adds no prompt to the ledger, Docker logs or shared settings. It cannot retrieve past prompts, and it shows neither the conversation history nor the complete writer response. If the photo succeeds or the writer declines, there is no validation event to display. The viewer itself makes no provider calls. A fresh request can incur charges.
+
+A `reply` job covers one photo. An automatic set uses `auto-frame` for each photo. A manually queued set starts with `set-plan`. If an automatic frame fails validation, earlier deliveries remain and the remaining frames stop. A rejected manual plan generates no frames.
+
 ## Manual picture controls
 
-Use client **4.5.1-server.40** with worker **0.13.2**. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.40** with worker **0.13.2** or later. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -117,7 +132,7 @@ Reviewing, saving and transferring details make no provider calls. The latest me
 | Setting | When enabled |
 | --- | --- |
 | Server · remember changes between photos | Ask the writer to track clothing, mood, location and activity on otherwise unpictured eligible replies. These checks cannot request an image. Keep it off to limit writing costs. |
-| Server · Conversation photo sets | Ask “Send me two photos”, “Take three selfies” or “four photos”. “More!” and “one more” continue from the last photo. One frame runs per turn of the worker queue. A new message, changed cast, provider failure or declined frame stops the set. Pending frames expire after 15 minutes of inactivity. Roleplay and Game keep one image per reply. |
+| Server · Conversation photo sets | Select **Allow explicit requests for two to four photos (one paid job each)**. Save, wait for Docker to apply settings, then ask “Send me three photos at the pier”. From 0.13.3, “Can you please send me 3 different pictures?” and “Four photos, please!” also work. Each frame has its own writer and image allowance. “More!” and “one more” continue from the last photo. One frame runs per turn of the worker queue. A new message, changed cast, provider failure or declined frame stops the set. Pending frames expire after 15 minutes of inactivity. Roleplay and Game keep one image per reply. |
 | Server · when a linked scene ends | Share the last verified worker photo as an attachment in the originating Conversation. Both chats must be monitored and the worker must observe the active link before conclusion. This references the original gallery file. |
 
 **Without additional writer calls** the worker can still read a matching Marinara tracker in Roleplay or Game, save state during normal photo checks and process simple wardrobe commands after a character replies. Try “Save this outfit as Winter” when the character has a known outfit, then “Wear Winter”. Use a unique saved title. A matching title is never overwritten. When a character changes one garment the writer is asked to keep the rest. The complete resulting description is stored. An exact match can restore the saved outfit key.
@@ -131,6 +146,8 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 ## Install or upgrade
 
 **Existing server.40 installations** can keep the approved browser client. Browser-only use needs no Docker update. For direct Unraid deployments, follow [the Unraid update instructions](UNRAID.md#upgrading-picture-controls).
+
+**Testing 0.13.3 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include the new `inspect-prompt.mjs` module. Check that the panel reports **0.13.3**.
 
 ### Update an existing Compose worker to 0.13.2
 

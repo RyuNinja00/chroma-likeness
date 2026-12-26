@@ -4,14 +4,25 @@ import {visible,sceneFields} from "./context.mjs";
 import {jobKey} from "./ledger.mjs";
 
 const count={two:2,three:3,four:4,2:2,3:3,4:4};
+// Each extra frame can spend a provider call. Require a direct request at
+// the start of the user's turn, or a count that is the entire request.
+function requestedFrames(line){
+  const text=line.replace(/\s+/g," ").replace(/^please,? /,"");
+  const action=/^(?:(?:(?:can|could|would|will) you (?:please,? )?)?(?:send|show|give|take|make)(?: me)?|(?:can|could|may) i (?:please )?(?:get|have|see)) /;
+  const subject=text.replace(action,"");
+  const match=subject.match(/^(?:a set of )?(two|three|four|[234]) (?:different |separate )?(?:photos|photographs|pictures|selfies|pics|snapshots)\b/);
+  if(!match)return 1;
+  if(subject===text&&!/^(?:,? please)?[!.?]*$/.test(subject.slice(match[0].length)))return 1;
+  return count[match[1]];
+}
 export function request(turns,previous,sets){
   const [user,reply]=visible(turns).slice(-2);
   if(user?.role!=="user"||!reply||reply.role==="user")return {};
   const line=String(user.content||"").trim().toLowerCase();
-  if(/\b(no|never|without|not|stop|cancel|don['’]t)\b/.test(line))return {};
-  const match=sets&&line.match(/^(?:(?:can|could|would) you |please )?(?:send|show|give|take|make)(?: me)? (two|three|four|2|3|4) (?:photos|pictures|selfies|pics|snapshots)\b/);
+  if(/\b(no|never|without|not|stop|cancel|don['’]?t)\b/.test(line))return {};
   const follow=previous&&/^(?:(?:can|could|would) you |please )?(?:(?:send|show|give|take|make)(?: me)? )?(?:another (?:one|angle|photo|picture|selfie)|one more(?: (?:photo|picture|selfie))?|more(?: (?:photos|pictures|pics))?|(?:a |from a )?different angle)(?: please)?[.!?]*$/i.test(line);
-  return {total:match?count[match[1]]:1,follow:!!follow,source:jobKey(user.id,user.content,reply.id,reply.content,reply.characterId)};
+  const requested=requestedFrames(line);
+  return {total:sets?requested:1,setsDisabled:!sets&&requested>1,follow:!!follow,source:jobKey(user.id,user.content,reply.id,reply.content,reply.characterId)};
 }
 export function continuation(s,chat,turns,jobs){
   const prior=s["nativeFrame/"+chat.id];

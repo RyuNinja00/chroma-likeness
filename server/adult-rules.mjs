@@ -7,7 +7,8 @@
 export const adultAnchor="All people shown are adults.";
 
 const minorWords=/\b(?:teen(?:age(?:d|r|rs)?|s)?|underage|under-age|preteen|pre-teen|pubescent|loli|shota|schoolgirls?|schoolboys?|child(?:ren|like|ish)?|kids?|middle[- ]school(?:er)?|high[- ]school(?:er)?|minors?)\b|\b(?:1[0-7]|[1-9])[- ]?(?:years?|yrs?)[- ]?old\b/i;
-export const mentionsMinor=text=>minorWords.test(String(text||""));
+export const minorMatch=text=>String(text||"").match(minorWords)?.[0];
+export const mentionsMinor=text=>Boolean(minorMatch(text));
 
 const ageSwaps=[
   [/\bschool\s?girls?\b/gi,"adult woman"],[/\bschool\s?boys?\b/gi,"adult man"],

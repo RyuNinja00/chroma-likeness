@@ -1,8 +1,10 @@
 # Chroma Likeness
 
-**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.2** · [Release notes and handoff](HANDOFF.md#where-to-resume)
+**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.3** (integration build) · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
-**Using Handy Adaptive?** Keep the server.40 client if it’s already installed. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
+**Conversation photos** · [Inspect a rejected photo prompt](server/README.md#inspect-a-rejected-photo-prompt) or [enable automatic sets of two to four photos](server/README.md#context-and-continuity). Worker 0.13.3 runs with the existing server.40 client. The [Unraid integration instructions](server/UNRAID.md#test-worker-0133) keep the current appdata.
+
+**Using Handy Adaptive?** Keep the server.40 client if it’s already installed. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2 or later. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
 
 This build adapts image prompts to the selected model and recovers from more prompt-length and image-size errors. When a fallback editor only accepts one photo, two-person requests can continue with written descriptions. [Review retry behavior and billing considerations](HANDOFF.md#prompt-recovery-in-server40-and-worker-0131).
 

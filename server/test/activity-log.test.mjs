@@ -20,6 +20,16 @@ test("worker history replays provider stages once, including across reloads and 
  assert.doesNotMatch(JSON.stringify(lines),/secret/);
  lines.length=0;record(snapshot);assert.equal(lines.length,0);
 });
+test("the existing Activity log displays the worker age check without private fields",()=>{
+ const ledger=new Ledger("/unused");
+ ledger.state.jobs.abcdefabcdef1234={kind:"auto-frame",status:"skipped",updated:12,
+   stage:"prompt rejected by validation",error:"Age check flagged the writer's prompt for photo 2 of 3. No image submitted for this job.",
+   prompt:"private scene",match:"private match"};
+ const lines=[];
+ monitor(lines)({runtime:"node",recentJobs:ledger.recent()});
+ assert.match(lines[0].msg,/skipped \(prompt rejected by validation\).*Age check.*photo 2 of 3/);
+ assert.doesNotMatch(lines[0].msg,/private|writer: /);
+});
 test("legacy skips, unknown fields and error handling",()=>{
  const lines=[],record=monitor(lines);
  const job={id:"123456789abc",at:123,status:"skipped",kind:"secret",stage:"secret"};

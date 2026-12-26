@@ -1,12 +1,17 @@
 # Chroma Likeness handoff
 
-Updated December 22, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.2**
+Updated December 26, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.3** (integration build)
 
 ## Where to resume
 
-**Start from [main](https://github.com/RyuNinja00/chroma-likeness/tree/main).** The browser and Docker work merged in [7ec9744](https://github.com/RyuNinja00/chroma-likeness/commit/7ec9744358e5f452c57c3a4a2eea2b52dbb896e9). Earlier instructions to stage through `server-side` or `feature/picture-test` are historical. The latest browser build is [63bba19](https://github.com/RyuNinja00/chroma-likeness/commit/63bba19c98e4b3e81efe6bbc95dabbd9ac79aad7). The patch is already applied. No one-time patch script is needed.
+Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Keep client server.40.
 
-**Deployment status** · The code and client ZIP are on GitHub. This update did not change the live Marinara or Docker installation. Live image quality, recovery rates and provider billing still need verification.
+## Conversation photos and validation in worker 0.13.3
+
+- **Diagnose a skip** · [Inspect the next rejection](server/README.md#inspect-a-rejected-photo-prompt) to see the writer’s proposed photo prompt and first matching term privately. The Activity log identifies the age check, the frame for a set, and whether a recognized set request was limited to one photo by settings. Older rejections have no saved prompt.
+- **Request three photos** · Enable **Server · Conversation photo sets**, save, wait for Docker to apply settings and send a new request. The worker recognizes polite requests like “Could you please send me 3 different photos?” and standalone counts like “Three photos, please!” The writer plans one frame at a time. The default remains one photo.
+- **Validation** · The worker removes only the exact standalone “No minors.” disclaimer at the end of a description before checking the remaining scene. A flagged frame stops the sequence. No paid retry was added.
+- **Verification** · Local tests cover mock HTTP delivery, stopping on a rejected second frame, private inspection and the existing client log. No live deployment or paid provider test was performed. For staging, check opt-in and allowances first. Each generated frame can incur a charge.
 
 ## Handy Adaptive compatibility in worker 0.13.2
 

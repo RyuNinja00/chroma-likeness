@@ -4,6 +4,12 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
+## Test worker 0.13.3
+
+For direct Unraid installations, keep client server.40. Pause jobs, wait for the worker to drain and back up the existing appdata. Use the [integration branch](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test) for this build. In the clone command under step 2, replace `--branch main` with `--branch feature/picture-test`. Keep the same appdata path and press Enter to retain saved values. Verify version **0.13.3**, scope and budgets in Docker companion before resuming. The regular release instructions below still install 0.13.2.
+
+To [inspect the next rejected prompt](README.md#inspect-a-rejected-photo-prompt), run `docker exec -it chroma-likeness node inspect-prompt.mjs` before trying again. For [automatic photo sets](README.md#context-and-continuity), enable the Conversation photo sets setting and save. The first frame should appear as `auto-frame` in the Activity log.
+
 ## Upgrading picture controls
 
 For the Handy compatibility update, keep client **4.5.1-server.40** if installed. Pause jobs and wait for the drained confirmation. Back up the private appdata directory. Update older clients in place, then repeat [step 2](#2-install-from-the-unraid-terminal) using the same URL and network. Press Enter to retain saved credentials. Confirm **0.13.2** in the Docker companion panel before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
