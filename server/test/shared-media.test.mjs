@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {mkdtemp,rm,writeFile,readFile,readdir} from "node:fs/promises";
+import {mkdtemp,rm,writeFile,readFile,readdir,copyFile} from "node:fs/promises";
+import {pathToFileURL} from "node:url";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
@@ -215,3 +216,15 @@ test("two monitored chats each get one delivery through shared ComfyUI across co
   assert.deepEqual(submits,["Garden a","Garden b"]);
   assert.deepEqual(delivered,[["a","reply","a","a"],["b","reply","b","b"]]);
 }));
+
+
+test("the optional Engine image can load its media adapter using only the modules it copies",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"chroma-media-import-"));
+ try{
+  const dockerfile=await readFile(new URL("../Dockerfile.marinara",import.meta.url),"utf8");
+  const files=dockerfile.match(/^COPY (.+) \/app\/packages\/server\/dist\/chroma\//m)[1].split(/\s+/);
+  for(const file of files)await copyFile(new URL("../"+file,import.meta.url),join(dir,file));
+  const adapter=await import(pathToFileURL(join(dir,"marinara-media.mjs")));
+  assert.equal(typeof adapter.installMedia,"function");
+ }finally{await rm(dir,{recursive:true,force:true});}
+});

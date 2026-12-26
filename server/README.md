@@ -4,6 +4,24 @@
 
 The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling and ComfyUI](#shared-marinara-media-scheduling-and-comfyui) require a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
+## Automatic photo checks
+
+Worker 0.13.5 runs with client server.40. In **Chat (Conversation) · photos she sends on her own**, use **Only when asked** for requests, offers and photos being sent or taken. Try **Often** for natural opportunities such as an outfit reveal or a new place. **Sometimes** looks for more charged exchanges. An unsolicited picture needs at least three replies since the last picture on Often, six on Sometimes. In Roleplay and Game, key moments need three replies and vivid beats need two. Story **Off** disables automatic story pictures. Manual requests remain available.
+
+The default **cues** mode checks for photo actions, indirect requests like “Show me your outfit”, short replies to a recent offer and sends like “📸 Here I am”. It also asks the writer to evaluate a scene when your initiative or story setting allows a spontaneous photo. The writer can decline. A possible cue alone does not authorize a second writer call. The worker can consider more replies than 0.13.4, so check your rolling limits.
+
+For the earlier client's broader coverage, you can ask the writer to check **every eligible reply** in all monitored chats, including replies during the gap between unsolicited photos. This sends more conversation context to your configured writer. **Each extra check can cost a writer call and one job even if it produces no image.** Review scope and limits before enabling. On direct Unraid installations run the following command.
+
+```sh
+docker exec chroma-likeness node photo-checks.mjs every-reply
+```
+
+Use `docker exec chroma-likeness node photo-checks.mjs status` to check the setting or `docker exec chroma-likeness node photo-checks.mjs cues` to switch back. For Compose use `docker compose exec chroma-worker node photo-checks.mjs` with the same argument. The setting persists in the worker data volume. It applies at the next eligible check and leaves jobs already started alone. No restart or cursor reset is required.
+
+When an extra check finds a photo during a cooldown or with unsolicited photos off, the writer must confirm a current request, acceptance, offer, capture or send. A generic scene suggestion cannot authorize the render. Hidden messages, existing deliveries, paused jobs, disabled story monitoring and provider allowances remain protected. Memory-only checks still cannot render. [Conversation sets](#context-and-continuity) still require their own opt-in.
+
+**Try a new exchange** in a monitored chat after the worker resumes. Allow the reply to settle for at least 15 seconds. In the Activity log, **planning** means the exchange reached the writer. **Writer declined photo** means it chose no picture. **No usable photo plan** can mean it suggested an unsolicited photo too soon or gave no event for an extra check. **Generating** means the job reached the image stage. Previous validation or truncation errors do not replay automatically. See the [comparison with earlier releases](MAIN-COMPARISON.md#automatic-photo-review).
+
 ## Recover saved photos
 
 **Server-side automatic photos → Recent Docker jobs** shows the last eight worker updates across chats, including provider errors, timestamps, reported costs and the last step. Filter by **In progress** or **Needs attention**. The Activity log keeps a longer history. Older workers can show their recent jobs. Recovery requires worker 0.11.0 or later and the server.37 client or later.
@@ -19,7 +37,7 @@ The list covers pending review, cancelled after generation and gallery-only jobs
 
 **Needs review · Planning** with `Writer response truncated` means the writing provider signaled a length limit. The worker stops that job before sending an image request. The writer call can still be billed. An earlier frame may already be in the gallery. Review the Activity log before requesting a new set. The worker never retries a truncated response automatically.
 
-Worker 0.13.4 requests one compact JSON object. The requested output limits are 4,096 tokens per single photo or automatic frame, and 5,120 / 6,144 / 7,168 for a manual set of two / three / four photos. For model names that indicate reasoning, such as R1, o3-mini or a thinking variant, it requests 8,192 tokens and leaves temperature to the writer. These are ceilings. The provider may enforce a smaller limit and longer replies may cost more.
+Since 0.13.4 the worker requests one compact JSON object. The requested output limits are 4,096 tokens per single photo or automatic frame, and 5,120 / 6,144 / 7,168 for a manual set of two / three / four photos. For model names that indicate reasoning, such as R1, o3-mini or a thinking variant, it requests 8,192 tokens and leaves temperature to the writer. These are ceilings. The provider may enforce a smaller limit and longer replies may cost more.
 
 If the complete JSON object arrived at the limit, it still has to pass all normal checks. The worker never invents missing text or renders from an unfinished set. The Activity log and [terminal viewer](#inspect-a-rejected-photo-prompt) report the requested limit and any returned completion and reasoning token counts on truncation. If this keeps happening, compare those counts and the **Writing model** in Docker companion. A shorter-answering writer may help. The image model has not run at this stage.
 
@@ -78,13 +96,13 @@ The open chat uses the existing floating camera, spinner and status toast. The w
 
 ## Writer picture requests (0.6.1, 0.6.2)
 
-The Docker writer now answers picture requests with the same rules as the browser release on `main`. It previously selected only safe-for-work photos, declined sexual, violent or ambiguous moments, rejected prompts containing words such as lingerie, prefixed every prompt with "Fully clothed, non-sexual everyday portrait" and asked Venice for safe mode.
+These releases brought the browser photo rules to Docker. See [automatic photo checks](#automatic-photo-checks) for the current request and cadence behavior.
 
 - A photo request, a photo being taken or sent, or a character posing for one is pictured at the **Heat** level saved in Chroma's settings (off, flirty, spicy or explicit; flirty by default), matched to the tracked mood.
-- If a photo was asked for or taken and the writer still declines, it is asked once more and told it must picture the moment, as `main` does. This can use a second text call. Manual actions insist on the first call.
+- If the writer declines a clear request or camera action, the worker can ask once more within the text allowance. Manual actions ask directly on the first call.
 - Every prompt starts with main's anchor, "All people shown are adults.", and girl/boy wording becomes woman/man. Any prompt or outfit that mentions a minor is still rejected. Venice runs with safe mode off.
 - Outfits, tracker clothing and recurring friend appearances are kept as the chat states them. Only text that mentions a minor is dropped.
-- Since 0.6.2 a request counts with main's words (pic, snap, nudes, 📸 and others in your last message, or a photo taken in it or the reply), as well as any photo mentioned in the last two turns. "Don't send a photo" does not count. The writer runs at temperature 0.3 and, on Venice, without Venice's own system prompt, as on main.
+- In 0.13.5 the worker distinguishes a possible cue from a direct request. A passing mention can reach the writer for a decision without triggering an insisting retry.
 - When the writer declines, the Activity log shows **writer declined requested photo** if you asked (after the insisting retry) or **writer declined photo** for an ordinary reply, followed by the writer's own few words. The log and the server mode line show the worker version; "before 0.6.2" means the container was not updated.
 - Likeness and clothing learning, garment analysis and portrait retries keep their own ordinary-photo scope. Rebuild the shared Engine image after upgrading because it now includes `adult-rules.mjs`.
 
@@ -155,7 +173,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 
 **Existing server.40 installations** can keep the approved browser client. Browser-only use needs no Docker update. For direct Unraid deployments, follow [the Unraid update instructions](UNRAID.md#upgrading-picture-controls).
 
-**Testing 0.13.4 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include the new `inspect-prompt.mjs` module. Check that the panel reports **0.13.4**.
+**Testing 0.13.5 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include all worker modules. Check that the panel reports **0.13.5**.
 
 ### Update an existing Compose worker to 0.13.2
 

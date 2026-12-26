@@ -1,5 +1,39 @@
 # What carries over from main
 
+## Automatic photo review
+
+December 26, 2026 · Compared browser 4.5.0 at [3050c63](https://github.com/RyuNinja00/chroma-likeness/commit/3050c63f4b017b226dd7acce362cb23a7d403262), the standalone 4.6.0 ZIP and the server.40 client's browser mode with native workers 0.13.4 and 0.13.5.
+
+The three clients share the same automatic decision flow. After the duplicate and Handy checks, the client asks the writer about each eligible reply. It then applies the unsolicited-photo rules. Docker 0.13.4 applied a keyword and cadence check first. A missed cue could advance the cursor with no photo job. With memory enabled, that reply could only update state. Even when the writer ran, its instructions omitted the selected initiative and story guidance.
+
+### Offline replay
+
+The replay ran the original JavaScript through the call to the planner with fake storage, a stub writer and the same turns used for native eligibility. The table counts exchanges reaching photo planning, with Conversation set to Only when asked and story mode set to photos only. It measures routing. The live writer still chooses the subject and whether to send anything.
+
+| Cases | Browser 4.5.0 and 4.6.0 | Docker 0.13.4 | Docker 0.13.5 default |
+| --- | ---: | ---: | ---: |
+| Direct three-picture request and shutter click | 2/2 | 2/2 | 2/2 |
+| Show an outfit or friend, see what someone is wearing | 3/3 | 0/3 | 3/3 |
+| Camera emoji, image attachment text, sending a snap | 3/3 | 0/3 | 3/3 |
+| Accept an offer or ask for one of the photos just mentioned | 2/2 | 0/2 | 2/2 |
+| Pose for a camera, repeated shutter sounds in narration | 2/2 | 0/2 | 2/2 |
+| Ordinary chat, refusal, record, espresso shot, compliment, postponed send, fulfilled request | 7/7 | 5/7 | 0/7 |
+
+### Behavior and remaining differences
+
+| Area | Worker 0.13.5 |
+| --- | --- |
+| Meaning of a reply | [Optional every-reply checks](README.md#automatic-photo-checks) cover cues outside the default English patterns. Extra checks require a confirmed photo event when unsolicited pictures are unavailable. This can increase cost and consume the rolling job allowance. |
+| Timing | The writer sees the selected opportunity when due. Conversation Sometimes/Often require 6/3 replies. Story key moments/vivid beats require 3/2. Requests and current camera actions can still qualify during the gap. Docker keeps story Off fully off for automatic work. |
+| Sender and subject | The writer gets guidance for short replies, friends and pairs. A prior Chroma delivery becomes an image marker with known unlocked cast IDs only. Its caption, prompt and file location stay out of that marker. Native context remains bounded to ten turns, compared with sixteen in the older client. |
+| Continuations and cost | The older client could interpret reactions as requests for more and expand a narrative or dare into several pictures. Docker keeps existing explicit follow-ups, opt-in Conversation sets of two to four and one automatic picture per story reply. A casual reaction alone never starts a set. Manual sets and dares remain available. |
+| Controls and delivery | Existing duplicate, hidden-turn, Handy, settle-time, persistent job and provider checks still run. The writer can decline and the age and cast checks still apply. A planning error means the detector already handed off the exchange. |
+| Broader regression coverage | The matching releases' eight browser-free JavaScript checks cover people, prompts, model selection, writing, picture metadata, Handy, Venice and ComfyUI. Native tests also exercise memory, references, wardrobe, sets, recovery, scheduling, delivery and the optional Engine adapter's imports. |
+
+See [routing tests](test/photo-detection.test.mjs) and [mock HTTP tests](test/http-integration.test.mjs). No paid providers, live chat, real device or Unraid deployment were used in the replay. This does not establish full parity for every client action or predict how often a particular model will choose a photo.
+
+## Earlier comparison
+
 Compared the browser release at `3050c63` with the Docker branch at `6a67017` and the 0.6.0 changes. All 344 named functions found in the baseline still have definitions in the client. The stylesheet is identical and the requested extension capability remains full-page access. A name match alone cannot establish equivalent behavior.
 
 | Area | Result |

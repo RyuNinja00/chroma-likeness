@@ -4,9 +4,11 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
-## Test worker 0.13.4
+## Test worker 0.13.5
 
-For direct Unraid installations, keep client server.40. Pause jobs, wait for the worker to drain and back up the existing appdata. Use the [integration branch](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test) for this build. In the clone command under step 2, replace `--branch main` with `--branch feature/picture-test`. Keep the same appdata path and press Enter to retain saved values. Verify version **0.13.4**, scope and budgets in Docker companion before resuming. The regular release instructions below still install 0.13.2.
+For direct Unraid installations, keep client server.40. Pause jobs, wait for the worker to drain and back up the existing appdata. Use the [integration branch](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test) for this build. In the clone command under step 2, replace `--branch main` with `--branch feature/picture-test`. Keep the same appdata path and press Enter to retain saved values. Verify version **0.13.5**, scope and budgets in Docker companion before resuming. The regular release instructions below still install 0.13.2.
+
+The default [automatic photo checks](README.md#automatic-photo-checks) recognize indirect requests and use your existing initiative and story settings. For broader coverage, `docker exec chroma-likeness node photo-checks.mjs every-reply` allows a paid writer check on each eligible reply across monitored chats. Each extra check can use one daily job even without a photo. Use `status` to inspect or `cues` to restore the default.
 
 To [inspect the next rejected prompt](README.md#inspect-a-rejected-photo-prompt) or [diagnose a truncated writer response](README.md#writer-response-truncated), run `docker exec -it chroma-likeness node inspect-prompt.mjs` before trying again. For [automatic photo sets](README.md#context-and-continuity), enable the Conversation photo sets setting and save. The first frame should appear as `auto-frame` in the Activity log.
 

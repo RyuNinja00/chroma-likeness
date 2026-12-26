@@ -1,10 +1,19 @@
 # Chroma Likeness handoff
 
-Updated December 26, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.4** (integration build)
+Updated December 26, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.5** (integration build)
 
 ## Where to resume
 
 Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Keep client server.40.
+
+## Automatic photo detection in worker 0.13.5
+
+The [comparison and replay](server/MAIN-COMPARISON.md#automatic-photo-review) covers 4.5.0, standalone 4.6.0, server.40 and Docker. In 0.13.4 ten indirect examples stopped before photo planning. All ten now reach the writer. The earlier three-photo validation and truncation reports had already reached planning.
+
+- The default checks now distinguish a cue worth evaluating from a clear request that allows an insisting retry. The writer gets the applicable initiative or story instructions and markers for prior deliveries. Keep server.40 and the current appdata.
+- [Every-reply mode](server/README.md#automatic-photo-checks) is opt-in because it can spend a writer call and a daily job on each eligible reply. The switch is local to the worker volume. It requires no new provider keys or client import. Existing opt-in sets and manual controls are unchanged.
+- Native tests cover routing, counts, refusal, unsolicited-photo gaps, disabled story monitoring, persistence, private context and simulated delivery. The optional Engine image now copies the planner dependency and has an isolated import check. Direct Unraid installs only need the worker upgrade.
+- Live verification remains open. Confirm the worker version, scope and allowances, then try a fresh indirect request in Conversation, a narrator camera action and a new location in key-moments mode. Confirm one delivery per requested frame. Leave main untouched until approved.
 
 ## Photo planning in worker 0.13.4
 

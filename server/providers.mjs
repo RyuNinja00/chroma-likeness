@@ -1,5 +1,5 @@
 import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange,spicyQuality} from "./spicy-prompts.mjs";
-import { storyTurn } from "./context.mjs";
+import {planningTurns,photoInstructions} from "./photo-policy.mjs";
 import { HttpError, parse } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {adultAnchor,adultWording,heatRule,mentionsMinor,minorMatch} from "./adult-rules.mjs";
@@ -454,15 +454,14 @@ function writerText(content){
 }
 
 export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},manual=false,direct=null,options={}) {
-  const rows=turns.filter(t=>{
-    const extra=parse(t.extra)||{};
-    return ["assistant","character","model","narrator","user"].includes(t.role)&&!extra.hiddenFromAI&&!extra.hiddenFromAICharacterIds?.length&&(!extra.chromaLikeness||(manual&&options.includeReply&&options.includeReply===t.id));
-  }).slice(-10).map(storyTurn).filter(Boolean);
+  const rows=planningTurns(turns,manual?options.includeReply:null).slice(-10);
   const recent=rows.map((t,i)=>{
     const speaker=people.find(x=>x.id===t.characterId);
     const limit=i>=rows.length-2?6000:1200, text=String(t.content||"");
     const content=text.length>limit?text.slice(0,limit/3)+" … "+text.slice(-Math.floor(limit*2/3)):text;
-    return {role:t.role,speaker:speaker?.name||t.role,characterId:speaker?.id,content};
+    const pictured=t.pictured?.filter(id=>people.some(p=>p.id===id)).slice(0,2);
+    return {role:t.role,speaker:speaker?.name||t.role,characterId:speaker?.id,content,
+      hasPicture:t.hasPicture,pictured:pictured?.length?pictured:undefined};
   });
   const memory=Object.fromEntries(["mood","location","time","date","weather","activity"].map(k=>[k,state[k]]));
   const styles={phone:"Use natural phone photography.",scene:"Use a cinematic story still.",candid:"Use a candid photograph.",editorial:"Use an editorial photo shoot."};
@@ -509,6 +508,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     "You decide whether the latest chat moment becomes a picture and write its prompt for an adults-only app about invented adult characters.",
     set?setRule:"Return JSON only: {picture:boolean, characterId:string, characterIds?:string[], prompt:string, framing?:portrait|landscape|square, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}, reason?:string}. When picture is false, give the reason in a few words.",
     "A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, a postponed or declined photo, or a request already fulfilled is not.",
+    options.policy?photoInstructions(options.policy,mode):"",
     "Distinguish the sender and photographer from the people visible. When anyone takes a photo or video of someone, picture the people being photographed from that camera's point of view. A friend sending a selfie pictures herself.",
     photoTaken?"A photo is being taken, sent or asked for in the latest exchange: picture what that camera captures, unless it clearly shows nobody among the supplied characters.":"",
     insist||manual&&!options.stateOnly?"The user asked for this picture: you must choose who is visible and describe it. Return picture:false only if it would show a minor or nobody among the supplied characters.":photoTaken?"":"If no photo fits the moment, return picture:false.",
@@ -561,6 +561,15 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   const skip=(reason,result=null,why="")=>{options.onSkip?.(reason,why);return result;};
   const why=retryRefused?"no second attempt: text allowance reached or jobs paused":typeof p?.reason==="string"?p.reason.replace(/[\u0000-\u001f\u007f]+/g," ").replace(/\s+/g," ").trim().slice(0,120):"";
   if(options.stateOnly)return skip("state update only",updates?{picture:false,updates}:null);
+  if(p?.picture===true&&options.policy?.initiative==="off"&&!options.asked){
+    // An optional check without a local cue needs affirmative evidence from
+    // the writer. An omitted field must not turn normal chatter into a render.
+    const event=["requested","accepted","offered","taken","sent"].includes(p.photoEvent);
+    if(p.unprompted===true||(options.policy.review&&(!event||p.unprompted!==false))){
+      return skip("no usable photo plan",updates?{picture:false,updates}:null,
+        p.unprompted===true?"unprompted photos off or too soon":"no confirmed photo event");
+    }
+  }
   if(p?.picture===false)return skip(options.asked||manual?"writer declined requested photo":"writer declined photo",updates?{picture:false,updates}:null,why);
   if(p?.picture!==true)throw new Error("Writer did not return a boolean picture decision");
   if(set){

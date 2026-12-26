@@ -1,8 +1,8 @@
 # Chroma Likeness
 
-**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.4** (integration build) · [Release notes and handoff](HANDOFF.md#where-to-resume)
+**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.5** (integration build) · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
-**Conversation photos** · [Inspect a rejected photo prompt](server/README.md#inspect-a-rejected-photo-prompt) or [enable automatic sets of two to four photos](server/README.md#context-and-continuity). Worker 0.13.4 [handles writer output limits](server/README.md#writer-response-truncated) and runs with the existing server.40 client. The [Unraid integration instructions](server/UNRAID.md#test-worker-0134) keep the current appdata.
+**Conversation photos** · [Inspect a rejected photo prompt](server/README.md#inspect-a-rejected-photo-prompt) or [enable automatic sets of two to four photos](server/README.md#context-and-continuity). Worker 0.13.5 [recognizes indirect requests and offers optional checks on every eligible reply](server/README.md#automatic-photo-checks), [handles writer output limits](server/README.md#writer-response-truncated) and runs with the existing server.40 client. The [Unraid integration instructions](server/UNRAID.md#test-worker-0135) keep the current appdata.
 
 **Using Handy Adaptive?** Keep the server.40 client if it’s already installed. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2 or later. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
 

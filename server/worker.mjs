@@ -1,14 +1,16 @@
 import {rememberOutfits,outfitChanged} from "./character-memory.mjs";
 import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
 import {request as photoIntent,continuation,syncScene,linkedScene} from "./continuity.mjs";
-import {storyTurn,visible,tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
+import {tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse, variantSource, hasHandyTag } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest, WriterTruncation } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
-import { photoCue } from "./adult-rules.mjs";
+import {everyReply} from "./photo-checks.mjs";
+import {photoPolicy,storyTurn} from "./photo-policy.mjs";
+export {automaticEligible,photoRequested} from "./photo-policy.mjs";
 export const WORKER_VERSION=(()=>{try{return String(JSON.parse(readFileSync(new URL("./package.json",import.meta.url),"utf8")).version||"unknown").slice(0,32);}catch{return "unknown";}})();
 import { MEDIA_DIR, ready, exchange, takeResult, acknowledge } from "./media-exchange.mjs";
 import { recoverGalleryPhoto } from "./gallery-recovery.mjs";
@@ -122,34 +124,6 @@ export function manualTarget(turns,id,now=Date.now(),edit=null) {
   if(!edit&&(extra.chromaLikeness||extra.attachments?.some(a=>a.type==="image")||extra.handyPicture?.state==="done"))return {reason:"reply already pictured"};
   if(now-msgTime(m)<15000||extra.handyPicture?.state==="drawing")return {pending:true};
   return {reply:m};
-}
-// Main's request tests (adult-rules.mjs photoCue: photo words such as pic, nudes or 📸 in
-// your last message, or a photo taken in it or the latest reply), plus the earlier check
-// for a photo mentioned in either of the last two turns.
-export function photoRequested(turns) {
-  turns=turns.map(storyTurn).filter(Boolean);
-  const cue=photoCue(turns);
-  return cue.asked||cue.taken||turns.slice(-2).some(t=>{
-    const text=String(t.content||"");
-    if(/\b(?:do not|don't|don’t|never|no|without)\b[^.!?\n]{0,35}\b(?:photo|picture|selfie|snapshot|pic)s?\b/i.test(text))return false;
-    return /\b(?:photo|picture|selfie|snapshot|pic|photograph)s?\b/i.test(text) || /\b(?:camera|shutter)\s+(?:clicks?|clicked|snaps?|snapped|fires?|fired)\b/i.test(text);
-  });
-}
-export function automaticEligible(turns,mode,config) {
-  const story=mode!=="conversation";
-  const level=story?(config.story||"moments"):(config.initiative||"off");
-  if(story&&level==="off")return false;
-  if(photoRequested(visible(turns)))return true;
-  const gap=({often:story?2:3,moments:3,sometimes:6})[level];
-  if(!gap)return false;
-  let replies=0;
-  for(let i=turns.length-1;i>=0;i--){
-    const row=turns[i], extra=parse(row.extra)||{};
-    if(extra.hiddenFromAI||extra.hiddenFromAICharacterIds?.length)continue;
-    if(extra.attachments?.some(a=>a.type==="image"||a.type==="video"))return replies>=gap;
-    if(replyRoles.has(row.role))replies++;
-  }
-  return true;
 }
 export function dailyKey(date) {
   const h=date.getHours();
@@ -429,7 +403,8 @@ export class Worker {
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     const stateKey="state/"+chat.id;
     s[stateKey]=current[stateKey]||{};
-    const stateOnly=!!(!manual&&reply&&!continuing&&!automaticEligible(context,chat.mode,s.config));
+    const policy=!manual&&reply?photoPolicy(context,chat.mode,s.config,await everyReply(this.ledger.dir)):null;
+    const stateOnly=!!(policy&&!continuing&&!policy.eligible);
     const world=reply&&!direct?await tracker(this.api,chat,reply,s.config):undefined;
     const command=!manual&&reply&&wardrobeCommand(context);
     if(command||(!manual&&world)){
@@ -524,7 +499,8 @@ export class Worker {
       if(!retry)prepareLooks(people,s);
       const capture=Boolean(!manual&&reply);
       let skipStage=stateOnly?"state update only":"no usable photo plan",writerReason="",rejectedPrompt;
-      const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:Boolean(reply&&!manual&&!stateOnly&&photoRequested(visible(context))),includeReply:edit?.action==="append"&&(!direct||isSet)?reply?.id:undefined,onSkip:(reason,why)=>{skipStage=reason;writerReason=why||"";},
+      const options={capture,pov:s.config.pov===true,heat:s.config.heat,asked:!!policy?.asked,
+        policy:stateOnly||continuing?undefined:policy,includeReply:edit?.action==="append"&&(!direct||isSet)?reply?.id:undefined,onSkip:(reason,why)=>{skipStage=reason;writerReason=why||"";},
         onRejectedPrompt:details=>{rejectedPrompt=details;},
         onRetry:async()=>{
           // Reserve the insisting retry against the same rolling text allowance.

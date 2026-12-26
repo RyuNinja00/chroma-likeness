@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {once} from "node:events";
 import {mkdtemp,rm,readFile,lstat} from "node:fs/promises";
-import {spawn} from "node:child_process";
+import {spawn,execFileSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -301,3 +301,101 @@ for(const mode of ["conversation","roleplay"]){
   assert.equal(messages.at(-1).extra.attachments[0].galleryId,"g");
  }));
 }
+
+function detect(ctx,line,response,decision){
+ const {shared,messages,reply,worker,counts}=ctx;
+ delete shared["serverManual/a"];
+ messages.unshift({id:"user",role:"user",content:line,createdAt:new Date(Date.now()-80000).toISOString()});
+ reply.content=response;
+ worker.providers.validate=()=>({provider:"nanogpt",writer:"mock",textKey:"test"});
+ const sent=[];
+ worker.providers.plan=(...args)=>{
+  args[5]=async(_,opts)=>{
+   counts.plan++;
+   sent.push(JSON.parse(opts.body).messages[0].content);
+   return Response.json({choices:[{message:{content:JSON.stringify(decision)}}]});
+  };
+  return plan(...args);
+ };
+ return sent;
+}
+const planned={picture:true,unprompted:false,characterId:"p",prompt:"Pat in a blue jacket by a window."};
+
+test("an indirect Conversation request can post once without granting a retry",()=>fixture("conversation",async ctx=>{
+ const sent=detect(ctx,"Let me see your outfit.","Here you go!",planned);
+ await ctx.worker.tick();await ctx.worker.tick();
+ assert.deepEqual(ctx.counts,{plan:1,image:1,upload:1,post:1,patch:0});
+ assert.match(sent[0],/implied request/);
+ assert.match(sent[0],/No unsolicited/);
+ assert.doesNotMatch(sent[0],/A photo is being taken, sent or asked for|must choose/);
+}));
+
+test("an implied cue the writer declines spends only one text call",()=>fixture("conversation",async ctx=>{
+ detect(ctx,"How is the trip?","📸 Here I am by the lake.",{picture:false,reason:"unclear"});
+ await ctx.worker.tick();await ctx.worker.tick();
+ assert.deepEqual(ctx.ledger.usage(),{claims:1,text:1,image:0});
+ assert.equal(ctx.counts.image,0);
+}));
+
+for(const [mode,config,instruction] of [
+ ["conversation",{initiative:"sometimes"},/especially flirtatious or emotionally charged/],
+ ["conversation",{initiative:"often"},/natural opportunity/],
+ ["roleplay",{story:"moments"},/key story moment/],
+ ["game",{story:"often"},/vivid story beats/]
+]){
+ test(mode+" "+(config.initiative||config.story)+" guides the automatic writer",()=>fixture(mode,async ctx=>{
+  Object.assign(ctx.shared.config,config);
+  const sent=detect(ctx,"How's it going?","I just arrived at the lake.",{...planned,unprompted:true});
+  await ctx.worker.tick();await ctx.worker.tick();
+  assert.match(sent[0],instruction);
+  assert.deepEqual(ctx.ledger.usage(),{claims:1,text:1,image:1});
+  assert.equal(ctx.counts[mode==="conversation"?"post":"patch"],1);
+ }));
+}
+
+test("during cooldown a cue allows a check but the writer cannot turn it into an unsolicited photo",()=>fixture("conversation",async ctx=>{
+ ctx.shared.config.initiative="often";
+ const sent=detect(ctx,"Show me your outfit","Look!",{...planned,unprompted:true});
+ ctx.messages.unshift({id:"earlier",role:"assistant",content:"",createdAt:new Date(Date.now()-100000).toISOString(),
+  extra:{chromaLikeness:true,attachments:[{type:"image"}]}});
+ await ctx.worker.tick();
+ assert.match(sent[0],/No unsolicited/);
+ assert.deepEqual(ctx.ledger.usage(),{claims:1,text:1,image:0});
+ assert.equal(ctx.ledger.recent()[0].stage,"no usable photo plan");
+}));
+
+function photoChecks(ctx,mode){
+ const path=fileURLToPath(new URL("../photo-checks.mjs",import.meta.url));
+ return execFileSync(process.execPath,[path,mode],{env:{...process.env,DATA_DIR:ctx.ledger.dir},encoding:"utf8"});
+}
+test("every-reply checks are opt-in, persistent and reversible without changing the ledger",()=>fixture("conversation",async ctx=>{
+ assert.match(photoChecks(ctx,"status"),/Cue-based/);
+ for(const cmd of ["every-reply","every-reply","status"])assert.match(photoChecks(ctx,cmd),/paid writer/);
+ for(const cmd of ["cues","cues","status"])assert.match(photoChecks(ctx,cmd),/Cue-based/);
+ detect(ctx,"How are you?","Fine.",planned);
+ await ctx.worker.tick();
+ assert.deepEqual(ctx.ledger.usage(),{claims:0,text:0,image:0});
+}));
+for(const [description,decision,images] of [
+ ["confirmed event",{...planned,photoEvent:"sent"},1],
+ ["decline",{picture:false},0],
+ ["missing event",planned,0],
+ ["missing flag",{...planned,unprompted:undefined,photoEvent:"requested"},0],
+ ["unprompted",{...planned,unprompted:true,photoEvent:"sent"},0],
+ ["unknown event",{...planned,photoEvent:"possible"},0]
+]){
+ test("every-reply check handles "+description+" with a single writer call",()=>fixture("conversation",async ctx=>{
+  photoChecks(ctx,"every-reply");
+  const sent=detect(ctx,"Could I get a glimpse?","Here it is!",decision);
+  await ctx.worker.tick();await ctx.worker.tick();
+  assert.match(sent[0],/photoEvent/);
+  assert.deepEqual(ctx.ledger.usage(),{claims:1,text:1,image:images});
+  assert.equal(ctx.counts.post,images);
+ }));
+}
+test("every-reply checks leave disabled story monitoring off",()=>fixture("game",async ctx=>{
+ photoChecks(ctx,"every-reply");ctx.shared.config.story="off";
+ detect(ctx,"Send a picture","Of course!",planned);
+ await ctx.worker.tick();
+ assert.equal(ctx.counts.plan,0);
+}));

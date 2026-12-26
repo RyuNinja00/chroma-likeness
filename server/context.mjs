@@ -1,4 +1,4 @@
-import {parse,enc,hasHandyTag} from "./api.mjs";
+import {parse,enc} from "./api.mjs";
 import {jobKey} from "./ledger.mjs";
 import {mentionsMinor} from "./adult-rules.mjs";
 
@@ -9,14 +9,7 @@ const clip=(x,n=160)=>typeof x==="string"?x.trim().slice(0,n):"";
 const ordinary=x=>typeof x==="string"&&x.trim().length>=4&&x.length<=600&&!mentionsMinor(x);
 const normalize=x=>clip(x,600).toLowerCase().replace(/\s+/g," ");
 const extensions=card=>{const raw=parse(card.data)||{};return (raw.data??raw).extensions||{}};
-// Like the browser client, keep device controls out of the story. Never edit
-// the saved turn: delivery and multi-frame jobs compare the original text.
-export function storyTurn(turn){
-  if(!hasHandyTag(turn))return turn;
-  const content=String(turn.content).replace(/<(?:handy\b|pics\s*=)(?:[^>"']|"[^"]*"|'[^']*')*>(?:\s*<\/handy>)?/gi,"")
-    .replace(/[ \t]{2,}/g," ").trim();
-  return content?{...turn,content}:null;
-}
+export {storyTurn} from "./photo-policy.mjs";
 export function visible(turns){
   return turns.filter(t=>{
     const e=parse(t.extra)||{};
