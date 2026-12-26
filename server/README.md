@@ -4,9 +4,26 @@
 
 The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling and ComfyUI](#shared-marinara-media-scheduling-and-comfyui) require a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
+## Docker writer controls
+
+Use **worker 0.14.0** and [client 4.5.1-server.41](../releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip) together. Keep your existing monitoring settings and provider configuration. An active worker with the new controls advertises `writerTools: 1`. In browser mode or with older workers the original client controls still use the browser writer.
+
+| Control | With this worker |
+| --- | --- |
+| Preview who would be pictured | Checks the latest visible reply against Docker’s eligibility rules. If eligible, the worker uses its own planner once and shows the cast and proposed description. A skipped check can return an explanation without spending a call. Automatic jobs may apply the usual retry, while a preview never does. |
+| Draft from recent chat | Select one or two characters. Docker uses visible dialogue, scene state, saved outfits and available matched trackers. Choose **Use draft in scene box** to edit. The panel asks before replacing text. Sending the picture is a separate action with its own costs. |
+| Surprise me | An alternative closet entry can still be selected locally. With no alternative, confirm one writer call for a suggestion. **Save and wear outfit** applies it to the selected character. |
+| Server · collect outfits from chat | Off by default. Turn it on in Settings and save to add newly observed outfits during automatic writer checks. This uses no additional provider calls. To include ordinary replies, **remember changes between photos** is a separate paid option. |
+
+A queued text tool can spend one job and one writer call. It never calls the image provider, posts to chat or advances the automatic cursor. Automatic monitoring continues independently. Jobs respect pause, quiet hours, cancellation and the rolling allowance. Selecting an unmonitored chat requires one-time confirmation. The latest result is held in that chat's shared extension storage until a later manual result replaces it. Results are snapshots of the chat at processing time. Recheck the cast if the conversation has moved on.
+
+Closet collection stops at 15 temporary entries or 100 total entries per person. No existing clothes are removed. Use **Keep for good** or ask “Could you please save this outfit as Winter?” to keep an entry with its pictures and ratings.
+
+**Continuity** · On a compatible editor, automatic sets of a single person without a heart can now use the first delivered frame as a visual reference. “More!” uses the latest verified worker delivery for that person in the same chat. Missing or incompatible references leave text continuity in place. The worker keeps the existing opt-in for extra frames. Scheduled greetings use the morning or night slot and prefer a primary character with a heart. Their schedule and default off setting are unchanged.
+
 ## Automatic photo checks
 
-Worker 0.13.5 runs with client server.40. In **Chat (Conversation) · photos she sends on her own**, use **Only when asked** for requests, offers and photos being sent or taken. Try **Often** for natural opportunities such as an outfit reveal or a new place. **Sometimes** looks for more charged exchanges. An unsolicited picture needs at least three replies since the last picture on Often, six on Sometimes. In Roleplay and Game, key moments need three replies and vivid beats need two. Story **Off** disables automatic story pictures. Manual requests remain available.
+Available since worker 0.13.5 with client server.40. In **Chat (Conversation) · photos she sends on her own**, use **Only when asked** for requests, offers and photos being sent or taken. Try **Often** for natural opportunities such as an outfit reveal or a new place. **Sometimes** looks for more charged exchanges. An unsolicited picture needs at least three replies since the last picture on Often, six on Sometimes. In Roleplay and Game, key moments need three replies and vivid beats need two. Story **Off** disables automatic story pictures. Manual requests remain available.
 
 The default **cues** mode checks for photo actions, indirect requests like “Show me your outfit”, short replies to a recent offer and sends like “📸 Here I am”. It also asks the writer to evaluate a scene when your initiative or story setting allows a spontaneous photo. The writer can decline. A possible cue alone does not authorize a second writer call. The worker can consider more replies than 0.13.4, so check your rolling limits.
 
@@ -171,9 +188,9 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 
 ## Install or upgrade
 
-**Existing server.40 installations** can keep the approved browser client. Browser-only use needs no Docker update. For direct Unraid deployments, follow [the Unraid update instructions](UNRAID.md#upgrading-picture-controls).
+Use [the Unraid integration update](UNRAID.md#test-worker-0140) for the paired client and worker. Older clients can keep running but do not expose the new Docker controls.
 
-**Testing 0.13.5 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include all worker modules. Check that the panel reports **0.13.5**.
+**Testing 0.14.0 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include all worker modules. Check that the panel reports **0.14.0**.
 
 ### Update an existing Compose worker to 0.13.2
 
@@ -194,7 +211,7 @@ docker compose build chroma-worker &&
 1. Back up Marinara and the current extension. Stop the previous compatibility worker and wait for existing jobs to finish. Do not run both workers.
 2. Clone the private repository on the Docker host (authenticated GitHub access required), or pull the branch if already cloned:
    `git clone --branch main https://github.com/RyuNinja00/chroma-likeness.git`
-3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.40 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
+3. From the root run `sh scripts/package.sh`. Import the generated 4.5.1-server.41 ZIP, replace the previous copy, approve it, and reload all open Marinara tabs. Save your existing provider settings. The native worker supports RedPill, NanoGPT or Venice writing, Venice, Runware and opt-in SpicyAPI image generation/reference editing, explicit saved models, and the Heat level saved in Chroma (main's picture rules since 0.6.1). Legacy locked-photo settings no longer block startup (new locked photos were retired in the original client).
 4. Find the actual Marinara network and internal service origin using `docker network ls` and `docker compose ps` in the Marinara stack. In this repository's server/ directory copy .env.example to .env and fill the actual values, including any required Marinara access credentials. The example origin is a placeholder. Keep .env private (chmod 600).
 5. In server/ run `docker compose build`, then `docker compose run --rm chroma-worker node probe.mjs`. This verifies read-only API connectivity. Then run `docker compose run --rm chroma-worker node doctor.mjs` to check approval, shared storage, provider configuration, message history and volume readiness without paid requests.
 6. Run `docker compose up -d` and `docker compose logs -f chroma-worker`. Verify a native worker standby status in the Chroma panel.

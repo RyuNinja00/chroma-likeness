@@ -54,11 +54,11 @@ export function sceneState(before,people,updates={},world){
 export function wardrobeCommand(turns){
   const [user,answer]=visible(turns).slice(-2);
   if(user?.role!=="user"||!answer||answer.role==="user")return;
-  const line=clip(user.content,500).replace(/\s+(?:please|pls)\s*([.!]*)$/i,"$1").trim();
-  const match=line.match(/^(?:please\s+)?(?:(wear|put on|change into)\s+(?:the |your )?|(?:save|remember|keep) (?:this|that|it|your|the current)(?: (?:look|outfit))? as |(?:call|name) (?:this|that) (?:look|outfit) )["“]?([^"”\n.!?]{1,60}?)["”]?(?: (?:outfit|look))?[.!]?$/i);
+  const line=clip(user.content,500).replace(/^(?:(?:could|can|would) you )?(?:please,? )?/i,"").replace(/\s+(?:please|pls)\s*([.!?]*)$/i,"$1").trim();
+  const match=line.match(/^(?:please\s+)?(?:(wear|put on|change into)\s+(?:the |your )?|(?:save|remember|keep) (?:this|that|it|your|the current)(?: (?:look|outfit))? as |(?:call|name) (?:this|that) (?:look|outfit) )["“]?([^"”\n.!?]{1,60}?)["”]?(?: (?:outfit|look))?[.!?]?$/i);
   if(match&&match[2].trim())return {action:match[1]?"wear":"save",title:match[2].trim(),speaker:answer.characterId};
   // Untitled saves, as main understood them: "Add this to your wardrobe", "save this outfit".
-  if(/^(?:please\s+)?(?:(?:add|put|save) (?:this|that|it|this outfit|that outfit|this look|that look|what you(?:'|’)re wearing|your outfit) (?:to|in) (?:your|the) (?:wardrobe|closet)|(?:save|keep|remember) (?:this|that|your) (?:outfit|look))[.!]*$/i.test(line))
+  if(/^(?:please\s+)?(?:(?:add|put|save) (?:this|that|it|this outfit|that outfit|this look|that look|what you(?:'|’)re wearing|your outfit) (?:to|in) (?:your|the) (?:wardrobe|closet)|(?:save|keep|remember) (?:this|that|your) (?:outfit|look))[.!?]*$/i.test(line))
     return {action:"save",title:"",speaker:answer.characterId};
 }
 // A short title for an untitled save, from the outfit's own words.
@@ -73,10 +73,19 @@ export async function applyCommand(api,cmd,people,state,allowed){
   const card=await api.character(owner);
   const {closetPatch}=await import("./wardrobe.mjs");
   const {map}=closetPatch(card,id);
-  if(cmd.action==="save"&&!cmd.title){
-    const same=Object.entries(map).find(([k,v])=>/^o[a-z0-9]+$/i.test(k)&&normalize(v?.outfit)===normalize(state.outfits?.[id]));
-    if(same)return {...state,outfitKeys:{...state.outfitKeys,[id]:same[0]}};
-    cmd={...cmd,title:outfitTitle(state.outfits?.[id])};
+  if(cmd.action==="save"&&ordinary(state.outfits?.[id])){
+    const same=Object.entries(map).find(([k,v])=>/^o[a-z0-9]+$/i.test(k)&&normalize(v?.outfit)===normalize(state.outfits[id]));
+    if(same?.[1].auto===true){
+      const [key,item]=same,title=cmd.title||item.title||outfitTitle(item.outfit);
+      if(Object.entries(map).some(([k,v])=>k!==key&&normalize(v?.title)===normalize(title))||!await allowed())return state;
+      // Promote in place so attached photos, votes and learning stay with the outfit.
+      await api.request("/api/characters/"+enc(owner),"PATCH",closetPatch(card,id,{[key]:{auto:false,title}}).body);
+      const saved=closetPatch(await api.character(owner),id).map[key];
+      if(saved?.auto!==false||saved.title!==title||saved.outfit!==item.outfit)throw Error("Wardrobe save unconfirmed");
+      return {...state,outfitKeys:{...state.outfitKeys,[id]:key}};
+    }
+    if(same&&!cmd.title)return {...state,outfitKeys:{...state.outfitKeys,[id]:same[0]}};
+    if(!cmd.title)cmd={...cmd,title:outfitTitle(state.outfits[id])};
   }
   const matches=Object.entries(map).filter(([k,v])=>/^o[a-z0-9]+$/i.test(k)&&normalize(v?.title)===normalize(cmd.title));
   let key,item;
@@ -91,6 +100,23 @@ export async function applyCommand(api,cmd,people,state,allowed){
   }
   if(!ordinary(item?.outfit))return state;
   return {...state,outfits:{...state.outfits,[id]:item.outfit},outfitKeys:{...state.outfitKeys,[id]:key}};
+}
+// Collect only fresh writer observations. Never evict another outfit to make
+// room: even temporary entries can hold rated photos or a learned description.
+export async function collectOutfits(api,people,before,next,observed,allowed){
+  const {closetPatch}=await import("./wardrobe.mjs");
+  for(const {id,owner,group} of people){
+    const outfit=next.outfits?.[id];
+    if(group||!ordinary(outfit)||next.outfitKeys?.[id]||observed?.[id]!==outfit||
+      normalize(before.outfits?.[id])===normalize(outfit)||/^(?:nothing|nude|naked|bare|undressed|unknown|unchanged|none)\b/i.test(outfit))continue;
+    const host=owner||id,card=await api.character(host),{map}=closetPatch(card,id);
+    const entries=Object.values(map).filter(Boolean);
+    const key="o"+jobKey("collected",id,normalize(outfit)).slice(0,16);
+    if(entries.length>=100||entries.filter(x=>x.auto===true).length>=15||Object.hasOwn(map,key)||
+      entries.some(x=>normalize(x.outfit)===normalize(outfit)))continue;
+    if(!await allowed(id,outfit))return;
+    await api.request("/api/characters/"+enc(host),"PATCH",closetPatch(card,id,{[key]:{outfit,auto:true,at:Date.now()}}).body);
+  }
 }
 export async function discover(api,config,chat,people,turns,proposals,allowed){
   if(config.autoFriends==="off"||!Array.isArray(proposals))return;

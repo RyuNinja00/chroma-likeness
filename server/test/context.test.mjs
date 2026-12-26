@@ -358,3 +358,96 @@ test("a suggested prompt retry records the model and consumes a second image res
   assert.equal(ledger.usage().image,2);
   assert.equal(Object.values(ledger.state.jobs)[0].imageRecovery,"suggested prompt → suggested-editor");
 }));
+
+test("temporary collection is optional, reuses the memory check and never posts",async()=>{
+ for(const on of [false,true]){
+  await fixture(async({worker,s,api,deliveries,providers,ledger})=>{
+    s.config.serverMemory="on";
+    if(on)s.config.serverCollect="on";
+    const map={};
+    api.character=async()=>({id:"p",data:{extensions:{chromaLikenessCloset:map}}});
+    api.request=async(_,method,body)=>{
+      assert.equal(method,"PATCH");
+      Object.assign(map,body.data.extensions.chromaLikenessCloset);
+    };
+    providers.plan=async()=>({picture:false,updates:{outfits:{p:"Green linen jacket"}}});
+    await worker.tick();
+    assert.equal(Object.keys(map).length,on?1:0);
+    if(on)assert.equal(Object.values(map)[0].auto,true);
+    assert.equal(deliveries.length,0);
+    assert.deepEqual(ledger.usage(),{claims:1,text:1,image:0});
+  });
+ }
+});
+
+test("collecting an outfit preserves the closet and respects capacity, pause and validation",async()=>{
+ const {collectOutfits}=await import("../context.mjs");
+ const map={o1:{title:"Winter",outfit:"Wool coat",votes:{yes:1}}};
+ const api={character:async()=>({id:"p",data:{extensions:{chromaLikenessCloset:map}}}),
+   request:async(_,method,body)=>Object.assign(map,body.data.extensions.chromaLikenessCloset)};
+ const add=(outfit,allowed=enabled)=>collectOutfits(api,[person],{},{outfits:{p:outfit}},{p:outfit},allowed);
+ await add("wool  coat");await add("Unknown");await add("blue suit",async()=>false);
+ assert.equal(Object.keys(map).length,1);
+ for(let i=0;i<18;i++)await add("Coat number "+i);
+ assert.equal(Object.keys(map).length,16);
+ assert.equal(map.o1.votes.yes,1);
+ assert.equal(Object.values(map)[1].outfit,"Coat number 0");
+});
+
+test("a polite wardrobe command promotes a temporary entry in place with its pictures and votes",async()=>{
+ const map={o1:{auto:true,outfit:"Wool coat",pictures:["saved.png"],votes:{a:1}}};
+ const api={character:async()=>({id:"p",data:{extensions:{chromaLikenessCloset:map}}}),
+  request:async(_,method,body)=>Object.assign(map.o1,body.data.extensions.chromaLikenessCloset.o1)};
+ const cmd=wardrobeCommand([user("Could you please save this outfit as Winter?"),reply]);
+ const saved=await applyCommand(api,cmd,[person],{outfits:{p:"Wool coat"}},enabled);
+ assert.equal(saved.outfitKeys.p,"o1");
+ assert.deepEqual(map.o1,{title:"Winter",outfit:"Wool coat",auto:false,pictures:["saved.png"],votes:{a:1}});
+ assert.equal(wardrobeCommand([user("Would you please wear your Winter outfit?"),reply]).title,"Winter");
+ assert.equal(wardrobeCommand([user("Could you please not wear Winter?"),reply]),undefined);
+});
+
+test("automatic sets before the first heart use frame one, then More uses the last delivery",()=>fixture(async({worker,api,providers,rows,s,ledger})=>{
+ rows[0]=user("Send me three photos");s.config.serverSets="on";
+ let next=0;
+ const reads=[],refs=[];
+ api.upload=async()=>({id:"g",url:"/api/gallery/file/chat/"+(++next)+".png"});
+ api.response=async path=>{reads.push(path);return new Response("photo",{headers:{"content-type":"image/png"}});};
+ providers.validate=()=>({edit:"editor"});providers.plan=async()=>({characterId:"p",prompt:"Pier"});
+ providers.image=async(_,p,person)=>{refs.push(person.refs.length);return {blob:new Blob(["image"]),model:"mock"};};
+ await worker.tick();await worker.tick();await worker.tick();
+ rows.push({...user("More!"),id:"u2",createdAt:new Date(3000).toISOString()},{...reply,id:"m2",createdAt:new Date(4000).toISOString()});
+ await worker.tick();
+ assert.deepEqual(refs,[0,1,1,1]);
+ assert.deepEqual(reads,["1","1","3"].map(i=>"/api/gallery/file/chat/"+i+".png"));
+ assert.deepEqual(ledger.usage(),{claims:4,text:4,image:4});
+ assert.ok(Object.values(ledger.state.jobs).every(job=>!job.solo));
+}));
+
+test("follow-ups reject other chats, changed identities and incomplete deliveries as references",async()=>{
+ for(const change of [{chat:"other"},{referencePerson:"other"},{status:"gallery-only"},{galleryUrl:"/api/gallery/file/other/1.png"}]){
+  await fixture(async({worker,api,providers,rows,s,ledger})=>{
+   s["nativeFrame/chat"]={job:"prior",cast:["p"],scene:"Pier"};
+   ledger.state.jobs.prior={status:"done",chat:"chat",referencePerson:"p",galleryUrl:"/api/gallery/file/chat/1.png",...change};
+   rows[0]=user("More!");
+   let reads=0;
+   api.response=async()=>{reads++;};
+   providers.validate=()=>({edit:"editor"});providers.plan=async()=>({characterId:"p",prompt:"Pier"});
+   await worker.tick();assert.equal(reads,0);
+  });
+ }
+});
+
+test("daily photo selects a hearted primary and runs only once in the morning slot",async t=>{
+ t.mock.timers.enable({apis:["Date"],now:new Date(2026,11,26,8,45).getTime()});
+ await fixture(async({worker,chat,s,rows,providers,deliveries})=>{
+  rows.length=0;s.config.daily="on";chat.characterIds.push("q");
+  worker.api.character=async id=>({id});
+  providers.profile=card=>({id:card.id,name:"Pat",refs:card.id==="q"?["ref"]:[]});
+  const selected=[];
+  providers.plan=async(_,turns,people,mode,daily)=>{
+    selected.push([people.map(p=>p.id),daily]);return {characterId:"q",prompt:"At breakfast"};
+  };
+  await worker.tick();await worker.tick();
+  assert.deepEqual(selected,[[["q"],"2026-12-26/morning"]]);assert.equal(deliveries.length,1);
+ });
+});

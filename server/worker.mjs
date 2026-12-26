@@ -1,11 +1,12 @@
+import {writerTool,validTool,runWriterTool} from "./writer-tools.mjs";
 import {rememberOutfits,outfitChanged} from "./character-memory.mjs";
 import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
 import {request as photoIntent,continuation,syncScene,linkedScene} from "./continuity.mjs";
-import {tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,discover,prepareLooks,rememberLooks} from "./context.mjs";
+import {tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,collectOutfits,discover,prepareLooks,rememberLooks} from "./context.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse, variantSource, hasHandyTag } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
-import { visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest, WriterTruncation } from "./providers.mjs";
+import { boundedBody, visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest, WriterTruncation } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import {everyReply} from "./photo-checks.mjs";
@@ -95,7 +96,10 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
        req.revision!==revision || result?.id===req.id)continue;
     if(req.receipt===true&&typeof req.status==="string"){requests.push({chat,req,receipt:true});continue;}
     const kind=req.kind||"context";
-    if(kind==="context"||kind==="variation"){
+    if(req.textOnly===true&&!writerTool(kind))continue;
+    if(writerTool(kind)){
+      if(!validTool(req))continue;
+    }else if(kind==="context"||kind==="variation"){
       if(typeof req.replyId!=="string"||!req.replyId||req.replyId.length>512)continue;
     }else if(kind==="retry"){
       if(req.confirm!==true||!Array.isArray(req.characterIds)||req.characterIds.length!==1||
@@ -219,7 +223,7 @@ export class Worker {
     const r=await this.api.response(url.split("?")[0]);
     const type=(r.headers.get("content-type")||"").split(";")[0];
     if(!/^image\/(png|jpeg|webp)$/.test(type))return null;
-    const bytes=Buffer.from(await r.arrayBuffer());
+    const bytes=await boundedBody(r,8*1024*1024);
     if(!bytes.length||bytes.length>8*1024*1024)return null;
     return "data:"+type+";base64,"+bytes.toString("base64");
   }
@@ -233,7 +237,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,photoSets:2,diagnostics:1,sceneFollow:1,cardVision:1,characterMemory:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,photoSets:2,diagnostics:1,writerTools:1,sceneFollow:1,cardVision:1,characterMemory:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -276,7 +280,7 @@ export class Worker {
       if(!eligible(chat))return false;
       if(c.scope==="all"||c.chatIds?.includes(chat.id))return true;
       const r=s["serverManual/"+chat.id];
-      return r?.once===true&&["context","scene","variation","set"].includes(r.kind);
+      return r?.once===true&&(writerTool(r.kind)||["context","scene","variation","set"].includes(r.kind));
     });
     if(!this.lastWasLearning&&Object.keys(s).some(k=>k.startsWith("serverLikeness/"))){
       const {processLikeness}=await import("./likeness-learning.mjs");
@@ -301,7 +305,7 @@ export class Worker {
     if(!manual){this.lastChatId=chat.id;const t=activityOf(chat);if(t!==null)this.chatSeen.set(chat.id,t);}
     const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
     const linked=linkedScene(chats,chat,s);
-    if(linked){
+    if(linked&&!writerTool(manual?.req.kind)){
       await syncScene(this.api,ext,s,chats,linked,this.ledger,active);
       if(!manual && linked.id===chat.id && parse(chat.metadata)?.sceneStatus==="concluded"){
         await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
@@ -320,22 +324,26 @@ export class Worker {
     const planningSet=isSet&&!legacySet&&!setPlan;
     const plannedFrame=isSet&&setPlan?.status==="done"&&setIndex>=0?setPlan.shots?.[setIndex]:null;
     const previousSetFailure=setPlan&&setPlan.status!=="done"?setPlanId:setIds.find(id=>this.ledger.state.jobs[id]&&this.ledger.state.jobs[id].status!=="done");
-    const finishManual=async(status)=>{
+    const finishManual=async(status,writer)=>{
       if(manual){
         const fresh=await this.api.storage(ext), key="serverManual/"+chat.id;
         if(fresh[key]?.id!==manual.req.id||fresh[key]?.revision!==manual.req.revision)return;
+        if(writer&&(fresh.serverRuntime?.revision!==c.revision||!fresh.serverRuntime.enabled||fresh.serverRuntime.paused||fresh["serverManualCancel/"+chat.id]?.id===manual.req.id)){
+          writer=undefined;status="cancelled";
+        }
         // Keep a small receipt, not the submitted scene, after completion.
         const job=retry&&this.ledger.state.jobs[retryId];
         const candidate=job?.status==="done"&&job.galleryId&&job.galleryUrl?{
           ["serverPortrait/"+chat.id]:{id:manual.req.id,person:job.person,anchorRevision:job.previousRevision,
             galleryId:job.galleryId,path:job.galleryUrl}
         }:{};
-        await this.api.patch(ext,{...candidate,[key]:{id:manual.req.id,kind:manual.req.kind||"context",revision:manual.req.revision,at:manual.req.at,receipt:true,status},["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now()}});
+        await this.api.patch(ext,{...candidate,[key]:{id:manual.req.id,kind:manual.req.kind||"context",revision:manual.req.revision,at:manual.req.at,receipt:true,status},["serverManualResult/"+chat.id]:{id:manual.req.id,status,at:Date.now(),...(writer?{writer}:{})}});
       }
     };
     if(manual?.receipt){await finishManual(manual.req.status);return;}
     if(manual?.cancelled){await finishManual("cancelled");return;}
     if(manual?.expired){await finishManual("expired");return;}
+    if(writerTool(manual?.req.kind))return runWriterTool(this,ext,s,c,cfg,manual,finishManual);
     if(isSet&&previousSetFailure){const job=this.ledger.state.jobs[previousSetFailure];await finishManual("set stopped: "+(job.status==="skipped"&&job.stage||job.status));return;}
     if(isSet&&setPlan?.status==="done"&&setIndex>=0&&!plannedFrame){await finishManual("set stopped: planned frame missing");return;}
     if(isSet&&setIndex<0){await finishManual("set complete");return;}
@@ -479,7 +487,10 @@ export class Worker {
           available.push(person);
         }else available.push(...profiles(card,this.providers.profile,s["state/"+chat.id]?.outfitKeys||{},editorId(cfg)));
       }
-      const people=direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
+      const dailyPhoto=!manual&&!reply&&daily;
+      const primary=dailyPhoto&&available.filter(p=>!p.owner&&!p.group);
+      const people=dailyPhoto?[primary.find(p=>p.refs?.length)||primary[0]]:
+        direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
       const spicy=cfg.imageProvider==="spicyapi"&&spicyEditProfile(cfg.edit);
       if(spicy&&direct&&people.length>1&&people.some(person=>person.refs?.length)&&
@@ -553,6 +564,14 @@ export class Worker {
         expectedWear=rememberOutfits(before,next);
         if(JSON.stringify(before)!==JSON.stringify(expectedWear))patch[stateKey]=expectedWear;
         if(Object.keys(patch).length)await this.api.patch(ext,patch);
+        if(s.config.serverCollect==="on"&&updates.outfits){
+          try{
+            await collectOutfits(this.api,people,before,expectedWear,updates.outfits,async(person,outfit)=>{
+              const now=await this.control(ext,c.revision);
+              return now?.config?.serverCollect==="on"&&!now.serverRuntime.paused&&now[stateKey]?.outfits?.[person]===outfit;
+            });
+          }catch{console.warn("Closet collection unconfirmed for job",id.slice(0,12));}
+        }
         await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
       }
       if(planningSet&&p?.set){
@@ -593,12 +612,19 @@ export class Worker {
           p.prompt+=" Continue from the "+(cast[0].refs.length>1?"last ":"")+"reference photo: the same place, light and outfit, one step bolder, in a new pose and framing.";
         }
       }
-      // As on main: without a heart, the set's first photo is the reference for the rest,
-      // so every frame shows the same person, place and outfit.
-      if(plannedFrame&&setIndex>0&&cast.length===1&&!cast[0].refs?.length&&(cfg.edit||cfg.imageProvider==="comfyui")){
-        const first=await this.frameReference(this.ledger.state.jobs[setIds[0]]?.galleryUrl).catch(()=>null);
+      // A manual or automatic set can reuse its first delivered frame before
+      // the user has saved a heart. A separate "More!" uses the most recent
+      // verified delivery. Never trust a URL supplied by chat or shared state.
+      const referenceJob=plannedFrame&&setIndex>0?setIds[0]:
+        more?jobKey("reply",chat.id,reply.id):intent.follow?previous.job:null;
+      const source=referenceJob&&this.ledger.state.jobs[referenceJob];
+      if(source?.status==="done"&&source.chat===chat.id&&(source.referencePerson===pictured[0]||
+         (!source.referencePerson&&plannedFrame&&setPlan.shots[0].characterId===pictured[0]&&(setPlan.shots[0].characterIds?.length||1)===1))&&cast.length===1&&
+         !cast[0].refs?.length&&(cfg.edit||cfg.imageProvider==="comfyui")&&
+         source.galleryUrl?.startsWith("/api/gallery/file/"+chat.id+"/")&&!/\.\.|[%?#\\]/.test(source.galleryUrl)){
+        const first=await this.frameReference(source.galleryUrl).catch(()=>null);
         if(first){
-          cast[0]={...cast[0],refs:[first]};
+          cast[0]={...cast[0],refs:[first]};followed=true;
           p.prompt+=" Continue from the reference photo: the same person, place, light and outfit, in a new pose and framing.";
           await this.ledger.mark(id,"planning",{frameReference:true});
         }
@@ -675,7 +701,7 @@ export class Worker {
       const feedback=solo?{solo:cast[0].id,editor:editorId(cfg),
         angles:cast[0].refs.slice(1,Math.min(3,spicy?.refs??3)).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
         imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
-      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...feedback,...(typeof result.cost==="number"?{cost:result.cost}:{})});
+      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...(cast.length===1?{referencePerson:cast[0].id}:{}),...feedback,...(typeof result.cost==="number"?{cost:result.cost}:{})});
       if(!await allowed()||((series||intent.follow)&&!await sourceCurrent())){await this.ledger.mark(id,"gallery-only");return;}
       if(retry){
         // Gallery only. Never advance a cursor, update a wardrobe or post to chat.

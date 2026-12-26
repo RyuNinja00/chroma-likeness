@@ -4,9 +4,29 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
-## Test worker 0.13.5
+## Test worker 0.14.0
 
-For direct Unraid installations, keep client server.40. Pause jobs, wait for the worker to drain and back up the existing appdata. Use the [integration branch](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test) for this build. In the clone command under step 2, replace `--branch main` with `--branch feature/picture-test`. Keep the same appdata path and press Enter to retain saved values. Verify version **0.13.5**, scope and budgets in Docker companion before resuming. The regular release instructions below still install 0.13.2.
+For an existing **direct** installation, pause jobs and wait for the drained confirmation. Back up Marinara. In the Unraid terminal, run the following block. It checks for the existing installation, makes a private backup of worker appdata beside the current directory and starts the installer. Press Enter at the prompts to keep saved values. Keep the backup private because it can contain provider keys.
+
+```bash
+(
+  set -e
+  umask 077
+  home=$(docker inspect -f '{{index .Config.Labels "chroma.unraid.home"}}' chroma-likeness)
+  [[ "$home" == /* && -f "$home/.chroma-unraid" ]] || {
+    echo "Existing direct Chroma installation not found."
+    exit 1
+  }
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  git clone --depth 1 --branch feature/picture-test https://github.com/RyuNinja00/chroma-likeness.git "$work/chroma"
+  tar -czf "${home}-backup-$(date +%Y%m%d-%H%M%S).tar.gz" -C "$home" .
+  CHROMA_HOME="$home" bash "$work/chroma/scripts/install-unraid.sh"
+  docker exec chroma-likeness node -p "require('./package.json').version"
+)
+```
+
+Check for **0.14.0**. Under **Marinara → Settings → Addons → Personal Extensions** replace Chroma Likeness with [Chroma-Likeness-Marinara-4.5.1-server.41.zip](../releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip). Approve the replacement and reload each open Marinara tab. Verify monitoring scope, model selections and budgets before resuming. See [Docker writer controls](README.md#docker-writer-controls). The standard installation instructions below still target the main release.
 
 The default [automatic photo checks](README.md#automatic-photo-checks) recognize indirect requests and use your existing initiative and story settings. For broader coverage, `docker exec chroma-likeness node photo-checks.mjs every-reply` allows a paid writer check on each eligible reply across monitored chats. Each extra check can use one daily job even without a photo. Use `status` to inspect or `cues` to restore the default.
 

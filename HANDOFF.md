@@ -1,10 +1,18 @@
 # Chroma Likeness handoff
 
-Updated December 26, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.5** (integration build)
+Updated December 26, 2026 · [Client 4.5.1-server.41](releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip) · Native Docker worker **0.14.0** (integration build)
 
 ## Where to resume
 
-Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Keep client server.40.
+Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Use server.41 for the new controls.
+
+## Docker writer controls and continuity in 0.14.0
+
+See the [migration review](server/MAIN-COMPARISON.md#docker-controls-and-wardrobe-review) and [installation steps](server/UNRAID.md#test-worker-0140). Keep main unchanged pending approval.
+
+- Client server.41 queues preview, draft and outfit suggestions through the manual queue with an explicit text-only marker. The worker returns a bounded suggestion in the latest manual result for the selected chat. The result never enters the automatic cursor, image or learning paths. The UI checks the active chat and selection before applying edits.
+- The optional collector retains up to 15 temporary outfits without evicting existing records. A save command promotes a matching temporary item in place. Automatic solo sets can reuse their first frame before a heart exists. Follow-ups verify the prior delivery in the ledger. Scheduled photos identify the slot and select a primary character.
+- Verify using Docker-only keys on staging. Check that preview and draft spend at most one writer call each and no image calls. Switch chats before applying a draft, try the empty-closet flow, and confirm a kept outfit retains its history. In a test Conversation with sets enabled, check visual continuity across three frames. No live provider, UI or Unraid testing has been performed here.
 
 ## Automatic photo detection in worker 0.13.5
 
@@ -59,9 +67,9 @@ Both worker downloads were built from commit `29a2e6c`. For a later release, reg
 
 ## Upgrade and verification
 
-1. **Browser only** · Keep server.40. For an older client, replace it with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
-2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Keep server.40 or update an older client as above. Update the existing worker using [Unraid](server/UNRAID.md#upgrading-picture-controls) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
-3. **Before resuming** · Confirm the client version in the Activity log and worker 0.13.2 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
+1. **Browser only** · Existing server.40 remains usable. For an older client, replace it with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
+2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Replace the existing client with server.41 and approve it. Update the existing worker using [Unraid](server/UNRAID.md#test-worker-0140) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
+3. **Before resuming** · Confirm the client version in the Activity log and worker 0.14.0 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
 
 **Earlier checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).
 

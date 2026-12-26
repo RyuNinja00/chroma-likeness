@@ -476,7 +476,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     options.stateOnly?"State update only. Always return picture false.":"",
     options.caption?"Include text, one brief in-character line accompanying a photo.":"",
     options.frame?"Describe only photo "+options.frame.index+" of "+options.frame.total+" in the requested sequence. Return one standalone prompt for this frame, never a collage or a list.":"",
-    options.previousPhoto?"Keep the cast, setting and wardrobe consistent with the previous frame. Vary camera angle and pose.":""
+    options.previousPhoto?"The user requested a new frame. Keep the cast, setting and wardrobe consistent with the previous frame. Vary camera angle and pose.":""
   ].join(" ");
   state=wardrobeState(state,people);
   const hasRefs=people.some(p=>p.refs?.length);
@@ -504,7 +504,10 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   // needs room for several complete descriptions in the same object.
   const reasoning=reasoningWriter(cfg.writer);
   const limit=reasoning?8192:4096+(set?1024*(set.count-1):0);
-  const system=insist=>[
+  const system=insist=>options.tool==="outfit"?
+    'Suggest a different wearable outfit for the one named adult character. Use recent visible dialogue, the current outfit, location and weather. Return only JSON {"outfit":"clothing description under 300 characters"}. No scene, identity details or commentary.':[
+    daily?"This is the scheduled "+(daily.endsWith("/morning")?"good-morning photo while waking up or getting ready":"good-night photo while getting ready for bed")+". Use the supplied character and current setting. No chat request is needed.":"",
+    options.tool==="draft"?"Draft an editable photo of the selected cast based on the latest visible chat moment. No in-chat photo request is needed.":"",
     "You decide whether the latest chat moment becomes a picture and write its prompt for an adults-only app about invented adult characters.",
     set?setRule:"Return JSON only: {picture:boolean, characterId:string, characterIds?:string[], prompt:string, framing?:portrait|landscape|square, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}, reason?:string}. When picture is false, give the reason in a few words.",
     "A request for a photo, someone offering or sending one now, or an active character posing for a natural shared photo are cues. A passing mention, a postponed or declined photo, or a request already fulfilled is not.",
@@ -513,7 +516,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     photoTaken?"A photo is being taken, sent or asked for in the latest exchange: picture what that camera captures, unless it clearly shows nobody among the supplied characters.":"",
     insist||manual&&!options.stateOnly?"The user asked for this picture: you must choose who is visible and describe it. Return picture:false only if it would show a minor or nobody among the supplied characters.":photoTaken?"":"If no photo fits the moment, return picture:false.",
     "Choose only supplied character IDs; at most two pictured people. Name each visible person with their current pose, clothes and surroundings, consistent with the latest scene. Use an existing wardrobe key only when the scene clearly uses that exact saved outfit; never invent a key.",
-    direct?"For a requested scene, use only the selected cast and picture the requested scene as asked; never change its subject.":"",
+    direct&&options.tool!=="draft"?"For a requested scene, use only the selected cast and picture the requested scene as asked; never change its subject.":"",
     "Every person pictured is an adult: never change a character's stated age, never describe anyone as a child or teenager, and return picture:false if the moment involves a minor. For uncertain identity, an unknown subject or a larger group, return picture:false.",
     "Describe the visible scene in positive terms. Do not repeat these rules or append disclaimers or negative prompts to the description.",
     "Return one compact JSON object. Omit unchanged optional fields and explanations. Keep each prompt under "+(editor?.scene||1200)+" characters and finish the JSON.",
@@ -540,7 +543,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     let decision;
     try{decision=JSON.parse(writerText(choice?.message?.content));}
     catch{if(!atLimit)throw new Error("Invalid writer response");}
-    if(atLimit&&(typeof decision?.picture!=="boolean"||
+    if(atLimit&&(options.tool==="outfit"?typeof decision?.outfit!=="string":typeof decision?.picture!=="boolean"||
         (decision.picture&&set&&(!Array.isArray(decision.shots)||decision.shots.length!==set.count)))){
       throw new WriterTruncation(limit,data?.usage,options.frame);
     }
@@ -548,12 +551,16 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   };
   const first=await read(await ask(false));
   let p=first.decision;
+  if(options.tool==="outfit"){
+    if(!ordinaryOutfit(p?.outfit)||p.outfit.length>300)throw Error("Invalid outfit suggestion");
+    return {outfit:p.outfit.trim()};
+  }
   // As on main: a photo was asked for or taken in the story, but the writer pictured
   // nobody. Ask once more, insisting. Manual requests already insist the first time.
   // The retry is a separate provider attempt: the worker reserves and records it,
   // and refuses it when the text allowance is spent or the jobs were paused.
   let retryRefused=false;
-  if(p?.picture===false&&!first.atLimit&&options.asked&&!manual&&!options.stateOnly){
+  if(p?.picture===false&&!options.tool&&!first.atLimit&&options.asked&&!manual&&!options.stateOnly){
     if(await options.onRetry?.()===false)retryRefused=true;
     else p=(await read(await ask(true))).decision;
   }

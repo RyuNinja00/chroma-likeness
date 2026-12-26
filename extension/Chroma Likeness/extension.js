@@ -177,7 +177,7 @@ function recordWorkerJobs(status) {
       || !Number.isSafeInteger(j.at) || j.at<=0 || j.at>8640000000000000)continue;
     const key=j.id+"/"+j.status;
     if(workerEvents.has(key))continue;
-    const kind=["reply","manual","scene","daily","retry","auto-frame","set-frame","set-plan","diagnostic","append","regenerate","replace","heart-description","outfit-learning","likeness-learning"].includes(j.kind)?j.kind:"job";
+    const kind=["reply","manual","draft","preview","outfit","scene","daily","retry","auto-frame","set-frame","set-plan","diagnostic","append","regenerate","replace","heart-description","outfit-learning","likeness-learning"].includes(j.kind)?j.kind:"job";
     const stage=workerStages.has(j.stage)?j.stage:j.status==="skipped"?"reason unavailable":"";
     const http=Number.isInteger(j.httpStatus)&&j.httpStatus>=100&&j.httpStatus<=599?" · HTTP "+j.httpStatus:"";
     // The writer’s own few words on why it declined (worker 0.6.2+), shown as plain text.
@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.40";
+const manifestVersion = "4.5.1-server.41";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2374,7 +2374,7 @@ function showPhotoActivity(shared){
   const now=Date.now(),a=status.photoActivity;
   const here=a?.chat===id&&a.revision===c.revision&&Number.isFinite(a.at);
   const request=shared["serverManual/"+id],result=shared["serverManualResult/"+id];
-  const queued=request?.revision===c.revision&&!request.receipt&&request.id!==result?.id&&now-request.at<30000;
+  const queued=!request?.textOnly&&request?.revision===c.revision&&!request.receipt&&request.id!==result?.id&&now-request.at<30000;
   if(here){
     const phase=a.phase;
     const text={planning:"📷 Planning the photo…",generating:"📷 Taking a photo…",posting:a.kind==="retry"?"📷 Saving the portrait…":"📷 Posting the photo…"}[phase];
@@ -3717,6 +3717,7 @@ const jobLabels = {
   "cancelled-after-generation":"Cancelled after rendering", "gallery-only":"In gallery", "needs-review":"Needs review",
 };
 const jobKinds = {
+  draft:"Scene draft", preview:"Photo preview", outfit:"Outfit suggestion",
   reply:"Reply", manual:"Manual photo", scene:"Scene", daily:"Daily photo", retry:"First portrait",
   "auto-frame":"Next frame", "set-frame":"Set photo", "set-plan":"Set plan", diagnostic:"Test",
   append:"Extra photo", regenerate:"Alternative", replace:"Replacement", "heart-description":"Heart description",
@@ -4459,6 +4460,8 @@ options(serverMemorySelect, [
   ["off", "Photo checks, tracker updates and wardrobe commands only"],
   ["on", "Analyze each eligible reply (uses extra writer calls and daily jobs)"],
 ]);
+const collectSelect=label(settings,"Server · collect outfits from chat",node("select"));
+options(collectSelect,[["off","Only save when asked"],["on","Collect up to 15 temporary outfits per character card"]]);
 const autoFriendsSelect = label(settings, "Other characters in a chat", node("select"));
 options(autoFriendsSelect, [
   ["on", "Find them automatically and give each their own heart and wardrobe"],
@@ -4750,6 +4753,7 @@ function fillForm() {
   serverSetsSelect.value = config.serverSets || "off";
   serverReturnSelect.value = config.serverReturn || "off";
   serverMemorySelect.value = config.serverMemory || "off";
+  collectSelect.value = config.serverCollect || "off";
   autoFriendsSelect.value = config.autoFriends || "on";
   appearanceModeSelect.value = config.appearanceMode || "card";
   initiativeSelect.value = config.initiative || "off";
@@ -4803,6 +4807,7 @@ button(controls, "Save settings", async () => {
     ageGuard: ageGuardSelect.value,
     ageMode: ageModeSelect.value,
     serverMemory: serverMemorySelect.value,
+    serverCollect: collectSelect.value,
     serverSets: serverSetsSelect.value,
     serverReturn: serverReturnSelect.value,
     autoFriends: autoFriendsSelect.value,
@@ -5253,7 +5258,7 @@ async function autoWatch() {
   note("Contextual photos are on in whichever chat is open. Switch them off under Contextual chat photos.");
 }
 smart.append(node("small","Checks each new character reply in one chat with your writing model. A selected scene costs one additional image call. This replaces automatic native follow-up edits for the watched chat."));
-function picturePermission(shared,id){
+function picturePermission(shared,id,textOnly=false){
   const c=shared?.serverRuntime;
   if(!c?.enabled||c.protocol!=="native-v1"||shared.serverWorkerStatus?.pictureActions!==1)
     throw Error("Enable server monitoring and refresh the Docker worker (0.6.0 or later).");
@@ -5262,7 +5267,7 @@ function picturePermission(shared,id){
   if(old?.revision===c.revision&&!old.receipt&&result?.id!==old.id&&Date.now()-old.at<1800000)
     throw Error("A request for this chat is already queued.");
   const once=c.scope!=="all"&&!c.chatIds?.includes(id);
-  if(once&&!window.confirm("This chat is outside automatic monitoring. Allow one paid picture request here without changing monitoring?"))return null;
+  if(once&&!window.confirm(textOnly?"Allow one paid writer check outside monitoring? No photo will be generated.":"This chat is outside automatic monitoring. Allow one paid picture request here without changing monitoring?"))return null;
   return {once,revision:c.revision};
 }
 function checkPhotoReply(m){
@@ -5340,6 +5345,7 @@ const choosePicture=button(smart,"Regenerate or replace a picture…",async()=>{
 choosePicture.hidden=true;
 smart.append(pictureTools);
 button(smart,"Preview who would be pictured (1 text call)",async()=>{
+  if(await queueWriterTool("preview"))return;
   if (!textKey() || !chatId) throw Error("Select a chat and save your text provider key first.");
   const turns = await recentTurns(chatId);
   const state = await sceneState(chatId);
@@ -6049,13 +6055,15 @@ button(closetControls, "Wear it", async () => {
   note("Wearing: " + item.outfit + ". The next draft, set or contextual photo starts from it.");
 });
 button(closetControls, "Surprise me", async () => {
-  const id = characterSelect.value, c = cards.find((x) => x.id === id);
-  if (!chatId || !c) throw Error("Select a chat and character first.");
-  const state = await sceneState(chatId);
+  const chat=chatId, id = characterSelect.value, c = cards.find((x) => x.id === id);
+  if (!chat || !c) throw Error("Select a chat and character first.");
+  const state = await sceneState(chat);
   const items = (await readCloset(id)).filter((i) => normOutfit(i.outfit) !== normOutfit(state.outfits?.[id]));
+  if(chatId!==chat||characterSelect.value!==id)throw Error("Selection changed. Try again.");
   const pick = items.length ? items[Math.floor(Math.random() * items.length)] : null;
   let outfit = pick?.outfit || "";
   if (!outfit) {
+    if(await queueWriterTool("outfit",[id]))return;
     const json = replyJson(await chatCompletion({ model: modelFor("writer"), max_tokens: 500, messages: [
       { role: "system", content: 'Invent one outfit for ' + c.name + ' to wear next. Return JSON only: {"outfit":"<under 200 characters>"}. It should suit localTime and the recent chat. Tone: ' + heatRule(state.mood) },
       { role: "user", content: JSON.stringify({ localTime: localTime(), currentOutfit: state.outfits?.[id] || "", recentChat: await chatText(chatId).catch(() => "") }) },
@@ -6308,12 +6316,80 @@ async function chatText(id, limit = 6) {
     .map((m, i, all) => m.role + ": " + headTail(withoutSelfieNote(m.content), i >= all.length - 2 ? 6000 : 1800))
     .join("\n");
 }
+// Text results stay with the request until the next action in this chat.
+// Never populate a scene or change clothes just because a poll completed.
+const writerBoxes={preview:node("div"),draft:node("div"),outfit:node("div")};
+smart.append(writerBoxes.preview);
+create.append(writerBoxes.draft);
+closetControls.after(writerBoxes.outfit);
+for(const box of Object.values(writerBoxes))box.hidden=true;
+let shownWriter="";
+async function queueWriterTool(kind,characterIds=[]){
+  const id=chatId;
+  if(!serverStore||!id)return false;
+  const shared=await serverStore.get();
+  if(!shared?.serverRuntime?.enabled)return false;
+  if(shared.serverWorkerStatus?.writerTools!==1){
+    if(serverData?.serverWorkerStatus?.writerTools===1)throw Error("Refresh the Docker worker status first.");
+    return false; // Older workers retain their confirmed browser fallback.
+  }
+  const permission=picturePermission(shared,id,true);
+  if(!permission)return true;
+  if(kind==="outfit"&&!permission.once&&!window.confirm("No other saved outfit is available. Ask Docker to suggest one using one paid writer call?"))return true;
+  if(chatId!==id||characterIds.length&&characterIds[0]!==characterSelect.value||
+    kind==="draft"&&(characterIds[1]||"")!==companion.value)throw Error("Selection changed. Try again.");
+  const request={kind,characterIds,textOnly:true,...permission,id:uid(),at:Date.now()};
+  await serverStore.patch({["serverManual/"+id]:request});
+  showWriterTool({...shared,["serverManual/"+id]:request});
+  note("Docker "+kind+" queued. The result will appear by this button.");
+  return true;
+}
+function showWriterTool(shared){
+  const id=chatId,req=shared["serverManual/"+id],result=shared["serverManualResult/"+id];
+  const current=shared.serverRuntime?.enabled&&id&&req&&req.revision===shared.serverRuntime.revision&&Object.hasOwn(writerBoxes,req.kind);
+  const ready=current&&result?.id===req.id;
+  const key=current?JSON.stringify([id,req.id,ready?result.at:null]):"";
+  if(shownWriter===key)return;
+  shownWriter=key;
+  for(const box of Object.values(writerBoxes)){box.replaceChildren();box.hidden=true;}
+  if(!current)return;
+  const box=writerBoxes[req.kind];
+  box.hidden=false;
+  const data=ready&&result.writer;
+  if(!data||data.kind!==req.kind||typeof data.text!=="string"){
+    box.textContent="Docker "+req.kind+" · "+(ready?result.status:"queued");
+    return;
+  }
+  const names=Array.isArray(data.names)?data.names.join(" + "):"";
+  box.append(node("strong",names||"Suggested outfit"),node("p",data.text));
+  if(req.kind==="preview")return;
+  const apply=button(box,req.kind==="draft"?"Use draft in scene box":"Save and wear outfit",async()=>{
+    const fresh=await serverStore.get(),[person,other]=data.characterIds;
+    if(id!==chatId||person!==characterSelect.value||req.kind==="draft"&&(other||"")!==companion.value||
+      !fresh.serverRuntime?.enabled||fresh.serverRuntime.revision!==req.revision||
+      fresh["serverManual/"+id]?.id!==req.id||fresh["serverManualResult/"+id]?.id!==req.id)
+      throw Error("Select the original chat and characters or request a new suggestion.");
+    if(req.kind==="draft"){
+      if(prompt.value.trim()&&!window.confirm("Replace the current scene text with this draft?"))return;
+      prompt.value=data.text;draftShot="";draftFraming="";
+      note("Draft loaded. Edit the scene before you queue a picture.");
+    }else{
+      const saved=await addToCloset(person,data.text,false);
+      if(chatId!==id||characterSelect.value!==person)throw Error("Selection changed. Check the original closet.");
+      await wearOutfit(person,data.text,saved||null);
+      await paintCloset();
+      note("Outfit saved and worn.");
+    }
+    apply.disabled=true;
+  });
+}
 button(create, "Draft from recent chat (1 text call)", async () => {
   const c = cards.find((c) => c.id === characterSelect.value);
   if (!chatId || !c) throw Error("Select a chat and character first.");
   const key = sceneKey(c);
   const second=cards.find(x=>x.id===companion.value);
   const people = [c, second].filter(Boolean);
+  if(await queueWriterTool("draft",people.map(person=>person.id)))return;
   const previousScene=await store("settings","get",key);
   const turns = await chatText(chatId);
   if (!turns.trim()) throw Error("This chat has no recent text to draw from.");
@@ -7563,6 +7639,7 @@ async function selectChat(id) {
   if(chatId!==id){companion.value="";prompt.value="";draftShot="";draftFraming="";}
   if (chatId !== id) clearMemory();
   chatId = id;
+  showWriterTool(serverData||{});
   showPhotoRecovery(serverData);
   if (!id) showSceneMemory("",{},true);
   chatSelect.value = id;
@@ -8540,6 +8617,7 @@ async function serverModeGate() {
   if (panel.open && chatId && serverData["state/"+chatId]) showSceneMemory(chatId,serverData["state/"+chatId]);
   showDockerStatus(fresh);
   showDiagnostic(fresh);
+  showWriterTool(fresh);
   showPortrait(fresh);
   const control = fresh.serverRuntime || {}, status = fresh.serverWorkerStatus || {};
   showSavedScope(control);

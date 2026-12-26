@@ -199,3 +199,15 @@ test("Handy controls stay out of writer context and photo cues without changing 
   assert.equal(photoRequested([{...answer,content:"She takes a selfie. "+tag}]),true);
   assert.equal(answer.content,"She waves. "+tag+" See you soon.");
 });
+
+test("scheduled Conversation photos tell the writer which greeting to illustrate",async()=>{
+ for(const slot of ["morning","night"]){
+  const w=writer({picture:true,characterId:"p",prompt:"Pat in the kitchen"});
+  await plan(cfg,turns,people,"conversation","2026-12-26/"+slot,w.fetcher);
+  assert.match(w.system(0),new RegExp("scheduled good-"+slot+" photo"));
+  assert.equal(w.calls.length,1);
+ }
+ const w=writer({picture:false});
+ await plan(cfg,turns,people,"conversation",null,w.fetcher);
+ assert.doesNotMatch(w.system(0),/scheduled good-/);
+});

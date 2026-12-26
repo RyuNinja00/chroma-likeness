@@ -1,10 +1,12 @@
 # Chroma Likeness
 
-**[Download client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip)** · Browser mode or optional Docker worker **0.13.5** (integration build) · [Release notes and handoff](HANDOFF.md#where-to-resume)
+**[Download client 4.5.1-server.41](releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip)** · Browser mode or optional Docker worker **0.14.0** (integration build) · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
-**Conversation photos** · [Inspect a rejected photo prompt](server/README.md#inspect-a-rejected-photo-prompt) or [enable automatic sets of two to four photos](server/README.md#context-and-continuity). Worker 0.13.5 [recognizes indirect requests and offers optional checks on every eligible reply](server/README.md#automatic-photo-checks), [handles writer output limits](server/README.md#writer-response-truncated) and runs with the existing server.40 client. The [Unraid integration instructions](server/UNRAID.md#test-worker-0135) keep the current appdata.
+**[Docker writer controls](server/README.md#docker-writer-controls)** · Preview, Draft and Surprise me can use the Docker writer. This build adds optional closet collection and improves continuity before the first heart. [Review the migration audit](server/MAIN-COMPARISON.md#docker-controls-and-wardrobe-review).
 
-**Using Handy Adaptive?** Keep the server.40 client if it’s already installed. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2 or later. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
+**Conversation photos** · [Inspect a rejected photo prompt](server/README.md#inspect-a-rejected-photo-prompt) or [enable automatic sets of two to four photos](server/README.md#context-and-continuity). Worker 0.14.0 [recognizes indirect requests and offers optional checks on every eligible reply](server/README.md#automatic-photo-checks), [handles writer output limits](server/README.md#writer-response-truncated) and pairs with server.41. The [Unraid integration instructions](server/UNRAID.md#test-worker-0140) keep the current appdata.
+
+**Using Handy Adaptive?** Use server.41 for the new writer controls. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2 or later. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
 
 This build adapts image prompts to the selected model and recovers from more prompt-length and image-size errors. When a fallback editor only accepts one photo, two-person requests can continue with written descriptions. [Review retry behavior and billing considerations](HANDOFF.md#prompt-recovery-in-server40-and-worker-0131).
 
@@ -40,7 +42,7 @@ The features below describe browser mode. In server mode, Docker handles automat
 
 Use the current build for character memory, scene memory and Docker controls. The [standalone 4.6.0 ZIP](releases/Chroma-Likeness-Marinara-4.6.0.zip) includes photo search for users who prefer the earlier browser-only client. Choose one ZIP and replace your existing copy.
 
-1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
+1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
 2. Approve it. Marinara asks again after every change to the extension.
 3. Reload the browser tab. The Marinara server doesn't need restarting.
 4. Open the Likeness panel, add your Venice and NanoGPT keys (and SpicyAPI’s for moving photos), and press **Auto-configure**. Turn Illustrator off in your chats; Likeness makes the pictures.

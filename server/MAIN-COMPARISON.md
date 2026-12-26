@@ -1,5 +1,21 @@
 # What carries over from main
 
+## Docker controls and wardrobe review
+
+December 26, 2026 · Compared the previous migration audit with the code at `d4f5626` and the pre-migration client. The audit mixes past defects, intentional scope changes and items that need live testing. The following results apply to [client server.41 with worker 0.14.0](README.md#docker-writer-controls).
+
+| Audit area | Current result |
+| --- | --- |
+| Draft, Preview and Surprise me (19, 20, 32) | Added native text-only jobs with editable results or explicit acceptance. Docker-only provider keys work with these controls. The original browser route remains available in browser mode. |
+| Automatic wardrobe and commands (29–31) | Added optional temporary collection, promotion in place and polite requests. The existing typed-outfit handler already clears stale keys. The collector avoids eviction because temporary outfits can contain user ratings. |
+| Sets and follow-ups (1–8) | The manual set already shared the first frame. Automatic sets and explicit follow-ups can also reuse a verified solo image before the first heart. Multi-frame spending stays opt-in. |
+| Morning and night (27) | The worker previously sent the slot code with generic picture rules. It now tells the writer which greeting to prepare and prefers a hearted primary. The scope remains monitored Conversation chats in worker local time. |
+| Paid actions, scope and posting (9–18, 21–24, 51–53) | Previous fixes already cover explicit sets and dares, scope prompts, retry accounting, marker feedback and manual replacements. New writer jobs share the manual queue and pause checks. Preview does not make an automatic retry or promise the same result on a later run. |
+| Clothing and likeness (33–42) | Picture her in it, native vision for hearts and outfit votes, updated appearance caches and character memory already exist. Preferred thumbnails do not grant conditioning approval. Learning histories, friend discovery and browser undo still differ. |
+| Provider routing and other client features (25, 26, 28, 43–50, 54) | The current worker includes SpicyAPI writing, negative prompts, selected recovery paths, linked scenes and tracker state. Browser animation, legacy unlock, direct ComfyUI, OpenUncensored and some editor fallback behavior still lack native equivalents. The worker uses ten filtered turns. |
+
+[Writer and panel tests](test/writer-tools.test.mjs), [context and continuity tests](test/context.test.mjs) and [writer rules](test/writer-parity.test.mjs) use local fixtures. Live provider behavior, the installed Marinara UI and Unraid remain staging checks.
+
 ## Automatic photo review
 
 December 26, 2026 · Compared browser 4.5.0 at [3050c63](https://github.com/RyuNinja00/chroma-likeness/commit/3050c63f4b017b226dd7acce362cb23a7d403262), the standalone 4.6.0 ZIP and the server.40 client's browser mode with native workers 0.13.4 and 0.13.5.
