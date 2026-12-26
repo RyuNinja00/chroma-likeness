@@ -1,6 +1,6 @@
 ARG MARINARA_IMAGE
 FROM ${MARINARA_IMAGE}
-COPY probe.mjs api.mjs providers.mjs photo-policy.mjs adult-rules.mjs spicy-prompts.mjs media-exchange.mjs marinara-media.mjs install-media.mjs /app/packages/server/dist/chroma/
+COPY probe.mjs api.mjs providers.mjs editor-routing.mjs photo-policy.mjs adult-rules.mjs spicy-prompts.mjs media-exchange.mjs marinara-media.mjs install-media.mjs /app/packages/server/dist/chroma/
 RUN node /app/packages/server/dist/chroma/install-media.mjs && \
     node --check /app/packages/server/dist/routes/connections.routes.js && \
     mkdir -p /chroma-media && chown node:node /chroma-media

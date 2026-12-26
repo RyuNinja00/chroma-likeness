@@ -9,6 +9,7 @@ const clip=(x,n=160)=>typeof x==="string"?x.trim().slice(0,n):"";
 const ordinary=x=>typeof x==="string"&&x.trim().length>=4&&x.length<=600&&!mentionsMinor(x);
 const normalize=x=>clip(x,600).toLowerCase().replace(/\s+/g," ");
 const extensions=card=>{const raw=parse(card.data)||{};return (raw.data??raw).extensions||{}};
+import {planningTurns,pseudoSpeaker,speakerEvidence} from "./photo-policy.mjs";
 export {storyTurn} from "./photo-policy.mjs";
 export function visible(turns){
   return turns.filter(t=>{
@@ -118,30 +119,63 @@ export async function collectOutfits(api,people,before,next,observed,allowed){
     await api.request("/api/characters/"+enc(host),"PATCH",closetPatch(card,id,{[key]:{outfit,auto:true,at:Date.now()}}).body);
   }
 }
-export async function discover(api,config,chat,people,turns,proposals,allowed,userName){
-  if(config.autoFriends==="off"||!Array.isArray(proposals))return;
-  const first=s=>normalize(s).split(/\s+/)[0];
+const first=s=>normalize(s).split(/\s+/)[0];
+export async function discover(api,config,chat,people,turns,proposals,allowed,userName,groupCard){
+  if(config.autoFriends==="off")return;
   const roots=people.filter(p=>!p.owner);
-  const seen=new Set([...people.map(p=>first(p.name)),first(userName),first(chat.userName)]);
-  const messages=visible(turns).slice(-16).filter(x=>x.role!=="user"&&x.id);
+  if(!Array.isArray(proposals))proposals=[];
+  // Small writers sometimes identify both members but omit groupCard. Only
+  // infer a host from an exact two-name title and two attributed members.
+  if(!groupCard){
+    const named=roots.filter(root=>{
+      const names=normalize(root.name).split(/\s*(?:&|\+|\/|\band\b)\s*/);
+      return names.length===2&&names[0]!==names[1]&&names.every(name=>
+        people.some(p=>p.owner===root.id&&normalize(p.name)===name)||
+        proposals.slice(0,6).some(p=>(p?.host??p?.hostCard)===root.id&&normalize(p?.name)===name));
+    });
+    if(named.length===1)groupCard=named[0].id;
+  }
+  const group=roots.find(p=>p.id===groupCard&&!p.group&&!p.refs?.length);
+  const excluded=new Set([first(userName),first(chat.userName)]);
+  const skipped=(id,name)=>config.friendSkip?.some(k=>typeof k==="string"&&k.startsWith(id+"/")&&first(k.slice(id.length+1))===first(name));
+  const speakers=group?speakerEvidence(turns,Array.isArray(chat.characterIds)?chat.characterIds:roots.map(p=>p.id))
+    .filter(s=>s.host===group.id&&s.replies>=2&&!excluded.has(first(s.name))&&!skipped(group.id,s.name)&&
+      !people.some(p=>p.id!==group.id&&p.owner!==group.id&&first(p.name)===first(s.name))):[];
+  const seen=new Set([...people.filter(p=>{
+    const duo=/[&+,/]|\band\b/i.test(p.name);
+    return !duo||!(p.group||p===group&&speakers.length>=2);
+  }).map(p=>first(p.name)),...excluded]);
+  const messages=visible(turns).slice(-16).filter(x=>x.role!=="user"&&x.id).map(m=>({...m,content:planningTurns([m])[0]?.content||""}));
   let added=0;
   for(const p of proposals.slice(0,6)){
     if(added===2)break;
     const name=clip(p?.name,60).replace(/\s+/g," "),owner=p?.host??p?.hostCard;
-    const host=owner?roots.find(x=>x.id===owner):roots.length===1?roots[0]:null;
+    const host=owner?roots.find(x=>x.id===owner):roots.length===1?roots[0]:speakers.some(s=>first(s.name)===first(name))?group:null;
     if(!host||seen.has(first(name))||!/^\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+)?$/u.test(name)||
-       /^(user|you|me|narrator|assistant|system|player|note|ooc|scene|setting|time|location|mood|outfit|status|image|photo|stranger|someone|man|woman|girl|boy|bartender|driver|guard|everyone|the|waiter|waitress)$/i.test(first(name))||
-       mentionsMinor(name+" "+clip(p?.appearance,600))||config.friendSkip?.some(k=>k.startsWith(host.id+"/")&&first(k.slice(host.id.length+1))===first(name)))continue;
+       pseudoSpeaker.test(first(name))||
+       mentionsMinor(name+" "+clip(p?.appearance,600))||skipped(host.id,name))continue;
     const mention=new RegExp("(?<![\\p{L}\\p{N}])"+name.split(" ")[0]+"(?![\\p{L}\\p{N}])","u");
-    if(new Set(messages.filter(m=>mention.test(m.content)).map(m=>m.id)).size<2)continue;
+    if(new Set(messages.filter(m=>(!m.characterId||m.characterId===host.id)&&mention.test(m.content)).map(m=>m.id)).size<2)continue;
     const friends=extensions(await api.character(host.id)).chromaLikenessFriends||{};
     const slot="f"+jobKey(host.id,normalize(name)).slice(0,12);
     if(Object.keys(friends).length>=12||Object.values(friends).filter(x=>x?.auto).length>=4||friends[slot]||Object.values(friends).some(x=>first(x?.name)===first(name))||!await allowed())continue;
     const friend={name,auto:true,foundIn:chat.id,...(ordinary(p.appearance)?{appearance:p.appearance}:{})};
-    await api.request("/api/characters/"+enc(host.id),"PATCH",{data:{extensions:{chromaLikenessFriends:{[slot]:friend}},skipVersionSnapshot:true,versionSource:"Chroma Likeness"}});
+    await api.request("/api/characters/"+enc(host.id),"PATCH",{data:{extensions:{chromaLikenessFriends:{[slot]:friend}}},skipVersionSnapshot:true,versionSource:"Chroma Likeness"});
     if(extensions(await api.character(host.id)).chromaLikenessFriends?.[slot]?.name!==name)throw Error("Friend save unconfirmed");
     seen.add(first(name));added++;
   }
+  // Only convert a card after two real, selectable members are on disk.
+  // A saved solo override or an existing heart always wins over automation.
+  if(speakers.length<2)return;
+  const card=await api.character(group.id),ext=extensions(card);
+  if(card.id!==group.id||ext.chromaLikenessGroup!=null||ext.chromaLikenessProfile?.anchor)return;
+  const members=Object.entries(ext.chromaLikenessFriends||{}).filter(([key,v])=>/^f[a-z0-9]+$/.test(key)&&v?.name).slice(0,12);
+  if(speakers.filter(s=>members.some(([,v])=>first(v.name)===first(s.name))).length<2||!await allowed())return;
+  // Do not allow a pending or unconfirmed conversion to render the parent.
+  group.group=true;
+  await api.request("/api/characters/"+enc(group.id),"PATCH",{data:{extensions:{chromaLikenessGroup:true}},skipVersionSnapshot:true});
+  if(extensions(await api.character(group.id)).chromaLikenessGroup!==true)throw Error("Group save unconfirmed");
+  return group.id;
 }
 export function prepareLooks(people,settings){
   for(const p of people){
@@ -163,7 +197,7 @@ export function prepareLooks(people,settings){
     const browser=settings[(guess?"appearanceGuess/":"appearanceExtract/")+p.id];
     const browserText=typeof browser?.text==="string"&&browser.text.trim().length>=4&&!mentionsMinor(browser.text)?clip(browser.text.trim(),1400):"";
     if(browserText&&(!valid||Number(browser.at||0)>Number(saved.at||0))){p.appearance=browserText;p.lookSource="extension";}
-    else if(valid)p.appearance=saved.text;
+    else if(valid){p.appearance=saved.text;p.lookSource="learned";}
     else p.extract={key,fingerprint,mode:guess?"imagine":"extract"};
   }
 }
@@ -173,7 +207,7 @@ export function rememberLooks(people,looks,fresh){
     const value=looks?.[p.id],x=p.extract;
     if(!x||!ordinary(value)||fresh[x.key]?.fingerprint===x.fingerprint)continue;
     patch[x.key]={fingerprint:x.fingerprint,text:value.trim(),at:Date.now()};
-    p.appearance=value.trim();
+    p.appearance=value.trim();p.lookSource="learned";
   }
   return patch;
 }

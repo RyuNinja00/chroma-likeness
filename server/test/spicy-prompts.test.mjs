@@ -330,3 +330,95 @@ test("the extension builds the same FLUX.2 Pro edit prompt and sizes the writer'
   assert.match(source,/const styleMax = editor \? editor\.scene/);
   assert.match(source,/editor\?\.budget/);
 });
+
+const repaint="alibaba/z-image-turbo-lora/edit";
+const hearted={...person,refs:[data]},pair=[hearted,{id:"other",name:"Ren",traits:"short hair",refs:[data]}];
+const schema=(many=false)=>({properties:{prompt:{type:"string"},...(many?{image_urls:{type:"array",maxItems:3}}:
+  {image_url:{type:"string"},denoising_strength:{type:"number",minimum:0.52,maximum:0.64}})}});
+function catalogApi(lookup){
+  const api=mockApi({instant:true}),original=api.fetch;
+  api.queries=[];
+  api.fetch=async(url,o)=>{
+    if(!url.includes("/models/"))return original(url,o);
+    assert.equal(o.method,"GET");assert.equal(o.redirect,"error");assert.equal(o.body,undefined);
+    assert.equal(o.headers.authorization,"Bearer server-key");assert.match(url,/\?includeSchema=1$/);
+    const id=url.split("/models/")[1].split("?")[0];api.queries.push(id);
+    const spec=lookup(id);
+    return typeof spec==="number"?new Response(null,{status:spec}):Response.json({data:{inputSchema:spec}});
+  };
+  return api;
+}
+test("both repaint editors use a single primary, the live strength range and no unapproved fields",async()=>{
+ for(const model of [repaint,"alibaba/z-image-base-lora/edit"])for(const [change,value] of [["small",0.52],[undefined,0.6],["big",0.64]]){
+   const api=catalogApi(()=>schema());
+   const r=await image({...worker(model),bigHandoff:"off"},{prompt:"Standing in a field",change},
+     {...person,refs:[data,data]},api.fetch);
+   assert.equal(r.model,model);assert.equal(api.uploads,1);assert.equal(api.created.length,1);
+   const input=api.created[0].input;
+   assert.equal(input.image_url,"spicy://f/fil_0");assert.equal(input.denoising_strength,value);
+   assert.match(input.prompt,/round glasses/);assert.deepEqual(r.usedAngles,[]);
+ }
+});
+test("repaint change classification survives planning each shot and follows the saved handoff order",async()=>{
+ const cfg=worker(repaint);
+ const planSet=await plan(cfg,[],[hearted],"conversation",null,async(_,o)=>{
+   assert.match(JSON.parse(o.body).messages[0].content,/whole finished photo/);
+   return Response.json({choices:[{message:{content:JSON.stringify({picture:true,shots:["small","big"].map(change=>
+     ({characterId:"p",prompt:"Standing near a tree",change}))})}}]});
+ },{},true,null,{set:{count:2}});
+ assert.deepEqual(planSet.shots.map(p=>p.change),["small","big"]);
+ for(const [pref,expected] of [["auto",five],["qwen",qwen]]){
+   const api=catalogApi(id=>schema(id!==qwen));
+   const r=await image({...cfg,bigHandoff:pref},planSet.shots[1],hearted,api.fetch);
+   assert.deepEqual(api.queries,[expected]);assert.equal(r.model,expected);assert.equal(r.recovered,"compatible editor");
+   assert.equal(api.created.length,1);
+ }
+ const unavailable=catalogApi(id=>id===repaint?schema():404);
+ assert.equal((await image(cfg,planSet.shots[1],hearted,unavailable.fetch)).model,repaint);
+ assert.deepEqual(unavailable.queries,[five,pro,qwen,repaint]);assert.equal(unavailable.created.length,1);
+});
+test("one-input pair upgrade checks capacity before either heart leaves Docker and submits once",async()=>{
+ const cfg={...worker(qwen),fallback:"compatible"};
+ const api=catalogApi(id=>id===five?schema(false):schema(true));
+ const p=await plan(cfg,[],pair,"conversation",null,async(_,o)=>{
+   assert.doesNotMatch(JSON.parse(o.body).messages[0].content,/Decline a two-person/);
+   return Response.json({choices:[{message:{content:JSON.stringify({picture:true,characterId:"p",characterIds:["p","other"],prompt:"Sam and Ren in a garden"})}}]});
+ });
+ const r=await image(cfg,p,pair,api.fetch);
+ assert.equal(r.model,pro);assert.deepEqual(api.queries,[five,pro]);assert.equal(api.created.length,1);
+ assert.deepEqual(api.created[0].input.image_urls,["spicy://f/fil_0","spicy://f/fil_1"]);
+ assert.equal(api.uploads,2);
+});
+test("unusable schemas, authorization failures and cancellation never upload or bill a pair",async()=>{
+ for(const code of [401,403,404,429,500,schema(false)]){
+   const api=catalogApi(()=>code);
+   await assert.rejects(image({...worker(qwen),fallback:"compatible"},{prompt:"In a park"},pair,api.fetch));
+   assert.equal(api.uploads,0);assert.equal(api.created.length,0);assert.equal(api.queries.length,[401,403,429,500].includes(code)?1:2);
+ }
+ const api=catalogApi(()=>schema());
+ await assert.rejects(image({...worker(repaint),allowed:async()=>false},{change:"big",prompt:"Landscape"},hearted,api.fetch),/cancelled/);
+ assert.deepEqual(api.queries,[]);assert.equal(api.uploads,0);
+});
+test("mixed-heart pairs use written looks only by choice, without images, private links or swapped identities",async()=>{
+ const api=mockApi({instant:true}),mixed=[{...pair[0],refs:[]},pair[1]],cfg={...worker(qwen),fallback:"written"};
+ const p={prompt:"At the cafe",clothing:{data:"private"}};
+ const r=await image(cfg,p,mixed,api.fetch);
+ assert.equal(r.written,true);assert.equal(api.uploads,0);assert.equal(api.created.length,1);
+ assert.equal(r.model,cfg.gen);assert.match(api.created[0].input.prompt,/Sam — round glasses.*Ren — short hair/);
+ assert.doesNotMatch(JSON.stringify(api.created),/private|base64|image_url/);
+ for(const traits of ["","teenager","https://example.test/photo.jpg"]){
+   await assert.rejects(image(cfg,p,[mixed[0],{...mixed[1],traits}],api.fetch),/written appearance/);
+ }
+ assert.equal(api.created.length,1);
+});
+test("live HTTP prompt length response supplies only a number, once, behind the retry gate",async()=>{
+ const api=mockApi({instant:true}),reservations=[];
+ let attempted=0;
+ const f=async(url,o)=>url.endsWith("/createTask")&&attempted++===0?
+   new Response("private scene prompt maximum 500 characters",{status:422}):api.fetch(url,o);
+ const p={prompt:"An adult in a garden. ".repeat(40)};
+ const r=await image({...worker(pro),onImageRetry:async plan=>{reservations.push(plan);return true;}},p,hearted,f);
+ assert.equal(r.recovered,"prompt length");assert.equal(attempted,2);assert.equal(reservations.length,1);
+ assert.equal(reservations[0].limit,500);assert.ok(api.created[0].input.prompt.length<=500);
+ assert.doesNotMatch(JSON.stringify(reservations),/private scene/);
+});

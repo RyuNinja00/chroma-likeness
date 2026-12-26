@@ -2,8 +2,8 @@
 import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {HttpError} from "./api.mjs";
-import {boundedBody,checkedImage,spicyGenerators} from "./providers.mjs";
-import {spicyEditProfile} from "./spicy-prompts.mjs";
+import {boundedBody,checkedImage,spicyGenerators,lengthLimitFrom} from "./providers.mjs";
+import {editSpec} from "./editor-routing.mjs";
 
 const api="https://api.spicyapi.ai/api/v1";
 // Storage requests must never carry the SpicyAPI bearer token or follow redirects.
@@ -36,9 +36,41 @@ function clipInput(schema,uri,prompt){
   if(schema.required?.some(k=>!Object.hasOwn(input,k)&&props[k]?.default===undefined))throw Error("Unsupported video setting");
   return input;
 }
-async function runTask({model,prompt,references,ratio},key,fetcher,
+// Probe only candidate editors, never a user-supplied URL. Treat an absent
+// listing or an incompatible schema as unavailable, not a transport failure.
+function editorInput(schema,model,prompt,refs,strength){
+  const props=schema?.properties;
+  if(!props?.prompt||prompt.length>props.prompt.maxLength)return null;
+  const many=["image_urls","images","reference_images"].find(k=>props[k]?.type==="array");
+  const one=["image_url","image","input_image","image_uri","input_image_url"].find(k=>props[k]?.type==="string");
+  if(many?refs.length>props[many].maxItems||refs.length<props[many].minItems:!one||refs.length!==1)return null;
+  const input={prompt,[many||one]:many?refs:refs[0]};
+  if(editSpec(model).kind==="repaint"){
+    const field=["strength","denoise","denoising_strength","image_strength"].find(k=>props[k]?.type==="number");
+    if(!field)return null;
+    const {minimum=0,maximum=1}=props[field];
+    if(minimum>maximum||minimum>1||maximum<0)return null;
+    input[field]=Math.max(minimum,Math.min(maximum,strength??0.6));
+  }
+  if(schema.required?.some(k=>!Object.hasOwn(input,k)&&props[k]?.default===undefined))return null;
+  return input;
+}
+export async function inspectEditor(request,cfg,fetcher){
+  const {model,prompt,references,strength}=request;
+  if(!editSpec(model)||!cfg.imageKey)throw Error("Unknown reference editor");
+  if(cfg.allowed&&!await cfg.allowed())throw Object.assign(Error("Editor selection cancelled"),{cancelled:true});
+  const r=await fetcher(api+"/models/"+model+"?includeSchema=1",{method:"GET",redirect:"error",
+    headers:{authorization:"Bearer "+cfg.imageKey},signal:AbortSignal.timeout(15000)});
+  if([404,410].includes(r.status))return null;
+  if(!r.ok)throw new HttpError(r.status,"SpicyAPI");
+  const response=JSON.parse((await boundedBody(r,512*1024)).toString());
+  if(response.code!=null&&Number(response.code)!==200)throw Error("Editor lookup failed");
+  const schema=(response.data??response).inputSchema;
+  return editorInput(schema,model,prompt,references,strength)?schema:null;
+}
+async function runTask({model,prompt,references,ratio,strength,editorSchema},key,fetcher,
     {id=randomUUID(),wait=delay,allowed=async()=>true},video){
-  const spec=spicyEditProfile(model);
+  const spec=editSpec(model);
   if(!key||!prompt?.trim()||(video?model!==clipModel||references.length!==1:spec?(!references.length||references.length>spec.refs||prompt.length>spec.limit):
       (!spicyGenerators.has(model)||references.length)))throw Error("Invalid SpicyAPI input");
   const deadline=Date.now()+(video?900000:360000);
@@ -46,7 +78,17 @@ async function runTask({model,prompt,references,ratio},key,fetcher,
     const left=deadline-Date.now();
     if(left<=0)throw Error("SpicyAPI task timed out");
     const response=await fetcher(url,{...opts,redirect:"error",signal:AbortSignal.timeout(Math.min(left,timeout))});
-    if(!response.ok)throw Object.assign(new HttpError(response.status,"SpicyAPI"),phase);
+    if(!response.ok){
+      const err=Object.assign(new HttpError(response.status,"SpicyAPI"),phase);
+      if(!video&&phase.submission&&[400,422].includes(response.status)){
+        // Provider messages can echo sensitive input. Keep only a numeric prompt limit.
+        const body=await boundedBody(response,16384).catch(()=>null);
+        const detail=body?.toString()||"";
+        const limit=/\bprompt\b/i.test(detail)&&!/policy|moderat|safety|filter|negative.prompt/i.test(detail)&&lengthLimitFrom(detail);
+        if(limit)err.detail="prompt maximum "+limit+" characters";
+      }
+      throw err;
+    }
     return response;
   }
   // Where a failure happened, so a fallback only follows a refused submission or a failed
@@ -86,12 +128,17 @@ async function runTask({model,prompt,references,ratio},key,fetcher,
     schema=(await call("/models/"+clipModel+"?includeSchema=1")).inputSchema;
     clipInput(schema,"",prompt); // Validate before uploading a private photo.
   }
+  if(spec?.kind==="repaint"&&!editorSchema)
+    editorSchema=await inspectEditor({model,prompt,references,strength},{imageKey:key,allowed},fetcher);
+  if((spec?.kind==="repaint"||editorSchema)&&!editorInput(editorSchema,model,prompt,references,strength))
+    throw Error("Unsupported reference editor schema");
   const refs=[];
   for(const uri of references){await active();refs.push(await upload(uri));}
   const input=video?clipInput(schema,refs[0],prompt):{prompt};
-  if(spec?.kind==="qwen")input.image_url=refs[0];
+  if(editorSchema)Object.assign(input,editorInput(editorSchema,model,prompt,refs,strength));
+  else if(spec?.kind==="qwen")input.image_url=refs[0];
   else if(spec)input.image_urls=refs;
-  if(model.startsWith("bytedance/seedream-")&&["1:1","3:4","4:3","9:16","16:9","2:3","3:2"].includes(ratio))input.aspect_ratio=ratio;
+  if(model.startsWith("bytedance/seedream-")&&(!editorSchema||editorSchema.properties.aspect_ratio&&(!editorSchema.properties.aspect_ratio.enum||editorSchema.properties.aspect_ratio.enum.includes(ratio)))&&["1:1","3:4","4:3","9:16","16:9","2:3","3:2"].includes(ratio))input.aspect_ratio=ratio;
   await active();
   phase={submission:true};
   let task=await call("/jobs/createTask",{model,input},{"Idempotency-Key":id});

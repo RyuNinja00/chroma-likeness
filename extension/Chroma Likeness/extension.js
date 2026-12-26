@@ -158,7 +158,7 @@ function logStep(message, level = "info", timestamp = Date.now()) {
 const workerStates = new Set("claimed planning generating rendered uploading uploaded delivering done skipped cancelled cancelled-after-generation gallery-only needs-review".split(" "));
 const workerStages = new Set([...workerStates, "writer declined photo", "writer declined requested photo", "state update only", "prompt rejected by validation",
   "no usable photo plan", "no character selected", "cast not in chat", "ineligible portrait", "heart changed",
-  "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
+  "select a group member", "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
   "Marinara generation restarted", "conversation changed", "recovered shared image", "saved outfit missing",
   "provider reservation active", "not a garment-only product image"]);
 const workerEvents = new Set();
@@ -187,7 +187,8 @@ function recordWorkerJobs(status) {
     const cost=typeof j.cost==="number"&&Number.isFinite(j.cost)&&j.cost>=0?" · $"+j.cost.toFixed(4):"";
     // Worker 0.9.1+: what went wrong when a job needs review (for example a refused SpicyAPI task).
     const error=typeof j.error==="string"?j.error.replace(/[\u0000-\u001f\u007f]+/g," ").trim().slice(0,160):"";
-    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"")+(recovery?" · retried: "+recovery:"")+(error?" · "+error:"")+cost;
+    const routing=/^(written appearance|compatible editor) → /.test(recovery);
+    const msg="Docker · "+j.id+" · "+kind+" · "+j.status+(stage?" ("+stage+")":"")+http+(why?" · writer: “"+why+"”":"")+(recovery?(routing?" · ":" · retried: ")+recovery:"")+(error?" · "+error:"")+cost;
     workerEvents.add(key);
     if(workerEvents.size>400)workerEvents.delete(workerEvents.values().next().value);
     if(logLines.some(l=>l.msg===msg))continue;
@@ -220,7 +221,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.42";
+const manifestVersion = "4.5.1-server.43";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -3795,7 +3796,7 @@ function showWorkerJobs(status) {
     item.append(node("strong",kind + " · " + jobLabels[j.status] + phase + code),
       node("small",time + j.id + cost));
     if (active && stale) item.append(node("small","Last known step. Waiting for Docker to check in."));
-    for (const [prefix,value] of [["",j.error],["Writer · ",j.writerReason],["Retried · ",j.recovery]]) {
+    for (const [prefix,value] of [["",j.error],["Writer · ",j.writerReason],[/^(written appearance|compatible editor) → /.test(j.recovery)?"Editor · ":"Retried · ",j.recovery]]) {
       if (typeof value === "string" && value.trim()) item.append(node("small",prefix + redact(value).replace(/[\u0000-\u001f\u007f]+/g," ").slice(0,160)));
     }
     const advice = jobAdvice(j);
@@ -4487,6 +4488,13 @@ options(handoffSelect, [
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
+const serverEditorSelect = label(settings, "Server · editor fallback", node("select"));
+options(serverEditorSelect, [
+  ["strict","Keep the chosen pair editor and require face support"],
+  ["compatible","Allow a compatible pair editor on the same provider"],
+  ["written","Also allow written looks when references cannot be used"],
+]);
+settings.append(node("small","Direct Docker only. A pair may use Seedream or Runware Edit Plus at a different price. Written looks can change faces. The separate repaint setting above controls Z-Image handoffs."));
 const serverChecksSelect = label(settings, "Server · photo checks", node("select"));
 options(serverChecksSelect, [
   ["inherit","Use Docker’s setting"],
@@ -4507,7 +4515,7 @@ const collectSelect=label(settings,"Server · collect outfits from chat",node("s
 options(collectSelect,[["off","Only save when asked"],["on","Collect up to 15 temporary outfits per character card"]]);
 const autoFriendsSelect = label(settings, "Other characters in a chat", node("select"));
 options(autoFriendsSelect, [
-  ["on", "Find them automatically and give each their own heart and wardrobe"],
+  ["on", "Detect group cards and find recurring people with their own hearts and wardrobes"],
   ["off", "Only the ones I add under Recurring friends"],
 ]);
 const explicitSelect = label(settings, "Explicit scenes", node("select"));
@@ -4704,6 +4712,8 @@ function dockerStatusText(shared,now=Date.now()){
   if(report.error)lines.push(report.error);
   if(report.warning)lines.push(report.warning);
   if(report.photoChecks)lines.push("Photo checks · "+report.photoChecks);
+  if(report.discovery)lines.push("Friends and group cards · "+report.discovery);
+  if(report.editorFallback)lines.push("Editor fallback · "+report.editorFallback);
   if(report.writer)lines.push("Writer · "+report.writer.provider+" / "+report.writer.model);
   if(report.image){
     const image=report.image;
@@ -4794,6 +4804,7 @@ function fillForm() {
   explicitSelect.value = config.explicitRoute || "uncensored";
   ageGuardSelect.value = config.ageGuard || "on";
   ageModeSelect.value = config.ageMode || "real";
+  serverEditorSelect.value = config.serverEditorFallback || "strict";
   serverChecksSelect.value = config.serverChecks || "inherit";
   serverSetsSelect.value = config.serverSets || "off";
   serverReturnSelect.value = config.serverReturn || "off";
@@ -4830,6 +4841,8 @@ button(controls, "Refresh model lists", async () => {
   note("Model lists refreshed from Marinara, SpicyAPI" + (textProvider() === "nanogpt" ? " and NanoGPT." : "."));
 });
 button(controls, "Save settings", async () => {
+  if(serverEditorSelect.value!=="strict"&&serverEditorSelect.value!==config.serverEditorFallback&&
+    !window.confirm("Allow another editor on the same provider for pairs? Prices may differ."+(serverEditorSelect.value==="written"?" When references cannot be used, written appearance can replace them and faces may change.":"")))return;
   if(serverChecksSelect.value==="every-reply"&&config.serverChecks!=="every-reply"&&
      !window.confirm("Let the writer check every eligible reply across all monitored chats? This can use a paid call and a job for each reply, even without a photo."))return;
   const companion=readDockerForm();
@@ -4855,6 +4868,7 @@ button(controls, "Save settings", async () => {
     ageMode: ageModeSelect.value,
     serverMemory: serverMemorySelect.value,
     serverCollect: collectSelect.value,
+    serverEditorFallback: serverEditorSelect.value,
     serverChecks: serverChecksSelect.value,
     serverSets: serverSetsSelect.value,
     serverReturn: serverReturnSelect.value,
@@ -5711,7 +5725,7 @@ async function adoptPeople(chat, cast, raw, turns) {
   const roots = cast.filter((c) => !c.owner);
   if (!roots.length) return [];
   // A card that stands for several people.
-  const group = roots.find((c) => c.id === raw.groupCard && !c.group);
+  const group = roots.find((c) => c.id === raw.groupCard && !c.group && !c.forceSolo);
   if (group) {
     await host("/characters/" + enc(group.id), "PATCH", { data: { extensions: { chromaLikenessGroup: true } }, skipVersionSnapshot: true });
     group.group = true;
@@ -5934,6 +5948,34 @@ button(castBox,"Add friend to selected character’s card",async()=>{
   await selectChat(chatId);characterSelect.value=owner+"~friend~"+slot;companion.value="";refreshCompanions();await paint();
   friendName.value="";prompt.value="";note("Friend added. Generate a solo portrait or heart a solo photo for "+name+".");
 });
+// An explicit false is a durable solo override. Clearing it opts back into detection.
+async function setCardRole(role) {
+  const id=chatId, person=characterSelect.value, card=cards.find(c=>c.id===person);
+  if(!id||!card||card.owner)throw Error("Select the main character card first.");
+  const before=card.group?true:card.forceSolo?false:null;
+  if(role===before)return;
+  const read=async()=>{
+    const raw=parse((await host("/characters/"+enc(person))).data,{});
+    return (raw.data??raw).extensions?.chromaLikenessGroup??null;
+  };
+  const label=role===true?"picture its members only":role===false?"keep this card solo, even when other people speak":"allow automatic group detection again";
+  if(!window.confirm("For "+card.name+" in all chats, "+label+"? Hearts, friends and wardrobes stay saved."))return;
+  if(serverStore){
+    await flushServer();
+    const latest=await serverStore.get();
+    if(serverError||!latest?.config)throw Error("Reload settings first.");
+    if(latest.serverRuntime?.enabled&&!serverDrained(latest))throw Error("Pause server jobs and wait for them to finish before changing the card.");
+    verifyDockerRevision(latest,config);
+  }
+  if(await read()!==before||chatId!==id||characterSelect.value!==person)throw Error("Card changed. Reload it first.");
+  await host("/characters/"+enc(person),"PATCH",{data:{extensions:{chromaLikenessGroup:role}},skipVersionSnapshot:true});
+  if(await read()!==role)throw Error("Card type change unconfirmed. Reload the character.");
+  if(chatId===id){await selectChat(id);characterSelect.value=person;refreshCompanions();await paint();}
+  note("Card updated. Friends, hearts and wardrobes are unchanged.");
+}
+button(castBox,"Mark selected card as a group",()=>setCardRole(true));
+button(castBox,"Keep selected card solo",()=>setCardRole(false));
+button(castBox,"Reset card to automatic detection",()=>setCardRole(null));
 // Offer the original discovery undo even after a browser-free session.
 function untouchedFriend(slot,name) {
   return !!slot && slot.auto===true && slot.name===name &&
@@ -6247,6 +6289,7 @@ function outfitButton(parent, title, fn, tip = "") {
 // Queue one scene on the Docker worker (latest reply in Roleplay/Game). Extra fields
 // such as outfitKey travel with the request.
 async function queueServerScene(shared, id, c, scene, extra = {}) {
+  if(c.group)throw Error("Choose a member of this group for the picture.");
   const permission = picturePermission(shared, id);
   if (!permission) return false;
   let replyId, action;
@@ -7719,6 +7762,7 @@ function pickCard(data) {
     age: parseAge(c),
     friends:Object.entries(ext.chromaLikenessFriends||{}).filter(([k,v])=>/^f[a-z0-9]+$/.test(k) && typeof v?.name==="string").map(([slot,v])=>({id:data.id+"~friend~"+slot,owner:data.id,name:v.name,appearance:v.appearance||"",description:v.description||"",personality:v.personality||"",auto:v.auto===true})),
     group: ext.chromaLikenessGroup === true,
+    forceSolo: ext.chromaLikenessGroup === false,
     name: c.name || data.name || data.id,
     description: c.description || "",
     personality: c.personality || "",
@@ -7757,7 +7801,7 @@ async function selectChat(id) {
   cards = await chatCast(id);
   options(
     characterSelect,
-    cards.map((c) => [c.id, c.name+(c.owner?(c.auto?" · found in chat":" · friend"):c.group?" · group card":"")]),
+    cards.map((c) => [c.id, c.name+(c.owner?(c.auto?" · found in chat":" · friend"):c.group?" · group card":c.forceSolo?" · solo":"")]),
   );
   if (cards.length > 1) {
     characterSelect.prepend(new Option("Choose who is pictured", ""));

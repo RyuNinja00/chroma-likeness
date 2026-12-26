@@ -146,8 +146,10 @@ export async function renderComfy(request,config,cast,fetcher=fetch,wait=delay) 
   }else{
     if(!(await options("CheckpointLoaderSimple","ckpt_name")).includes(model))throw Error("Missing ComfyUI checkpoint");
     if(references.length){
-      const info=await call("/object_info/IPAdapterUnifiedLoader");
-      if(!info?.IPAdapterUnifiedLoader)throw Error("Install IPAdapter Plus Face or choose Klein");
+      for(const node of ["IPAdapterUnifiedLoader","IPAdapterAdvanced"]){
+        const info=await call("/object_info/"+node);
+        if(!info?.[node])throw Object.assign(Error("Install IPAdapter Plus Face or choose Klein"),{missingAdapter:true});
+      }
     }
     Object.assign(args,{ckpt:model,speed:comfySpeed(model,config),likeness:comfyLikeness(config),detail:config.comfy?.detail==="on"});
     if(pair)args.positive="Person 1 on the left, person 2 on the right. "+prompt;

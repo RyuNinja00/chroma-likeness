@@ -1,5 +1,16 @@
 # What carries over from main
 
+## Group cards and editor fallbacks in 0.16.0
+
+[Worker settings and limitations](README.md#group-cards-and-editor-fallbacks) · [Unraid update](UNRAID.md#test-worker-0160)
+
+| Area | Restored | Remaining difference |
+| --- | --- | --- |
+| Group cards | The writer sees per-card speaker counts. Docker saves confirmed members and the group flag. The client supports a persistent solo override and a reset. | Unlabeled casts need manual classification. Discovery needs two distinct replies per member. New members enter the next plan. |
+| Repaint editors | Both Z-Image LoRA editors use schema-checked strength and the saved handoff order. Manual sets retain each shot’s change type. | Only known candidate IDs are considered. A live provider test is still needed. |
+| Reference limits | Optional same-provider pair selection, written looks without reference uploads and missing SDXL adapter handling. Activity distinguishes editor changes from retries. | Shared Engine workflows keep their explicit reference slots. Written descriptions cannot guarantee a face match. |
+| Feedback and recovery | Actual submitted angles and editor guide solo feedback. Numeric prompt limits reach the existing reserved retry. | Selection can consume local allowance before an image is submitted. |
+
 ## December 26 follow-up
 
 Worker **0.15.0** and client **server.42** extend the comparison against browser 4.5.0, standalone 4.6.0 and the prior Docker build at `7dc58de`. The earlier rows below describe their respective versions.

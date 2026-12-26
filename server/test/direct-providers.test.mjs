@@ -127,3 +127,19 @@ test("a three-input editor retains Another and the approved garment before optio
  assert.deepEqual(r.references,["heart","picked","coat"]);
  assert.match(r.prompt,/Continue from reference image 2:/);
 });
+test("Runware can preserve both hearts with same-provider Edit Plus only by opt-in",()=>{
+ const cfg={imageProvider:"runware",edit:"runware:108@20",fallback:"compatible"};
+ assert.equal(imageRequest(cfg,scene,person).model,cfg.edit);
+ const req=imageRequest(cfg,scene,[person,{name:"Lee",refs:["second"]}]);
+ assert.equal(req.model,"runware:108@22");assert.deepEqual(req.references,[data,"second"]);
+ assert.throws(()=>imageRequest({...cfg,shared:true},scene,[person,person]),/multi-reference/);
+});
+test("when IPAdapter is absent, opt-in SDXL can use a written look without uploading a face",async()=>{
+ const api=fakeComfy(),fetcher=(url,o)=>url.endsWith("IPAdapterAdvanced")?Response.json({}):api.fetch(url,o);
+ const subject={...person,traits:"Red hair and glasses"};
+ await assert.rejects(image(validate(settings,env),scene,subject,fetcher),/IPAdapter/);
+ const result=await image(validate({...settings,serverEditorFallback:"written"},env),scene,subject,fetcher);
+ assert.equal(result.written,true);assert.equal(api.graphs.length,1);
+ assert.match(JSON.stringify(api.graphs[0]),/Red hair and glasses/);
+ assert.doesNotMatch(JSON.stringify(api.graphs[0]),/IPAdapter|Image 1/);assert.ok(!api.requests.includes("/upload/image"));
+});

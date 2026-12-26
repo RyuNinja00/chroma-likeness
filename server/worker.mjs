@@ -4,7 +4,7 @@ import {rememberOutfits,outfitChanged} from "./character-memory.mjs";
 import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
 import {request as photoIntent,continuation,syncScene,linkedScene} from "./continuity.mjs";
 import {tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,collectOutfits,discover,prepareLooks,rememberLooks} from "./context.mjs";
-import {spicyEditProfile} from "./spicy-prompts.mjs";
+import {editSpec,editorRoute} from "./editor-routing.mjs";
 import { Marinara, parse, variantSource, hasHandyTag } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
 import { referenceCapacity, boundedBody, visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest, WriterTruncation } from "./providers.mjs";
@@ -495,12 +495,15 @@ export class Worker {
       }
       const dailyPhoto=!manual&&!reply&&daily;
       const primary=dailyPhoto&&available.filter(p=>!p.owner&&!p.group);
-      const people=dailyPhoto?[primary.find(p=>p.refs?.length)||primary[0]]:
+      const members=dailyPhoto&&available.filter(p=>p.owner&&available.some(root=>root.group&&root.id===p.owner));
+      const people=dailyPhoto?[primary.find(p=>p.refs?.length)||primary[0]||members.find(p=>p.refs?.length)||members[0]]:
         direct?manual.req.characterIds.map(id=>available.find(p=>p.id===id)):available.slice(0,16);
       if(!people.length||people.some(p=>!p)){await this.ledger.mark(id,"skipped",{stage:"cast not in chat"});return;}
-      const spicy=cfg.imageProvider==="spicyapi"&&spicyEditProfile(cfg.edit);
-      if(spicy&&direct&&people.length>1&&people.some(person=>person.refs?.length)&&
-          (spicy.refs===1||people.some(person=>!person.refs?.length))){
+      if(direct&&people.some(p=>p.group)){
+        await this.ledger.mark(id,"skipped",{stage:"select a group member"});return;
+      }
+      const spicy=cfg.imageProvider==="spicyapi"&&editSpec(cfg.edit);
+      if(direct&&editorRoute(cfg,{},people).blocked){
         await this.ledger.mark(id,"skipped",{stage:"pair needs two hearts and a multi-image editor"});return;
       }
       if(!stateOnly)reportPhoto("planning");
@@ -527,7 +530,7 @@ export class Worker {
           return true;
         },
         frame:series?{index:frame,total:intent.total}:undefined,
-        previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:manual?.req.follow?{cast:manual.req.characterIds,scene:manual.req.follow.caption}:undefined,stateOnly:!!stateOnly,tracker:world,discover:capture&&s.config.autoFriends!=="off",
+        previousPhoto:continuing?{cast:previous.cast,scene:previous.scene}:manual?.req.follow?{cast:manual.req.characterIds,scene:manual.req.follow.caption}:undefined,stateOnly:!!stateOnly,tracker:world,rootIds:ids,discover:capture&&s.config.autoFriends!=="off",
         caption:chat.mode==="conversation"&&s.config.photoText!=="off"&&!retry,
         ...(planningSet?{set:{count:setIds.length,scenes:manual.req.scenes,premise:manual.req.premise,dare:manual.req.dare}}:{})};
       const p=plannedFrame?{...structuredClone(plannedFrame),text:setIndex===0?setPlan.caption||"":""}:
@@ -579,10 +582,11 @@ export class Worker {
           }catch{console.warn("Closet collection unconfirmed for job",id.slice(0,12));}
         }
         try{
-          await discover(this.api,s.config,chat,available,context,p.updates.newPeople,async()=>{
+          const group=await discover(this.api,s.config,{...chat,characterIds:ids,userName:details.userName||chat.userName},available,context,p.updates.newPeople,async()=>{
             const latest=await this.control(ext,c.revision);
-            return latest?.config?.autoFriends!=="off"&&JSON.stringify(latest?.config?.friendSkip)===JSON.stringify(s.config.friendSkip)&&await allowed();
-          },p.updates.userName);
+            return !!latest&&scopeChats([chat],latest.serverRuntime).length>0&&latest.config?.autoFriends!=="off"&&JSON.stringify(latest?.config?.friendSkip)===JSON.stringify(s.config.friendSkip)&&await allowed();
+          },p.updates.userName,p.updates.groupCard);
+          if(group)console.log("Group card confirmed for job",id.slice(0,12));
         }catch{console.warn("Friend save unconfirmed for job",id.slice(0,12));}
       }
       if(planningSet&&p?.set){
@@ -601,6 +605,9 @@ export class Worker {
         if(rejectedPrompt)await reportPlanningIssue(this.ledger.dir,id,rejectedPrompt);
         return;
       }
+      if((p.characterIds||[p.characterId]).some(key=>people.find(person=>person.id===key)?.group)){
+        await this.ledger.mark(id,"skipped",{stage:"select a group member"});return;
+      }
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
       if(reservedTime(this.quiet)){await this.ledger.mark(id,"skipped",{stage:"reserved provider quiet hours started"});return;}
       if(this.spool)await this.spool.capacity();
@@ -610,6 +617,10 @@ export class Worker {
       if(direct&&(pictured.length!==manual.req.characterIds.length||manual.req.characterIds.some(id=>!pictured.includes(id))))throw new Error("Planned cast differs from requested cast");
       const cast=pictured.map(id=>people.find(x=>x.id===id));
       if(cast.some(x=>!x||x.group))throw new Error("Unknown planned character");
+      const route=editorRoute(cfg,p,cast);
+      if(route.blocked){
+        await this.ledger.mark(id,"skipped",{stage:"pair needs two hearts and a multi-image editor"});return;
+      }
       // "Another 📸", as on main: the picked photo is a reference, so its place, light and
       // outfit carry over. It never counts as a likeness view for learning.
       let followed=false;
@@ -709,11 +720,13 @@ export class Worker {
       reportPhoto("posting");
       await this.heartbeat(ext,"posting photo").catch(()=>{});
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
-      const solo=!followed&&cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
-      const feedback=solo?{solo:cast[0].id,editor:editorId(cfg),
-        angles:cast[0].refs.slice(1,Math.min(3,referenceCapacity(cfg)-Number(!!p.clothing))).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
+      const solo=!followed&&!result.written&&result.usedHeart!==false&&cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
+      const feedback=solo?{solo:cast[0].id,editor:editorId(!cfg.shared&&result.usedHeart?{...cfg,edit:result.model}:cfg),
+        angles:result.usedAngles??cast[0].refs.slice(1,Math.min(3,referenceCapacity(cfg)-Number(!!p.clothing))).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
         imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
-      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...(cast.length===1?{referencePerson:cast[0].id}:{}),...feedback,...(typeof result.cost==="number"?{cost:result.cost}:{})});
+      await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,
+        ...(["written appearance","compatible editor"].includes(result.recovered)?{imageRecovery:result.recovered+" → "+result.model}:{}),
+        ...(cast.length===1?{referencePerson:cast[0].id}:{}),...feedback,...(typeof result.cost==="number"?{cost:result.cost}:{})});
       if(!await allowed()||((series||intent.follow)&&!await sourceCurrent())){await this.ledger.mark(id,"gallery-only");return;}
       if(retry){
         // Gallery only. Never advance a cursor, update a wardrobe or post to chat.

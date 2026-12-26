@@ -4,7 +4,7 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
-## Test worker 0.15.0
+## Test worker 0.16.0
 
 For an existing **direct** installation, pause jobs and wait for the drained confirmation. Back up Marinara. In the Unraid terminal, run the following block. It checks for the existing installation, makes a private backup of worker appdata beside the current directory and starts the installer. Press Enter at the prompts to keep saved values. Keep the backup private because it can contain provider keys.
 
@@ -26,7 +26,9 @@ For an existing **direct** installation, pause jobs and wait for the drained con
 )
 ```
 
-Check for **0.15.0**. Under **Marinara → Settings → Addons → Personal Extensions** replace Chroma Likeness with [Chroma-Likeness-Marinara-4.5.1-server.42.zip](../releases/Chroma-Likeness-Marinara-4.5.1-server.42.zip). Approve the replacement and reload each open Marinara tab. Verify monitoring scope, model selections and budgets before resuming. See [Docker writer controls](README.md#docker-writer-controls). The standard installation instructions below still target the main release.
+Check for **0.16.0**. Under **Marinara → Settings → Addons → Personal Extensions** replace Chroma Likeness with [Chroma-Likeness-Marinara-4.5.1-server.43.zip](../releases/Chroma-Likeness-Marinara-4.5.1-server.43.zip). Approve the replacement and reload each open Marinara tab. Verify monitoring scope, model selections and budgets before resuming. See [Docker writer controls](README.md#docker-writer-controls). The standard installation instructions below still target the main release.
+
+Review [group cards and editor fallbacks](README.md#group-cards-and-editor-fallbacks). Automatic group detection follows the existing friend setting. Alternate pair editors and written looks require opt-in. Z-Image repaint handoff follows the original setting.
 
 The default [automatic photo checks](README.md#automatic-photo-checks) recognize indirect requests and use your existing initiative and story settings. For broader coverage, choose **Settings → Server · photo checks → Every eligible reply** and save. Each extra check may use a paid writer call and a daily job even without a photo. Confirm **Photo checks** in Docker companion. **Use Docker’s setting** preserves the CLI setting. **Photo cues and initiative** overrides it.
 

@@ -99,6 +99,8 @@ export function companionReport(config,settings,env=process.env){
     return {...report,warning:e instanceof TypeError?"Invalid provider settings. Save settings again.":e.message};
   }
   report.writer={provider:cfg.provider,model:modelId(cfg.writer)};
+  report.discovery=config.autoFriends==="off"?"manual":"automatic";
+  report.editorFallback=cfg.shared?"shared Engine":cfg.fallback;
   report.image={provider:cfg.imageProvider,gen:modelId(cfg.gen),edit:modelId(cfg.edit)};
   if(!report.writer.model||cfg.imageProvider!=="comfyui"&&!report.image.gen)report.warning="Save valid writing and image model IDs.";
   else if(cfg.imageProvider!=="comfyui"&&!report.image.edit)report.warning="Select a compatible model for hearted pictures.";

@@ -1,5 +1,6 @@
 import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange,spicyQuality} from "./spicy-prompts.mjs";
-import {planningTurns,photoInstructions} from "./photo-policy.mjs";
+import {editorRoute,editorSettings,editSpec,writtenInput} from "./editor-routing.mjs";
+import {speakerEvidence,planningTurns,photoInstructions} from "./photo-policy.mjs";
 import { HttpError, parse } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {adultAnchor,adultWording,heatRule,mentionsMinor,minorMatch} from "./adult-rules.mjs";
@@ -11,8 +12,8 @@ export const spicyGenerators=new Set(["bytedance/seedream-5.0-pro/text-to-image"
 
 function spicyConfig(models,key){
   if(!key?.trim())throw Error("Enter your SpicyAPI key in Chroma’s Settings (or CHROMA_SPICYAPI_KEY on the server) to use SpicyAPI pictures");
-  if(!spicyEditProfile(models?.edit)||!spicyGenerators.has(models?.gen))
-    throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5, FLUX.2 Pro, FLUX.2 Dev or Qwen Image Edit Spicy for edits");
+  if(!editSpec(models?.edit)||!spicyGenerators.has(models?.gen))
+    throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5, FLUX.2 Pro, FLUX.2 Dev Qwen Image Edit Spicy or Z-Image Turbo/Base LoRA for edits");
   return {gen:models.gen,edit:models.edit,imageKey:key.trim()};
 }
 
@@ -36,7 +37,7 @@ export function validate(config, env=process.env) {
   if(imageProvider==="spicyapi"){
     if(shared)throw Error("SpicyAPI requires direct mode. Disable the shared media overlay first.");
     if(!textKey||!writer)throw Error("Configure a writing model and key");
-    return {provider,textKey,writer,imageProvider,shared,...spicyConfig(config.models,spicyKey),
+    return {provider,textKey,writer,imageProvider,shared,...editorSettings(config),...spicyConfig(config.models,spicyKey),
       ratio:config.ratio||"auto",style:config.style||"auto",explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
   }
   if(!shared&&imageProvider==="comfyui"){
@@ -48,7 +49,7 @@ export function validate(config, env=process.env) {
     const gen=config.comfyModels?.gen,edit=config.comfyModels?.edit||gen;
     if(!textKey||!writer||[gen,edit].some(v=>typeof v!=="string"||!v.trim()||v.length>256||/[\x00-\x1f]|(^|[\\/])\.\.([\\/]|$)/.test(v)))
       throw Error("Save a ComfyUI model and configure the writer");
-    return {provider,textKey,writer,imageProvider,shared,gen,edit,comfyOrigin:url.origin,comfy:config.comfy,
+    return {provider,textKey,writer,imageProvider,shared,...editorSettings(config),gen,edit,comfyOrigin:url.origin,comfy:config.comfy,
       ratio:config.ratio||"auto",style:config.style||"auto",negative:config.negative===undefined?defaultNegative:clean(String(config.negative),1500)};
   }
   const ou=imageProvider==="openuncensored";
@@ -61,7 +62,7 @@ export function validate(config, env=process.env) {
   }
   if(!textKey||!writer||(!shared&&!imageKey)||!models?.gen)throw new Error("Save explicit models and configure provider keys (server environment or extension)");
   // The current client retired new locked-photo generation; ignore stale legacy lock settings.
-  return {provider,textKey,writer,imageProvider,shared,imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto",
+  return {provider,textKey,writer,imageProvider,shared,...(!shared?editorSettings(config):{}),imageKey,gen:models.gen,edit:models.edit,ratio:config.ratio||"auto",style:config.style||"auto",
     negative:config.negative===undefined?defaultNegative:clean(String(config.negative),1500),explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
 }
 
@@ -330,6 +331,7 @@ export function initialPortrait(card,person) {
   const [owner,slot,...rest]=person.split("~friend~");
   const friend=slot&&c.extensions?.chromaLikenessFriends?.[slot];
   if(owner!==card.id||rest.length||(slot!==undefined&&(!/^f[a-z0-9]+$/.test(slot)||!friend?.name)))throw Error("Unknown portrait subject");
+  if(!slot&&c.extensions?.chromaLikenessGroup===true)return null;
   const profile=slot?friend.profile:c.extensions?.chromaLikenessProfile;
   if(profile&&profile.version!==1)throw Error("Unsupported profile");
   const description=slot?friend.description:c.description;
@@ -509,7 +511,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     "Read recent turns oldest to newest. The final correction overrides earlier descriptions, then current tracker, then remembered state. Low confidence scores mean pay extra attention to matching that trait to the heart. Match speaker IDs and quoted speaker labels. Never picture a group card itself.",
     "Even with picture false, optionally update mood {level:0-10,note}, location, time, date, weather, activity and outfits by ID only on clear evidence. Preserve unchanged garments when one changes. Use the complete resulting outfit.",
     "For lookMode extract, return looks by ID with only stable physical traits explicitly in that card. For imagine, fill in unspecified physical traits consistently. Omit clothes, dialogue and setting. Apply the look to the prompt.",
-    options.discover?"For named adult fictional characters who speak or participate in at least two separate replies, return newPeople as [{host:card ID,name,appearance}] and userName if known. Exclude the player, bystanders and names only mentioned in passing.":"",
+    options.discover?"For named adult fictional characters who speak or participate in at least two separate replies, return newPeople as [{host:card ID,name,appearance}] and userName if known. Exclude the player, bystanders and names only mentioned in passing. If one root card genuinely represents a duo or ensemble, return its ID as groupCard and list each missing member in newPeople even when picture is false. Use speakerLabels as evidence. Separate cards in one chat or a solo character quoting a friend do not qualify. Picture only existing member IDs.":"",
     options.stateOnly?"State update only. Always return picture false.":"",
     options.caption?"Include text, one brief in-character line accompanying a photo.":"",
     options.frame?"Describe only photo "+options.frame.index+" of "+options.frame.total+" in the requested sequence. Return one standalone prompt for this frame, never a collage or a list.":"",
@@ -517,9 +519,12 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   ].join(" ");
   state=wardrobeState(state,people);
   const hasRefs=people.some(p=>p.refs?.length);
-  const editor=cfg.imageProvider==="spicyapi"&&hasRefs&&spicyEditProfile(cfg.edit);
+  const editor=cfg.imageProvider==="spicyapi"&&hasRefs&&editSpec(cfg.edit);
+  const pairFallback=editor&&people.length>1&&(cfg.fallback==="written"||
+    cfg.fallback==="compatible"&&people.filter(c=>c.refs?.length).length>1);
+  const pairHint=pairFallback?" For a pair describe both people together, including appearance, clothing and positions. A compatible route will be selected separately.":" Decline a two-person reference edit.";
   const hint=editor?" For a reference edit, omit age and identity details already supplied by the reference. "+editor.writer+
-    " Write the prompt in up to "+editor.scene+" characters."+(editor.refs===1?" Decline a two-person reference edit.":""):
+    " Write the prompt in up to "+editor.scene+" characters."+(editor.refs===1||pairFallback?pairHint:""):
     modelWriterHint(cfg,hasRefs);
   // Longer, concrete scenes for editors that read them (see spicyEditProfile).
   const promptMax=editor?Math.max(1400,editor.scene+400):1400;
@@ -568,7 +573,8 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
       {role:"system",content:system(insist)},
       {role:"user",content:JSON.stringify({mode,daily,manual,requestedScene:set?set.premise||null:direct?.scene||null,...(set?{photoCount:set.count,requestedShots:set.scenes.length?set.scenes:undefined,dare:set.dare||undefined}:{}),requestedCast:direct?.characterIds||null,style:cfg.style,
         memory,tracker:options.tracker,frame:options.frame,previousPhoto:options.previousPhoto,
-        characters:people.map(({id,name,appearance,traits,confidence,closet,group,extract})=>({id,name,appearance,traits,confidence,group,lookMode:extract?.mode,
+        speakerLabels:options.discover?speakerEvidence(turns,options.rootIds||people.filter(p=>!p.owner).map(p=>p.id)):undefined,
+        characters:people.map(({id,name,owner,appearance,traits,confidence,closet,group,extract})=>({id,name,friendOf:owner,appearance,traits,confidence,group,lookMode:extract?.mode,
           outfit:state.outfits?.[id]||"",wardrobeKey:state.outfitKeys?.[id]||null,
           // The worn outfit first, then up to 15 more, so larger wardrobes stay usable by name.
           wardrobe:(closet||[]).slice().sort((a,b)=>(b.key===state.outfitKeys?.[id])-(a.key===state.outfitKeys?.[id])).slice(0,16).map(({key,title,outfit})=>({key,title,outfit:outfit.slice(0,200)}))})),recent})}
@@ -599,9 +605,15 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   let retryRefused=false;
   if(p?.picture===false&&!options.tool&&!first.atLimit&&options.asked&&!manual&&!options.stateOnly){
     if(await options.onRetry?.()===false)retryRefused=true;
-    else p=(await read(await ask(true))).decision;
+    else {
+      const retry=(await read(await ask(true))).decision;
+      if(options.discover&&retry&&typeof retry==="object"&&!Array.isArray(retry)){
+        for(const field of ["groupCard","newPeople","userName"])if(retry[field]==null&&p[field]!=null)retry[field]=p[field];
+      }
+      p=retry;
+    }
   }
-  const updates=options.capture&&p?Object.fromEntries(["outfits","outfitKeys","mood","location","time","date","weather","activity","newPeople","userName","looks"].filter(k=>p[k]!=null).map(k=>[k,p[k]])):null;
+  const updates=options.capture&&p?Object.fromEntries(["outfits","outfitKeys","mood","location","time","date","weather","activity","newPeople","userName","groupCard","looks"].filter(k=>p[k]!=null).map(k=>[k,p[k]])):null;
   const skip=(reason,result=null,why="")=>{options.onSkip?.(reason,why);return result;};
   const why=retryRefused?"no second attempt: text allowance reached or jobs paused":typeof p?.reason==="string"?p.reason.replace(/[\u0000-\u001f\u007f]+/g," ").replace(/\s+/g," ").trim().slice(0,120):"";
   if(options.stateOnly)return skip("state update only",updates?{picture:false,updates}:null);
@@ -621,12 +633,15 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     if(list.length!==set.count||list.some(x=>!x||typeof x!=="object"||Array.isArray(x)))throw new Error("Writer returned no usable photo set");
     const shots=[];
     for(const shot of list){
-      const one=shape({...shot,framing:shot.framing||p.framing},{index:shots.length+1,total:list.length});
+      const one=shape({...shot,change:shot.change||p.change,framing:shot.framing||p.framing},{index:shots.length+1,total:list.length});
       if(!one)return null;
       shots.push(one);
     }
     return {set:true,shots,caption:clean(p.caption,300),...(updates?{updates}:{})};
   }
+  if(options.discover&&updates?.groupCard&&people.some(c=>!c.owner&&c.id===updates.groupCard)&&
+      !people.some(c=>c.id===p.characterId&&!c.group))
+    return skip("select a group member",{picture:false,updates});
   const one=shape(p);
   return one&&{...(updates?{updates}:{}),...(options.caption?{text:clean(p.text,300)}:{}),...one};
   function shape(p,frame=options.frame){
@@ -643,8 +658,8 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   const ids=[...new Set(requested)];
   if(ids.length>2||ids.some(id=>!people.some(c=>c.id===id&&!c.group))||!ids.includes(p.characterId))throw new Error("Invalid pictured cast");
   if(direct&&(ids.length!==direct.characterIds.length||direct.characterIds.some(id=>!ids.includes(id))))throw new Error("Planned cast differs from requested cast");
-  if(editor&&ids.length>1&&ids.some(id=>people.find(x=>x.id===id).refs?.length)&&
-     (editor.refs===1||ids.some(id=>!people.find(x=>x.id===id).refs?.length)))return skip("pair needs two hearts and a multi-image editor");
+  const route=editorRoute(cfg,p,ids.map(id=>people.find(x=>x.id===id)));
+  if(route.blocked)return skip("pair needs two hearts and a multi-image editor");
   const outfits={},outfitKeys={};
   for(const id of ids){
     const item=people.find(x=>x.id===id)?.closet?.find(x=>x.key===p.outfitKeys?.[id]);
@@ -660,6 +675,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   const requestedRatio={"portrait":"3:4","landscape":"4:3","square":"1:1"}[p.framing];
   const ratio=["1:1","3:4","4:3","2:3","3:2","9:16","16:9"].includes(cfg.ratio)?cfg.ratio:requestedRatio||(mode==="conversation"?"3:4":"4:3");
   return {characterId:p.characterId,characterIds:ids,prompt:adultAnchor+" "+adultWording(prompt),ratio,outfits,outfitKeys,...(spicyWardrobeChange(direct?.scene)?{changeOutfit:true}:{}),
+    ...(editor?.kind==="repaint"&&["big","small"].includes(p.change)?{change:p.change}:{}),
     ...(editor&&spicyLocalEdit(direct?.scene)?{localEdit:true}:{})};
   }
 }
@@ -681,7 +697,7 @@ function spicyRequest(cfg,p,cast,limit=Infinity){
     const cap=Math.min(5000,limit);
     return {...base,prompt:[anchor,scene,...notes,q.look,q.limits].filter(Boolean).join(" ").slice(0,cap),references:[]};
   }
-  const spec=spicyEditProfile(model);
+  const spec=editSpec(model);
   if(!spec||cast.some(person=>!person.refs?.length)||cast.length>spec.refs)
     throw Error("This edit requires one heart per person and a compatible editor");
   const single=cast.length===1;
@@ -696,6 +712,11 @@ function spicyRequest(cfg,p,cast,limit=Infinity){
     if(photo||description)garments.push({index,photo,description,notes:guidance?.emphasis,corrections:guidance?.corrections});
   }
   const scene=p.prompt.startsWith(adultAnchor)?p.prompt.slice(adultAnchor.length).trim():p.prompt;
+  if(spec.kind==="repaint"){
+    const strength=p.change==="big"?0.65:p.change==="small"?0.5:0.6;
+    const prompt=[adultAnchor,scene,...garments.map(g=>g.description),cast[0].traits].filter(Boolean).join(" ");
+    return {...base,prompt:clipPrompt(prompt,Math.min(spec.limit,limit)),references,strength};
+  }
   const prompt=spicyEditPrompt({model,scene,people:cast,angles,garments,local:p.localEdit,
     follow:Boolean(p.followPhoto&&single&&angles>0),anchor:adultAnchor,limit});
   return {...base,prompt,references};
@@ -708,12 +729,21 @@ export function referenceCapacity(cfg){
   }
   if(cfg.imageProvider==="venice"&&/^(?:seedream-v5-(?:5|pro)|qwen-image-3|minimax-h3-image|firered-image)-edit$|^qwen-edit-uncensored$/.test(cfg.edit))return 3;
   if(cfg.imageProvider==="openuncensored"&&/^qwen/.test(cfg.edit))return 3;
-  if(cfg.imageProvider==="spicyapi")return spicyEditProfile(cfg.edit)?.refs??1;
+  if(cfg.imageProvider==="spicyapi")return editSpec(cfg.edit)?.refs??1;
   return 4;
 }
 export function imageRequest(cfg,p,person) {
   const cast=Array.isArray(person)?person:[person];
   if(!cast.length||cast.some(x=>!x))throw new Error("Missing pictured cast");
+  if(!cfg.resolvedEditor){
+    const route=editorRoute(cfg,p,cast);
+    if(route.written){
+      const next=writtenInput(p,cast);
+      return imageRequest({...cfg,resolvedEditor:true},next.plan,next.cast);
+    }
+    const edit=route.edit||route.alternates?.[0];
+    if(edit)cfg={...cfg,edit};
+  }
   if(cfg.imageProvider==="spicyapi")return spicyRequest(cfg,p,cast);
   const faceOnly=cfg.imageProvider==="comfyui"&&cfg.comfyOrigin&&!/klein|flux[-_.]?2/i.test(cfg.edit);
   const cap=referenceCapacity(cfg);
@@ -771,13 +801,48 @@ export function imageRequest(cfg,p,person) {
 }
 export async function image(cfg,p,person,fetcher=fetch){
   if(cfg.shared)throw Error("Shared media must go through Marinara");
+  const cast=Array.isArray(person)?person:[person];
+  const route=editorRoute(cfg,p,cast);
+  if(route.blocked)throw Error("Choose a compatible editor for the requested pair");
+  const original=cfg.edit;
+  cfg={...cfg,resolvedEditor:true};
+  let schema;
+  if(route.alternates){
+    const {inspectEditor}=await import("./spicy-api.mjs");
+    for(const edit of route.alternates){
+      const candidate=imageRequest({...cfg,edit},p,cast);
+      schema=await inspectEditor(candidate,cfg,fetcher);
+      if(schema){cfg={...cfg,edit};break;}
+    }
+    // When no handoff is listed, retain the user's repaint editor.
+    if(!schema&&!route.repaint){
+      if(cfg.fallback==="written"&&cfg.gen)route.written=true;
+      else throw Error("No compatible two-reference editor available");
+    }
+  }else if(route.edit)cfg={...cfg,edit:route.edit};
+  if(route.written){
+    const next=writtenInput(p,cast);
+    p=next.plan;person=next.cast;
+  }
   let request=imageRequest(cfg,p,person);
   const routed=explicitRequest(cfg,p,person,request);
   if(routed){request=routed.request;cfg={...cfg,[request.references.length?"edit":"gen"]:routed.model};}
   if(cfg.imageProvider==="comfyui"){
     const {renderComfy}=await import("./direct-comfy.mjs");
-    return renderComfy(request,cfg,Array.isArray(person)?person:[person],fetcher);
+    try{return await renderComfy(request,cfg,cast,fetcher);}
+    catch(error){
+      if(!error.missingAdapter||cfg.fallback!=="written")throw error;
+      const next=writtenInput(p,cast);
+      const plain=imageRequest(cfg,next.plan,next.cast);
+      return {...await renderComfy(plain,cfg,next.cast,fetcher),written:true,recovered:"written appearance"};
+    }
   }
+  const finish=(result,used=request)=>({
+    ...result,...(route.written?{written:true,recovered:"written appearance"}:
+      used.references.length&&used.model!==original&&!result.recovered?{recovered:"compatible editor"}:{}),
+    ...(cast[0].refs?.length?{usedHeart:used.references[0]===cast[0].refs[0],
+      usedAngles:cast[0].refs.slice(1).filter((ref,i)=>used.references[i+1]===ref).map(referenceId)}:{})
+  });
   if(cfg.imageProvider==="openuncensored"){
     const limit=/^(?:z-image-turbo|lustify-v[78]|chroma|qwen-image|qwen-image-3-edit|qwen-edit-uncensored)$/.test(request.model)?1500:8000;
     request=rebuildToLimit(cfg,p,person,request,limit);
@@ -787,24 +852,25 @@ export async function image(cfg,p,person,fetcher=fetch){
   if(learned>0&&request.prompt.length>learned)request=rebuildToLimit(cfg,p,person,request,learned);
   if(cfg.imageProvider==="spicyapi"){
     const {renderSpicy}=await import("./spicy-api.mjs");
-    try{return await renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed});}
+    if(schema&&!routed)request.editorSchema=schema;
+    try{return finish(await renderSpicy(request,cfg.imageKey,fetcher,{id:cfg.jobId,allowed:cfg.allowed}));}
     catch(e){
       const plan=spicyRecovery(cfg,p,person,request,e);
       // No retry hook (a server test picture) means nobody reserved the second call: don't make it.
       if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
       const r=await renderSpicy(plan.request,cfg.imageKey,fetcher,{id:(cfg.jobId||randomUUID())+"-retry",allowed:cfg.allowed});
-      return {...r,recovered:plan.reason};
+      return finish({...r,recovered:plan.reason},plan.request);
     }
   }
   const negative=request.references.length?"":cfg.negative;
-  try{return await renderImage(request,cfg.imageKey,fetcher,negative,cfg.retryDelayMs);}
+  try{return finish(await renderImage(request,cfg.imageKey,fetcher,negative,cfg.retryDelayMs));}
   catch(e){
     const plan=imageRecovery(cfg,p,person,request,e);
     // The retry is a second paid image call: the worker reserves and records it first.
     // Without a hook that says yes (a server test picture), it is never made.
     if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
     const r=await renderImage(plan.request,cfg.imageKey,fetcher,plan.request.references.length?"":cfg.negative,cfg.retryDelayMs);
-    return {...r,recovered:plan.reason};
+    return finish({...r,recovered:plan.reason},plan.request);
   }
 }
 export async function renderImage({provider,model,ratio,width,height,prompt,references,omitSize},key,fetcher=fetch,negative="",retryDelayMs=1500){

@@ -491,3 +491,78 @@ test("panel every-reply and memory use one writer check, and cue mode restores m
  s.config.serverChecks="cues";rows.push({...reply,id:"b",createdAt:new Date(3000).toISOString()});await worker.tick();
  assert.equal(checks.length,2);assert.equal(checks[1].stateOnly,true);assert.equal(ledger.usage().image,0);
 }));
+
+const duoReplies=["**Mia:** Hello!\nJess: Welcome.\nJess: Come in.\nScene: Cafe","Mia: Tea?\n*Jess*: Yes!"]
+  .map((content,i)=>({...reply,id:"duo"+i,content,createdAt:new Date(2000+i*500).toISOString()}));
+const ensemble={name:"Mia & Jess",id:"p",refs:[]};
+const proposal={groupCard:"p",newPeople:[{name:"Mia",host:"p"},{name:"Jess",hostCard:"p"}]};
+function duoApi(ext={}){
+  const writes=[],card={...ensemble,data:{extensions:ext}};
+  return {writes,character:async()=>structuredClone(card),request:async(path,method,b)=>{
+    assert.equal(method,"PATCH");assert.equal(path,"/api/characters/p");assert.equal(b.skipVersionSnapshot,true);
+    const change=b.data.extensions;writes.push(change);
+    if(change.chromaLikenessFriends)Object.assign(ext.chromaLikenessFriends??={},change.chromaLikenessFriends);
+    else Object.assign(ext,change);
+  }};
+}
+test("writer receives distinct speaker counts per card and can flag a duo without requesting a picture",async()=>{
+  for(const discover of [true,false]){
+    const reply=await plan({provider:"nanogpt",writer:"writer"},[user("Mia: test"),...duoReplies],[ensemble],"conversation",null,async(_,o)=>{
+      const [sys,details]=JSON.parse(o.body).messages,body=JSON.parse(details.content);
+      assert.equal(sys.content.includes("groupCard"),discover);
+      assert.deepEqual(body.speakerLabels,discover?[{host:"p",name:"Mia",replies:2},{host:"p",name:"Jess",replies:2}]:undefined);
+      return Response.json({choices:[{message:{content:JSON.stringify({picture:false,...proposal})}}]});
+    },{},false,null,{capture:true,stateOnly:true,discover});
+    assert.equal(reply.picture,false);assert.deepEqual(reply.updates,proposal);
+  }
+});
+test("worker confirms members first, keeps unrelated data, and never renders the newly classified host",()=>fixture(async({worker,rows,s,api,providers,ledger,deliveries})=>{
+  const ext={custom:"untouched"},mock=duoApi(ext);
+  Object.assign(api,mock);providers.profile=profile;rows.splice(0,rows.length,...duoReplies);s.serverRuntime.enabledAt=2250;s.config.serverChecks="every-reply";
+  providers.plan=async()=>({characterId:"p",prompt:"At the cafe",updates:proposal});
+  await worker.tick();
+  assert.deepEqual(Object.values(ext.chromaLikenessFriends).map(v=>v.name),["Mia","Jess"]);
+  assert.equal(ext.chromaLikenessGroup,true);assert.equal(ext.custom,"untouched");assert.equal(mock.writes.length,3);
+  assert.equal(deliveries.length,0);assert.equal(ledger.usage().image,0);
+  assert.equal(Object.values(ledger.state.jobs)[0].stage,"select a group member");
+  rows.push({...reply,id:"next",content:"Jess: Here is my photo!",createdAt:new Date(4000).toISOString()});
+  providers.plan=async(_,turns,people)=>{
+    assert.equal(people[0].group,true);
+    return {characterId:people.find(p=>p.name==="Jess").id,prompt:"At the cafe",updates:proposal};
+  };
+  await worker.tick();assert.equal(deliveries.length,1);assert.equal(mock.writes.length,3);
+}));
+test("group detection cannot combine speakers across unrelated, duplicated, hidden or player turns",async()=>{
+ const [a,b]=duoReplies;
+ for(const second of [a,{...b,role:"user"},{...b,extra:{hiddenFromAI:true}},{...b,extra:{hiddenFromAICharacterIds:["p"]}},
+   {...b,extra:{chromaLikeness:true}},{...b,characterId:"q"},{...b,characterId:null},{...b,content:"Mia and Jess walk."},
+   {...b,content:"Mia: Hi\nJess: "},{...b,content:"> Mia: Hi\n> Jess: Hi"}]){
+    const api=duoApi({chromaLikenessFriends:{fa:{name:"Mia"},fb:{name:"Jess"}}});
+    await discover(api,{}, {id:"chat",characterIds:["p","q"]},[{...ensemble},{id:"q",name:"Rae"}],[a,second],[],enabled,null,"p");
+    assert.equal(api.writes.length,0,JSON.stringify(second));
+ }
+});
+test("existing members enable classification, but solo overrides, hearts, skipped names, pauses and conflicting cards win",async()=>{
+ for(const [extra,config,active,who,expected] of [[{},{},true,null,true],[{chromaLikenessGroup:false},{}],
+   [{chromaLikenessProfile:{anchor:{}}},{}],[{chromaLikenessGroup:true},{}],[{},{autoFriends:"off"}],
+   [{},{friendSkip:["p/jess"]}],[{},{},false],[{},{},true,"Mia"]]){
+    const api=duoApi({...extra,chromaLikenessFriends:{fa:{name:"Mia"},fb:{name:"Jess"}}});
+    const rows=duoReplies.map(t=>({...t,characterId:undefined}));
+    await discover(api,config,{id:"chat"},[{...ensemble}],rows,undefined,async()=>active!==false,who,"p");
+    assert.equal(api.writes.length,expected?1:0);
+ }
+});
+test("an exact two-name title plus attributed members survives an omitted groupCard field",async()=>{
+ const api=duoApi();
+ assert.equal(await discover(api,{}, {id:"chat"},[{...ensemble}],duoReplies,proposal.newPeople,enabled),"p");
+ const single=duoApi();
+ assert.equal(await discover(single,{}, {id:"chat"},[{...ensemble,name:"Ren"}],duoReplies,proposal.newPeople,enabled),undefined);
+ assert.ok(!single.writes.some(w=>w.chromaLikenessGroup));
+});
+test("a requested retry does not lose discovery from the first writer answer",async()=>{
+ let calls=0;
+ const result=await plan({provider:"nanogpt",writer:"writer"},duoReplies,[ensemble],"conversation",null,async()=>
+   Response.json({choices:[{message:{content:JSON.stringify(calls++?{picture:false}:{picture:false,...proposal})}}]}),
+   {},false,null,{discover:true,capture:true,asked:true,onRetry:async()=>true});
+ assert.equal(calls,2);assert.deepEqual(result.updates,proposal);
+});

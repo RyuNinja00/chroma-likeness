@@ -1,14 +1,22 @@
 # Chroma Likeness handoff
 
-Updated December 26, 2026 · [Client 4.5.1-server.42](releases/Chroma-Likeness-Marinara-4.5.1-server.42.zip) · Native Docker worker **0.15.0** (integration build)
+Updated December 26, 2026 · [Client 4.5.1-server.43](releases/Chroma-Likeness-Marinara-4.5.1-server.43.zip) · Native Docker worker **0.16.0** (integration build)
 
 ## Where to resume
 
-Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Use server.42 for the new controls.
+Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Use server.43 for the new controls.
+
+## Group cards and direct editors in 0.16.0
+
+[Upgrade on Unraid](server/UNRAID.md#test-worker-0160) and [settings guide](server/README.md#group-cards-and-editor-fallbacks). This milestone builds on 0a0cba7. The worker corroborates group proposals with repeated host-specific speakers, reads back member saves and honors a card-wide solo override. Z-Image repaint strength and handoff now follow the client controls. Pair substitution and written likenesses are optional. The worker checks alternate SpicyAPI schemas before upload and records the actual editor for feedback.
+
+- Test with a disposable duo card, two visible labeled replies and an unrelated chat with separate speakers. Verify the host is excluded and member hearts survive a solo override and reset.
+- Check small and large repaints, manual sets, two-heart pairs, and missing IPAdapter nodes using the offline provider fixtures. Live model availability, provider charges, rendered likeness, Marinara UI and Unraid installation remain unverified.
+- Remaining differences include unlabeled ensembles, new members becoming available only on a subsequent plan, wider model negotiation, remote-only image outputs and additional clip models. Keep the native runtime browser independent and main unchanged.
 
 ## Native parity in 0.15.0
 
-The [comparison](server/MAIN-COMPARISON.md#december-26-follow-up) and [Unraid upgrade](server/UNRAID.md#test-worker-0150) cover the changes since `7dc58de`. No migration or background paid feature is enabled by installation. Locked photos remain out of scope.
+The [comparison](server/MAIN-COMPARISON.md#december-26-follow-up) and [Unraid upgrade](server/UNRAID.md#test-worker-0160) cover the changes since `7dc58de`. No migration or background paid feature is enabled by installation. Locked photos remain out of scope.
 
 - Exercise **Server · photo checks** in one monitored chat first. Verify that the worker reports the saved mode. Compare Preview with a fresh indirect request. Check 16-turn continuity, a three-photo set and refusals. Restore **Use Docker’s setting** to inherit the existing volume preference.
 - Verify recurring friend discovery and rollback on disposable cards, mixed outfit edits and rating history, and correct reference selection when an editor has limited slots.
@@ -17,7 +25,7 @@ The [comparison](server/MAIN-COMPARISON.md#december-26-follow-up) and [Unraid up
 
 ## Docker writer controls and continuity in 0.14.0
 
-See the [migration review](server/MAIN-COMPARISON.md#docker-controls-and-wardrobe-review) and [installation steps](server/UNRAID.md#test-worker-0150). Keep main unchanged pending approval.
+See the [migration review](server/MAIN-COMPARISON.md#docker-controls-and-wardrobe-review) and [installation steps](server/UNRAID.md#test-worker-0160). Keep main unchanged pending approval.
 
 - Client server.41 queues preview, draft and outfit suggestions through the manual queue with an explicit text-only marker. The worker returns a bounded suggestion in the latest manual result for the selected chat. The result never enters the automatic cursor, image or learning paths. The UI checks the active chat and selection before applying edits.
 - The optional collector retains up to 15 temporary outfits without evicting existing records. A save command promotes a matching temporary item in place. Automatic solo sets can reuse their first frame before a heart exists. Follow-ups verify the prior delivery in the ledger. Scheduled photos identify the slot and select a primary character.
@@ -77,7 +85,7 @@ Both worker downloads were built from commit `29a2e6c`. For a later release, reg
 ## Upgrade and verification
 
 1. **Browser only** · Existing server.40 remains usable. For an older client, replace it with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
-2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Replace the existing client with server.41 and approve it. Update the existing worker using [Unraid](server/UNRAID.md#test-worker-0150) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
+2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Replace the existing client with server.41 and approve it. Update the existing worker using [Unraid](server/UNRAID.md#test-worker-0160) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
 3. **Before resuming** · Confirm the client version in the Activity log and worker 0.14.0 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
 
 **Earlier checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).

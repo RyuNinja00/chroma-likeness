@@ -4,9 +4,29 @@
 
 The service now runs directly in Node.js 22. No Chromium, Playwright, browser profile, DOM emulator, or browser session is required for automatic processing. The ordinary personal extension remains the settings/manual UI. The worker uses Marinara's authenticated REST APIs and the approved extension's shared storage. The default setup leaves Marinara unchanged. [Optional shared scheduling](#shared-marinara-media-scheduling-and-comfyui) requires a derived Engine image. Both setups use the approved extension and an unprivileged worker.
 
+## Group cards and editor fallbacks
+
+Use worker **0.16.0** and client **server.43**. Check the active settings under **Docker companion**.
+
+**Groups** · Leave **Other characters in a chat** on automatic to let ordinary writer checks discover groups. No additional check runs just for discovery. Two different members must each speak by name in two distinct visible replies from the same host within the last 16 turns. Labels such as **Mia:** and **Jess:** count. The writer must identify the group or an exact two-name card title must match both attributed members. Both members must be saved first. User messages, hidden turns, duplicate replies and ordinary narration cannot establish a group. A saved main heart blocks automatic conversion.
+
+The host remains in the roster. Choose its individual members for pictures and first portraits. A newly detected group cannot be rendered as one person. If the writer selected the host, that job skips and the next plan can use the saved members. When a chat has only group cards, scheduled photos prefer a hearted member. To correct a card across all chats, pause and drain Docker, select the host, then use **Recurring friends** to mark the group, keep it solo or reset automatic detection. Hearts, friends and outfits stay saved.
+
+**Direct editors** · For SpicyAPI Z-Image Turbo or Base LoRA, choose the original **Repaint editors** preference. A small adjustment uses strength 0.5, an unspecified change uses 0.6 and a large repaint uses 0.65, within the live schema range. A major pose, setting or outfit change can go to Seedream 5.5, then 5.0 Pro, then Qwen. Choose Qwen first or turn handoff off to keep the repaint editor. Prices can vary. The worker checks candidate schemas before uploading any reference. If no candidate fits, a solo repaint stays on its selected model when available.
+
+**Server · editor fallback** controls direct pair and missing-reference support independently of the repaint setting. It leaves shared Engine workflows and existing paid retry settings alone.
+
+| Setting | Behavior |
+| --- | --- |
+| Keep the chosen pair editor (default) | Skip an incompatible pair. Stop if SDXL face support is unavailable. |
+| Allow a compatible pair editor | Two saved hearts can use Seedream on SpicyAPI or Runware Edit Plus on Runware when the selected editor accepts only one. This can change the price. |
+| Also allow written looks | Adds generation from appearance notes when SpicyAPI cannot use both hearts, a direct editor is unset on a supported provider, or a required SDXL IPAdapter node is missing. Each person needs usable saved traits or a dedicated look. Faces can change. |
+
+A model lookup does not submit an image. The worker reserves the attempt before contacting the provider, so even a failed lookup can consume local allowance. It stops on authentication, connection or rate errors during selection. Written generation sends no reference photos and earns no heart match credit. Activity shows a successful handoff separately from a paid retry. A SpicyAPI prompt-length error on submission can trigger a single budgeted retry with a shorter prompt. The worker retains only the numeric limit from that error.
+
 ## Direct providers and moving photos
 
-Use [worker 0.15.0 and client server.42](UNRAID.md#test-worker-0150) together. Existing provider choices stay in place. The worker queues one job at a time across all monitored chats. A long clip or local render can delay other chats.
+Use [worker 0.16.0 and client server.43](UNRAID.md#test-worker-0160) together. Existing provider choices stay in place. The worker queues one job at a time across all monitored chats. A long clip or local render can delay other chats.
 
 - **ComfyUI** · Set `CHROMA_COMFY_URL` on the Docker host to a trusted HTTP(S) origin reachable from the worker. Choose ComfyUI in Chroma. Pick models from the client catalogue or type exact filenames. The browser address never controls worker requests. Use the separate shared Engine setup for a credentialed connection or a custom graph. That setup keeps its own workflow.
 - **SDXL** · Chroma uses the original speed, detail and likeness controls. Hearts require IPAdapter Plus Face. A pair can have zero, one or two hearts. A single heart applies to its own side. Clothing guidance stays textual with this face adapter. Missing dependencies can stop the job before rendering.
@@ -16,7 +36,7 @@ Use [worker 0.15.0 and client server.42](UNRAID.md#test-worker-0150) together. E
 
 ## Docker writer controls
 
-Use **worker 0.15.0** and [client 4.5.1-server.42](../releases/Chroma-Likeness-Marinara-4.5.1-server.42.zip) together. Keep your existing monitoring settings and provider configuration. An active worker with the new controls advertises `writerTools: 1`. In browser mode or with older workers the original client controls still use the browser writer.
+Use **worker 0.16.0** and [client 4.5.1-server.43](../releases/Chroma-Likeness-Marinara-4.5.1-server.43.zip) together. Keep your existing monitoring settings and provider configuration. An active worker with the new controls advertises `writerTools: 1`. In browser mode or with older workers the original client controls still use the browser writer.
 
 | Control | With this worker |
 | --- | --- |
@@ -37,7 +57,7 @@ Available since worker 0.13.5 with client server.40. In **Chat (Conversation) ·
 
 The default **cues** mode checks for photo actions, indirect requests like “Show me your outfit”, short replies to a recent offer and sends like “📸 Here I am”. It also asks the writer to evaluate a scene when your initiative or story setting allows a spontaneous photo. The writer can decline. A possible cue alone does not authorize a second writer call. The worker can consider more replies than 0.13.4, so check your rolling limits.
 
-In client server.42, **Server · photo checks** has three choices. **Use Docker’s setting** inherits the volume switch below. **Photo cues and initiative** or **Every eligible reply** overrides the switch. Save changes and look for **Photo checks** in Docker companion. Preview uses the same setting. Each photo plan considers up to 16 visible turns with the existing 21,600-character dialogue ceiling, reserving up to 6,000 characters for each of the two latest turns.
+In client server.43, **Server · photo checks** has three choices. **Use Docker’s setting** inherits the volume switch below. **Photo cues and initiative** or **Every eligible reply** overrides the switch. Save changes and look for **Photo checks** in Docker companion. Preview uses the same setting. Each photo plan considers up to 16 visible turns with the existing 21,600-character dialogue ceiling, reserving up to 6,000 characters for each of the two latest turns.
 
 For the earlier client's broader coverage, you can ask the writer to check **every eligible reply** in all monitored chats, including replies during the gap between unsolicited photos. This sends more conversation context to your configured writer. **Each extra check can cost a writer call and one job even if it produces no image.** Review scope and limits before enabling. To set the Docker default on a direct Unraid installation run the following command.
 
@@ -200,9 +220,9 @@ With automatic friend discovery enabled, a writer proposal needs a known host an
 
 ## Install or upgrade
 
-Use [the Unraid integration update](UNRAID.md#test-worker-0150) for the paired client and worker. Older clients can keep running but do not expose the new Docker controls.
+Use [the Unraid integration update](UNRAID.md#test-worker-0160) for the paired client and worker. Older clients can keep running but do not expose the new Docker controls.
 
-**Testing 0.15.0 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include all worker modules. Check that the panel reports **0.15.0**.
+**Testing 0.16.0 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include all worker modules. Check that the panel reports **0.16.0**.
 
 ### Update an existing Compose worker to 0.13.2
 
@@ -305,6 +325,7 @@ Chroma now uses the same edit instructions in its manual extension tools and the
 | [Seedream 5.0 Pro](https://spicyapi.ai/models/seedream-5-0-pro) | The first reference establishes identity. The prompt identifies other sources, describes the change and preserves details outside a targeted edit. |
 | [Seedream 5.5](https://spicyapi.ai/models/seedream-5-5) | The requested result comes first. Numbered source roles distinguish people, alternate angles and clothing. Pair prompts keep names attached to each person's traits and garments. |
 | [FLUX.2 Pro](https://spicyapi.ai/models/flux-2-pro) / FLUX.2 Dev | Up to three images. The change comes first, then the source roles, look, notes, keep list and anatomy, all in positive wording (FLUX.2 has no negative prompt). An eligible failed FLUX.2 task can retry once on Seedream 5.5. When a fallback editor accepts only one source, a pair can switch to text generation with written traits. |
+| Z-Image Turbo / Base LoRA | Single primary heart, a description of the finished photo and a schema-checked repaint strength. See [editor fallbacks](#group-cards-and-editor-fallbacks). |
 | [Qwen Image Edit Spicy](https://spicyapi.ai/models/qwen-image-spicy-edit) | One main heart in `image_url`. The change comes first, followed by what to retain. Clothing and learned corrections use words. No second image or pair edit. The 800-character target is Chroma's brevity setting. |
 
 **Edit prompt budgets** · Seedream targets 3,300 characters overall with up to 1,400 for the scene. FLUX.2 targets 1,800 overall with up to 1,200 for the scene. Both use concrete details about framing, light, pose and garments. The builder reserves space for the requested change and reference roles, then trims optional detail when a provider reports a tighter limit. See [the recovery handoff](../HANDOFF.md#prompt-recovery-in-server40-and-worker-0131) for retries and billing.

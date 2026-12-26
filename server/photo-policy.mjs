@@ -30,6 +30,30 @@ export function planningTurns(turns,includeReply){
   return rows;
 }
 
+export const pseudoSpeaker=/^(user|you|me|narrator|assistant|system|player|note|ooc|scene|setting|time|location|mood|outfit|status|image|photo|stranger|someone|man|woman|girl|boy|bartender|driver|guard|everyone|the|waiter|waitress)$/i;
+// Count a speaker only once per reply. Keep card attribution, including when
+// several independent cards are in the chat. Missing IDs are ambiguous then.
+export function speakerEvidence(turns,roots){
+  const counts=new Map(),seen=new Set();
+  for(const turn of turns.slice(-16)){
+    if(!turn.id||seen.has(turn.id)||turn.role==="user")continue;
+    const [row]=planningTurns([turn]);
+    const host=row?.characterId||(!turn.characterId&&roots.length===1?roots[0]:null);
+    if(!row||!roots.includes(host))continue;
+    seen.add(turn.id);
+    const labels=new Set();
+    for(const m of row.content.slice(0,6000).matchAll(/^[ \t*_]*(\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+)?)[*_]*[ \t]*:[*_ \t]*\S/gmu)){
+      const name=m[1],key=name.split(" ")[0].toLowerCase();
+      if(name.length>60||pseudoSpeaker.test(key)||labels.has(key))continue;
+      labels.add(key);
+      const id=JSON.stringify([host,key]);
+      if(!counts.has(id)&&counts.size<32)counts.set(id,{host,name,replies:0});
+      if(counts.has(id))counts.get(id).replies++;
+    }
+  }
+  return [...counts.values()];
+}
+
 const picture=/\b(?:photos?|pictures?|pics?|selfies?|snapshots?|photographs?|polaroids?|images?|nudes?)\b|📸|📷/i;
 const send=/\b(?:send|sent|sends|sending|share|shares|shared|sharing|uploads?|uploaded|attache[sd]|attach|posting|posts?|posted)\b/i;
 const visual=/\b(?:show me|let me see|(?:can|could|may) i see|(?:want|love|like) to see)\s+(?:(?:a |the |your |that |this |those |my |new |current |whole ){0,3}(?:outfit|look|dress|shirt|suit|costume|jacket|hair|haircut|face|smile|friend|roommate|you|both of you|two of you)|what (?:you|she|they)(?:['’]re|['’]s| are| is)? (?:wearing|look|looks)|how (?:it|that|this|you) looks?)\b/i;

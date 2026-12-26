@@ -105,3 +105,8 @@ test("declined portrait keeps last candidate and never falls back to an edit",()
   assert.deepEqual(calls,[]);assert.equal(shared["serverPortrait/c"].id,"old");
   assert.equal(shared["serverManualResult/c"].status,"skipped");
 }));
+test("group cards cannot become a solo portrait, but a selected member still can",()=>{
+ const group=structuredClone(card);group.data.extensions.chromaLikenessGroup=true;
+ assert.equal(initialPortrait(group,"p"),null);
+ assert.equal(initialPortrait(group,"p~friend~f1").name,"Robin");
+});

@@ -50,3 +50,21 @@ test("browser outfit edits share the native history format and discovery undo pr
  for(const update of [{name:"Other"},{auto:false},{profile:{}},{closet:{}},{notes:"Keep this"}])
    assert.equal(pristine({...friend,...update},"Ren"),false);
 });
+test("group role controls write only the flag, respect pause and verify a solo override and reset",async()=>{
+ const ext={chromaLikenessGroup:true,chromaLikenessFriends:{fa:{name:"Jess"}}},writes=[];
+ const card={id:"p",name:"Duo",group:true},settings={config:{},serverRuntime:{enabled:true}};
+ const ctx={cards:[card],chatId:"chat",characterSelect:field("p"),window:{confirm:()=>true},serverStore:{get:async()=>settings},
+  serverError:false,config:{},flushServer:async()=>{},verifyDockerRevision:()=>{},serverDrained:()=>false,
+  enc:x=>x,parse:x=>x,selectChat:async()=>{},refreshCompanions:()=>{},paint:async()=>{},note:()=>{},
+  host:async(path,method,b)=>{
+   assert.equal(path,"/characters/p");
+   if(method){writes.push(Object.keys(b.data.extensions));Object.assign(ext,b.data.extensions);}
+   return {data:{extensions:ext}};
+  }};
+ const change=control("setCardRole","\nbutton(castBox,",ctx);
+ await assert.rejects(change(false),/Pause server/);assert.equal(writes.length,0);
+ ctx.serverDrained=()=>true;await change(false);assert.equal(ext.chromaLikenessGroup,false);
+ card.group=false;card.forceSolo=true;await change(null);assert.equal(ext.chromaLikenessGroup,null);
+ card.forceSolo=false;await change(true);assert.equal(ext.chromaLikenessGroup,true);
+ assert.deepEqual(writes,Array(3).fill(["chromaLikenessGroup"]));assert.equal(ext.chromaLikenessFriends.fa.name,"Jess");
+});
