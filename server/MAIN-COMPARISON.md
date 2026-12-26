@@ -1,5 +1,20 @@
 # What carries over from main
 
+## December 26 follow-up
+
+Worker **0.15.0** and client **server.42** extend the comparison against browser 4.5.0, standalone 4.6.0 and the prior Docker build at `7dc58de`. The earlier rows below describe their respective versions.
+
+| Area | Current behavior | Remaining differences |
+| --- | --- | --- |
+| Photo recognition | Up to 16 filtered turns. The panel can request writer review of every eligible reply and shows the effective setting. Preview and automatic planning agree. | The default inherits the operator’s setting. Existing refusal, timing and multi-frame limits remain. |
+| Recurring friends | A writer proposal can match repeated names in narration. The panel can undo an unused discovery after a browser-free session. | User-only mentions are excluded. The worker leaves group card classification to the owner. |
+| Clothing | Both wardrobe controls use the same undo history across edits, approvals and quick rating rewrites. An old single previous description remains readable. | Simple votes and reviewed reference evidence retain separate consent and scoring. |
+| Editors | Reference slots prioritize identity, a selected follow-up and approved clothing over extra angles. Direct ComfyUI uses the original checkpoint and Klein workflow builders. OpenUncensored supports generation and editing. | The worker uses known limits, accepts inline OpenUncensored output only and does not negotiate every live model or follow arbitrary asset URLs. Direct SDXL has no garment-image adapter. |
+| Moving photos | Confirmed Wan clips can finish with the browser closed. Source and delivery checks, accounting and recovery apply. | Native clips require a posted Chroma source in recent history. Other video models retain browser handling. |
+| Legacy features | Locked photos were excluded. The original 4.5.0 and 4.6.0 clients already hid the Illustrator watcher. | No new automatic paid watcher was enabled. |
+
+See [direct providers](README.md#direct-providers-and-moving-photos), [photo checks](README.md#automatic-photo-checks), [mock provider tests](test/direct-providers.test.mjs), [clip tests](test/moving-photo.test.mjs) and [context tests](test/context.test.mjs). These are offline checks. They cannot confirm live API responses, appearance fidelity or an Unraid upgrade.
+
 ## Docker controls and wardrobe review
 
 December 26, 2026 · Compared the previous migration audit with the code at `d4f5626` and the pre-migration client. The audit mixes past defects, intentional scope changes and items that need live testing. The following results apply to [client server.41 with worker 0.14.0](README.md#docker-writer-controls).

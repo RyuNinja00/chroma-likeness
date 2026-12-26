@@ -44,9 +44,9 @@ async function fixture(fn,friend=false){
         const data=body.data.extensions;
         Object.assign(item,(friend?data.chromaLikenessFriends.f1.closet:data.chromaLikenessCloset).o1);
       }});
-    const learning={limits:{jobs:10,text:10},quiet:[],config,fetcher:async(url,init)=>{
+    const learning={limits:{jobs:10,text:10},quiet:[],config:{...config},fetcher:async(url,init)=>{
       calls.push(JSON.parse(init.body));assert.equal(init.headers.authorization,"Bearer fake-vision");
-      assert.equal(url,config.provider==="redpill"?"https://api.redpill.ai/v1/chat/completions":"https://api.venice.ai/api/v1/chat/completions");return response(payload);
+      assert.equal(url,learning.config.provider==="redpill"?"https://api.redpill.ai/v1/chat/completions":"https://api.venice.ai/api/v1/chat/completions");return response(payload);
     }};
     let n=0;
     const run=async(action,opts={})=>{
@@ -321,4 +321,20 @@ test("RedPill wardrobe vision needs explicit confirmation and a separate observa
   assert.equal(calls.length,1);
   assert.equal((await run("learn",{visionProvider:"redpill"})).status,"done");
   assert.equal(calls.length,2);
+}));
+
+test("manual edits, approved learning and legacy descriptions restore in order without reviving consent",()=>fixture(async f=>{
+ const {run,item,shared}=f;
+ await run("rate-learn");await run("approve",{conditionProvider:"venice"});
+ assert.ok(item.nativeConditioning);
+ const learned=item.outfit;
+ assert.equal((await run("edit",{title:"Winter",outfit:"Green raincoat"})).status,"done");
+ assert.equal(item.nativeConditioning,null);
+ for(const expected of [learned,"Old coat","earlier"]){
+   const result=await run("restore-description",{outfit:expected,currentDescription:item.outfit,historyAt:item.nativeOutfitHistory[0]?.at??0});
+   assert.equal(result.status,"done");assert.equal(item.outfit,expected);assert.equal(item.nativeConditioning,null);
+   assert.equal(shared["state/a"].outfits.p,expected);assert.equal(shared["state/a"].outfits.q,"Other");
+ }
+ assert.equal(item.nativeOutfitHistory.length,0);assert.equal(item.prevOutfit,null);
+ assert.equal(item.nativeOutfitReferences.items.length,2);
 }));

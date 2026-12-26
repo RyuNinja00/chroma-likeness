@@ -5,7 +5,9 @@ import {join} from "node:path";
 import {pathToFileURL} from "node:url";
 
 const marker=dir=>join(dir,".chroma-check-every-reply");
-export async function everyReply(dir){
+export async function everyReply(dir,mode){
+  if(mode==="every-reply")return true;
+  if(mode==="cues")return false;
   if(!dir)return false;
   try{return (await lstat(marker(dir))).isDirectory();}
   catch(e){if(e.code==="ENOENT")return false;throw e;}
@@ -20,6 +22,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     }
     if(mode==="every-reply"&&!await everyReply(dir))await mkdir(marker(dir),{mode:0o700});
     if(mode==="cues"&&await everyReply(dir))await rmdir(marker(dir));
+    console.log("Docker default (the Chroma photo checks menu can override it).");
     console.log(await everyReply(dir)?
       "Every eligible reply in monitored chats can use a paid writer call and a job, even without an image. Run with cues to switch back.":
       "Cue-based checks plus your saved initiative and story settings.");

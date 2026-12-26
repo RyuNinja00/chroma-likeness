@@ -1,10 +1,10 @@
 # Chroma Likeness on Unraid
 
-This installs one native Docker worker next to an existing Marinara Engine. It runs without a browser, Compose, a plugin or a new listening port. Use this installer for **direct mode** with RedPill, NanoGPT or Venice writing and Venice, SpicyAPI or Runware pictures. Shared scheduling and ComfyUI require the [derived Engine setup](README.md#shared-marinara-media-scheduling-and-comfyui).
+This installs one native Docker worker next to an existing Marinara Engine. It runs without a browser, Compose, a plugin or a new listening port. Use this installer for **direct mode** with RedPill, NanoGPT, SpicyAPI or Venice writing and Venice, SpicyAPI, Runware, OpenUncensored or ComfyUI pictures. Shared scheduling requires the [derived Engine setup](README.md#shared-marinara-media-scheduling-and-comfyui).
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
-## Test worker 0.14.0
+## Test worker 0.15.0
 
 For an existing **direct** installation, pause jobs and wait for the drained confirmation. Back up Marinara. In the Unraid terminal, run the following block. It checks for the existing installation, makes a private backup of worker appdata beside the current directory and starts the installer. Press Enter at the prompts to keep saved values. Keep the backup private because it can contain provider keys.
 
@@ -26,9 +26,11 @@ For an existing **direct** installation, pause jobs and wait for the drained con
 )
 ```
 
-Check for **0.14.0**. Under **Marinara → Settings → Addons → Personal Extensions** replace Chroma Likeness with [Chroma-Likeness-Marinara-4.5.1-server.41.zip](../releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip). Approve the replacement and reload each open Marinara tab. Verify monitoring scope, model selections and budgets before resuming. See [Docker writer controls](README.md#docker-writer-controls). The standard installation instructions below still target the main release.
+Check for **0.15.0**. Under **Marinara → Settings → Addons → Personal Extensions** replace Chroma Likeness with [Chroma-Likeness-Marinara-4.5.1-server.42.zip](../releases/Chroma-Likeness-Marinara-4.5.1-server.42.zip). Approve the replacement and reload each open Marinara tab. Verify monitoring scope, model selections and budgets before resuming. See [Docker writer controls](README.md#docker-writer-controls). The standard installation instructions below still target the main release.
 
-The default [automatic photo checks](README.md#automatic-photo-checks) recognize indirect requests and use your existing initiative and story settings. For broader coverage, `docker exec chroma-likeness node photo-checks.mjs every-reply` allows a paid writer check on each eligible reply across monitored chats. Each extra check can use one daily job even without a photo. Use `status` to inspect or `cues` to restore the default.
+The default [automatic photo checks](README.md#automatic-photo-checks) recognize indirect requests and use your existing initiative and story settings. For broader coverage, choose **Settings → Server · photo checks → Every eligible reply** and save. Each extra check may use a paid writer call and a daily job even without a photo. Confirm **Photo checks** in Docker companion. **Use Docker’s setting** preserves the CLI setting. **Photo cues and initiative** overrides it.
+
+Both new installer prompts are optional. Leave them blank for the existing SpicyAPI setup. If using direct ComfyUI, set its LAN origin here and save the exact model filenames in the extension. See [direct providers and clips](README.md#direct-providers-and-moving-photos).
 
 To [inspect the next rejected prompt](README.md#inspect-a-rejected-photo-prompt) or [diagnose a truncated writer response](README.md#writer-response-truncated), run `docker exec -it chroma-likeness node inspect-prompt.mjs` before trying again. For [automatic photo sets](README.md#context-and-continuity), enable the Conversation photo sets setting and save. The first frame should appear as `auto-frame` in the Activity log.
 
@@ -92,12 +94,14 @@ Press **Enter** at each unused prompt. For a secret, paste only the value, witho
 | Venice vision model ID | Optional exact Venice model ID with multi-image vision support for server likeness and wardrobe comparisons. Requires the Venice key |
 | RedPill API key | Paste the key at the hidden prompt for RedPill writing or server vision |
 | RedPill multi-image model ID | Optional. When set, sends confirmed server likeness and wardrobe comparisons to RedPill in place of Venice. Enter a single `-` to remove the override. |
+| OpenUncensored | Optional server key for direct still images |
+| Direct ComfyUI origin | Optional trusted HTTP(S) address including port, without credentials, path or query |
 
 **RedPill writing + SpicyAPI pictures**. Use the client ZIP above, choose RedPill and save the exact writing model ID from your RedPill account. Use **Custom model id…** if the catalogue is unavailable. Keep your existing picture models. Run the Git clone command above to upgrade an older key manager. Enter the RedPill and SpicyAPI keys, leaving the RedPill vision model empty for writing alone. The browser can leave its RedPill key blank for native jobs. Browser-only tests require a separate key in extension storage. See [RedPill settings](README.md#redpill).
 
 For **NanoGPT writing + SpicyAPI pictures**, enter the NanoGPT and SpicyAPI keys. For optional server learning, enter a Venice or RedPill key and select the vision provider and model in the extension. For **Venice writing + Venice pictures**, one Venice key covers both.
 
-The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank RedPill, NanoGPT, Venice, SpicyAPI or Runware keys use the key saved in the extension. **Settings → Docker companion** shows where each key comes from (Docker, extension or missing). Clearing a worker key leaves any extension copy intact.
+The installer saves literal values under `/mnt/user/appdata/chroma-likeness/private/settings` with mode 0600. The file is plaintext, mounted read-only, and loaded inside the Node process. It is separate from Docker’s configured environment and build context. Restrict the appdata share and its backups. Host and Docker administrators can still read credentials. Worker-provided keys take priority. Blank RedPill, NanoGPT, Venice, SpicyAPI, OpenUncensored or Runware keys use the key saved in the extension. **Settings → Docker companion** shows where each key comes from (Docker, extension or missing). Clearing a worker key leaves any extension copy intact.
 
 **If preflight reports HTTP 401**, open your Marinara URL in a private browser window on the LAN to verify your login. The worker has its own connection and cannot use a browser session. If necessary, check **Settings → Advanced → Access** in Marinara or the Engine's `BASIC_AUTH_USER` and `BASIC_AUTH_PASS` configuration. The admin secret is separate from this login. Keep credentials out of commands and logs. The installer offers one login-only retry using the existing build. After a failed first setup, rerun the entire Git clone block in step 2. Press Enter to retain each saved provider key. The installed key manager is intended for a running worker.
 

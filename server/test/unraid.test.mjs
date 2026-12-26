@@ -11,8 +11,8 @@ const root=fileURLToPath(new URL("../../",import.meta.url));
 const install=join(root,"scripts/install-unraid.sh");
 const token="fake-key-$HOME#&= \"xx\"";
 const input=(...answers)=>answers.join("\n")+"\n";
-const first=input("http://marinara:7860","localnet","","admin-test","","",token,"","image-test","","","redpill-test","");
-const rotate=input("","","","replaced-test","","","","","redpill-new","vendor/vision");
+const first=input("http://marinara:7860","localnet","","admin-test","","",token,"","image-test","","","redpill-test","","ou-test","http://comfy:8188");
+const rotate=input("","","","replaced-test","","","","","redpill-new","vendor/vision","","");
 const read=file=>readFileSync(file,"utf8");
 
 test("private loader keeps punctuation literal and rejects unknown or repeated settings",()=>{
@@ -53,7 +53,7 @@ esac
     const result=spawnSync("bash",[file,action],{cwd:root,encoding:"utf8",input:answers,
       env:{...process.env,PATH:dir+":"+process.env.PATH,TRACE:log,CHROMA_HOME:home,...env}});
     const trace=read(log);
-    for(const secret of ["login-test","pass-test",token,"redpill-test","redpill-new","admin-test","image-test","replaced-test"])
+    for(const secret of ["login-test","pass-test","ou-test",token,"redpill-test","redpill-new","admin-test","image-test","replaced-test"])
       assert.equal((result.stdout+result.stderr+trace).includes(secret),false);
     assert.equal(result.status===0,ok,result.stderr);
     return trace;
@@ -86,7 +86,7 @@ test("documented Git clone installs and updates from main, then keys work withou
   assert.deepEqual(readdirSync(tmp),[]);
   const ledger=join(home,"data/ledger.json");
   writeFileSync(ledger,"preserved");
-  run(script,"install",input(...Array(13).fill("")),{...env,OLD:"1"});
+  run(script,"install",input(...Array(15).fill("")),{...env,OLD:"1"});
   assert.deepEqual(readdirSync(tmp),[]);
   assert.match(read(config),/CHROMA_SPICYAPI_KEY=image-test/);
   run(helper,"keys",rotate,{OLD:"1"});
@@ -105,6 +105,8 @@ test("Unraid portable install, status and key rotation preserve data without exp
   const settings={};loadSettings(read(config),settings);
   assert.equal(settings.CHROMA_NANOGPT_KEY,token);
   assert.equal(settings.CHROMA_REDPILL_KEY,"redpill-test");
+  assert.equal(settings.CHROMA_OPENUNCENSORED_KEY,"ou-test");
+  assert.equal(settings.CHROMA_COMFY_URL,"http://comfy:8188");
   const ledger=join(home,"data/ledger.json");
   writeFileSync(ledger,"untouched");
   assert.match(run(helper,"check","",{OLD:"1"}),/exec chroma-likeness node doctor.mjs/);
@@ -115,7 +117,7 @@ test("Unraid portable install, status and key rotation preserve data without exp
   assert.match(read(config),/CHROMA_NANOGPT_KEY=replaced-test/);
   assert.match(read(config),/CHROMA_SPICYAPI_KEY=image-test/);
   assert.equal(read(ledger),"untouched");
-  run(helper,"keys",input("","","","","","-","","","",""),{OLD:"1"});
+  run(helper,"keys",input("","","","","","-","","","","","",""),{OLD:"1"});
   assert.doesNotMatch(read(config),/image-test/);
 });
 test("preflight or start failure preserves the existing keys and rolls back container replacement",t=>{
@@ -138,7 +140,7 @@ test("initial failed preflight can be corrected and moving servers clears old Ma
   const {config,run}=fixture(t);
   assert.doesNotMatch(run(install,"install",first,{BAD:"1"},false),/^create /m);
   assert.match(read(config),/admin-test/);
-  run(install,"install",input("http://other:7860",...Array(12).fill("")));
+  run(install,"install",input("http://other:7860",...Array(14).fill("")));
   assert.doesNotMatch(read(config),/admin-test/);
   assert.ok(read(config).includes(token));
 });

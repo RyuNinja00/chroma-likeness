@@ -1,3 +1,4 @@
+import {outfitHistory,changeDescription} from "./outfit-history.mjs";
 // Drained wardrobe maintenance. Only confirmed learning actions may use vision.
 import {rememberOutfits} from "./character-memory.mjs";
 import {spicyEditProfile} from "./spicy-prompts.mjs";
@@ -88,12 +89,12 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
    if((await check())[stateKey]?.outfits?.[person]!==description)throw Error("Worn outfit write not confirmed");
   };
   if(action==="restore-description"){
-   const history=before.nativeOutfitHistory,previous=history?.[0];
+   const history=before.nativeOutfitHistory?.length?before.nativeOutfitHistory:outfitHistory(before),previous=history?.[0];
    if(!Array.isArray(history)||!Number.isFinite(historyAt)||historyAt!==previous?.at||
       previous.description!==outfit||before.outfit!==currentDescription)throw Error("Description history changed");
    const restored=text(previous.description,1200,4);
    if(entries.some(([k,v])=>k!==key&&norm(v.outfit)===norm(restored)))throw Error("Duplicate outfit");
-   await write({outfit:restored,nativeOutfitHistory:history.slice(1),nativeProposal:null,nativeGuidance:null,nativeConditioning:null});
+   await write({outfit:restored,prevOutfit:history[1]?.description??(before.prevOutfit===restored?null:before.prevOutfit??null),nativeOutfitHistory:history.slice(1),nativeProposal:null,nativeGuidance:null,nativeConditioning:null});
    await syncWorn(restored);
    return {status:"Restored previous description and stopped photo reuse"};
   }
@@ -112,8 +113,11 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
    await write({nativeProposal:null});return {status:"Proposal dismissed"};
   }
   if(action==="approve"){
+   if(conditionProvider==="comfyui"&&process.env.CHROMA_SHARED_MEDIA!=="1"&&
+      !/klein|flux[-_.]?2/i.test(shared.config?.comfyModels?.edit||shared.config?.comfyModels?.gen))throw Error("IPAdapter accepts faces only");
+   if(conditionProvider==="runware"&&shared.config?.runwareModels?.edit==="runware:108@20")throw Error("Editor accepts only the heart");
    if(conditionProvider==="spicyapi"&&!(spicyEditProfile(shared.config?.models?.edit)?.refs>1))throw Error("Editor accepts only the heart");
-   if(conditionProvider&&(!["venice","runware","comfyui","spicyapi"].includes(conditionProvider)||conditionProvider!==shared.config?.imageProvider))
+   if(conditionProvider&&(!["venice","runware","comfyui","spicyapi","openuncensored"].includes(conditionProvider)||conditionProvider!==shared.config?.imageProvider))
     throw Error("Image provider changed");
    const {ledger}=learning,p=before.nativeProposal;
    const delta=approveClothing(before,{chat:chatId,person,key,proposalId,ledger,conditionProvider});
@@ -176,9 +180,7 @@ export async function wardrobe(api,{chatId,person,action,key,title,outfit,confir
   if(action==="edit"&&(!validKey(key)||!cl.map[key]))throw Error("Unknown outfit");
   if(action==="save")selected="o"+randomUUID().replace(/-/g,"");
   patch={[selected]:{title:nextTitle,outfit:nextOutfit,auto:false,at:Date.now(),
-    ...(action==="edit"&&cl.map[key].nativeGuidance?{nativeGuidance:null}:{}),
-    ...(action==="edit"&&cl.map[key].nativeProposal?{nativeProposal:null}:{}),
-    ...(action==="edit"&&cl.map[key].nativeConditioning?{nativeConditioning:null}:{})}};
+    ...(action==="edit"?changeDescription(cl.map[key],nextOutfit):{})}};
  }else if(action==="remove"){
   if(!confirm||!validKey(key)||!cl.map[key])throw Error("Known outfit and explicit confirmation required");
   patch={[key]:null};

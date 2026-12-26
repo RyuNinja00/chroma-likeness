@@ -118,23 +118,29 @@ export async function collectOutfits(api,people,before,next,observed,allowed){
     await api.request("/api/characters/"+enc(host),"PATCH",closetPatch(card,id,{[key]:{outfit,auto:true,at:Date.now()}}).body);
   }
 }
-export async function discover(api,config,chat,people,turns,proposals,allowed){
+export async function discover(api,config,chat,people,turns,proposals,allowed,userName){
   if(config.autoFriends==="off"||!Array.isArray(proposals))return;
-  const seen=new Set(people.map(p=>normalize(p.name)));
-  const messages=visible(turns).filter(x=>x.role!=="user").slice(-12);
-  for(const p of proposals.slice(0,3)){
-    const name=clip(p?.name,60),host=people.find(x=>!x.owner&&x.id===p?.host);
-    if(!host||seen.has(normalize(name))||!/^(\p{Lu}[\p{L}'-]+)( \p{Lu}[\p{L}'-]+)?$/u.test(name)||
-       /^(User|You|Me|Narrator|Assistant|System|Player)$/i.test(name)||config.friendSkip?.includes(host.id+"/"+normalize(name)))continue;
-    const label=new RegExp("(?:^|\\n)\\s*\\*{0,2}"+name+"\\*{0,2}\\s*:","iu");
-    if(new Set(messages.filter(m=>label.test(m.content)).map(m=>m.id)).size<2)continue;
+  const first=s=>normalize(s).split(/\s+/)[0];
+  const roots=people.filter(p=>!p.owner);
+  const seen=new Set([...people.map(p=>first(p.name)),first(userName),first(chat.userName)]);
+  const messages=visible(turns).slice(-16).filter(x=>x.role!=="user"&&x.id);
+  let added=0;
+  for(const p of proposals.slice(0,6)){
+    if(added===2)break;
+    const name=clip(p?.name,60).replace(/\s+/g," "),owner=p?.host??p?.hostCard;
+    const host=owner?roots.find(x=>x.id===owner):roots.length===1?roots[0]:null;
+    if(!host||seen.has(first(name))||!/^\p{Lu}[\p{L}’'-]+(?: \p{Lu}[\p{L}’'-]+)?$/u.test(name)||
+       /^(user|you|me|narrator|assistant|system|player|note|ooc|scene|setting|time|location|mood|outfit|status|image|photo|stranger|someone|man|woman|girl|boy|bartender|driver|guard|everyone|the|waiter|waitress)$/i.test(first(name))||
+       mentionsMinor(name+" "+clip(p?.appearance,600))||config.friendSkip?.some(k=>k.startsWith(host.id+"/")&&first(k.slice(host.id.length+1))===first(name)))continue;
+    const mention=new RegExp("(?<![\\p{L}\\p{N}])"+name.split(" ")[0]+"(?![\\p{L}\\p{N}])","u");
+    if(new Set(messages.filter(m=>mention.test(m.content)).map(m=>m.id)).size<2)continue;
     const friends=extensions(await api.character(host.id)).chromaLikenessFriends||{};
     const slot="f"+jobKey(host.id,normalize(name)).slice(0,12);
-    if(Object.keys(friends).length>=12||friends[slot]||Object.values(friends).some(x=>normalize(x?.name)===normalize(name))||!await allowed())continue;
+    if(Object.keys(friends).length>=12||Object.values(friends).filter(x=>x?.auto).length>=4||friends[slot]||Object.values(friends).some(x=>first(x?.name)===first(name))||!await allowed())continue;
     const friend={name,auto:true,foundIn:chat.id,...(ordinary(p.appearance)?{appearance:p.appearance}:{})};
     await api.request("/api/characters/"+enc(host.id),"PATCH",{data:{extensions:{chromaLikenessFriends:{[slot]:friend}},skipVersionSnapshot:true,versionSource:"Chroma Likeness"}});
     if(extensions(await api.character(host.id)).chromaLikenessFriends?.[slot]?.name!==name)throw Error("Friend save unconfirmed");
-    seen.add(normalize(name));
+    seen.add(first(name));added++;
   }
 }
 export function prepareLooks(people,settings){

@@ -76,6 +76,7 @@ test("a declined or uncertain picture saves nothing",()=>fixture(async f=>{
 }));
 
 test("an outfit rating rewrites the description from both pictures and keeps the note",()=>fixture(async f=>{
+  f.shared["state/c"]={outfitKeys:{owner:"o1"},outfits:{owner:"A red dress"},weather:"sun"};
   f.setReply(answer({description:"A short red satin slip dress with thin straps and black heels",note:"Make the dress shorter"}));
   f.queue({kind:"outfit",key:"o1",path:"/api/gallery/file/c/new.png",direction:"down"});
   await f.run();
@@ -84,6 +85,8 @@ test("an outfit rating rewrites the description from both pictures and keeps the
   assert.equal(f.calls[0].messages[1].content.length,2);
   const item=f.extensions().chromaLikenessCloset.o1;
   assert.equal(item.outfit,"A short red satin slip dress with thin straps and black heels");
+  assert.equal(item.nativeOutfitHistory[0].description,"A red dress");
+  assert.equal(f.shared["state/c"].outfits.owner,item.outfit);assert.equal(f.shared["state/c"].weather,"sun");
   assert.equal(item.prevOutfit,"A red dress");assert.deepEqual(item.notes,["Make the dress shorter"]);
 }));
 

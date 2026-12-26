@@ -1,14 +1,23 @@
 # Chroma Likeness handoff
 
-Updated December 26, 2026 · [Client 4.5.1-server.41](releases/Chroma-Likeness-Marinara-4.5.1-server.41.zip) · Native Docker worker **0.14.0** (integration build)
+Updated December 26, 2026 · [Client 4.5.1-server.42](releases/Chroma-Likeness-Marinara-4.5.1-server.42.zip) · Native Docker worker **0.15.0** (integration build)
 
 ## Where to resume
 
-Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Use server.41 for the new controls.
+Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Use server.42 for the new controls.
+
+## Native parity in 0.15.0
+
+The [comparison](server/MAIN-COMPARISON.md#december-26-follow-up) and [Unraid upgrade](server/UNRAID.md#test-worker-0150) cover the changes since `7dc58de`. No migration or background paid feature is enabled by installation. Locked photos remain out of scope.
+
+- Exercise **Server · photo checks** in one monitored chat first. Verify that the worker reports the saved mode. Compare Preview with a fresh indirect request. Check 16-turn continuity, a three-photo set and refusals. Restore **Use Docker’s setting** to inherit the existing volume preference.
+- Verify recurring friend discovery and rollback on disposable cards, mixed outfit edits and rating history, and correct reference selection when an editor has limited slots.
+- Direct ComfyUI and OpenUncensored use the new optional installer settings. Check the model filenames and credentials in staging. Validate a local SDXL pair, a Klein edit and a five-second Wan clip if available. Review limits before any billable action.
+- Live Marinara, Unraid, GPU rendering and paid provider calls remain unverified. Subsequent work includes broader video schema coverage and live model negotiation. Keep main unchanged pending approval.
 
 ## Docker writer controls and continuity in 0.14.0
 
-See the [migration review](server/MAIN-COMPARISON.md#docker-controls-and-wardrobe-review) and [installation steps](server/UNRAID.md#test-worker-0140). Keep main unchanged pending approval.
+See the [migration review](server/MAIN-COMPARISON.md#docker-controls-and-wardrobe-review) and [installation steps](server/UNRAID.md#test-worker-0150). Keep main unchanged pending approval.
 
 - Client server.41 queues preview, draft and outfit suggestions through the manual queue with an explicit text-only marker. The worker returns a bounded suggestion in the latest manual result for the selected chat. The result never enters the automatic cursor, image or learning paths. The UI checks the active chat and selection before applying edits.
 - The optional collector retains up to 15 temporary outfits without evicting existing records. A save command promotes a matching temporary item in place. Automatic solo sets can reuse their first frame before a heart exists. Follow-ups verify the prior delivery in the ledger. Scheduled photos identify the slot and select a primary character.
@@ -68,7 +77,7 @@ Both worker downloads were built from commit `29a2e6c`. For a later release, reg
 ## Upgrade and verification
 
 1. **Browser only** · Existing server.40 remains usable. For an older client, replace it with the ZIP above, approve it and reload all Marinara tabs. The separate standalone 4.6.0 ZIP predates this patch.
-2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Replace the existing client with server.41 and approve it. Update the existing worker using [Unraid](server/UNRAID.md#test-worker-0140) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
+2. **Docker installations** · Pause jobs, wait for the drained confirmation and back up Marinara and worker data. Replace the existing client with server.41 and approve it. Update the existing worker using [Unraid](server/UNRAID.md#test-worker-0150) or [Compose](server/README.md#install-or-upgrade), keeping the current appdata or project and volume. Run one worker.
 3. **Before resuming** · Confirm the client version in the Activity log and worker 0.14.0 in the panel. Check models, credential sources, monitoring scope and spending limits. Resume only after the worker reports the expected settings.
 
 **Earlier checks for 63bba19** · [GitHub worker checks #196](https://github.com/RyuNinja00/chroma-likeness/actions/runs/50927508976) passed. Local verification passed 357 server tests, including [nine supplied recovery tests](server/test/prompt-recovery-improvements.test.mjs) and the [retry accounting regression](server/test/context.test.mjs). Eight JavaScript suites and nine mocked browser suites passed during integration. The packaged ZIP passed the prompt and Venice checks. [Reproduce the checks](#reproduce-the-checks).

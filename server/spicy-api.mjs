@@ -13,12 +13,35 @@ function storageUrl(value){
   if(!trusted||url.protocol!=="https:"||url.port||url.username||url.password)throw Error("Unexpected SpicyAPI media location");
   return url.href;
 }
-export async function renderSpicy({model,prompt,references,ratio},key,fetcher=fetch,
-    {id=randomUUID(),wait=delay,allowed=async()=>true}={}){
+export const clipModel="alibaba/wan-2.2-spicy/image-to-video";
+export function renderSpicy(request,key,fetcher=fetch,options={}){
+  return runTask(request,key,fetcher,options,false);
+}
+export function renderClip(request,key,fetcher=fetch,options={}){
+  return runTask(request,key,fetcher,options,true);
+}
+function clipInput(schema,uri,prompt){
+  const props=schema?.properties;
+  if(!props?.prompt)throw Error("Missing video model schema");
+  const many=["image_urls","images","reference_images"].find(k=>props[k]?.type==="array");
+  const one=["image_url","image","first_frame_url","first_frame","start_image_url","start_image","input_image"].find(k=>props[k]?.type==="string");
+  if(!many&&!one)throw Error("Missing video image field");
+  const input={prompt,[many||one]:many?[uri]:uri};
+  if(props.duration){
+    const d=props.duration;
+    if(d.enum&&!d.enum.map(Number).includes(5)||d.minimum>5||d.maximum<5)throw Error("Five-second video unavailable");
+    input.duration=d.type==="string"?"5":5;
+  }
+  if(props.resolution?.enum?.includes("720p")&&props.resolution.default===undefined)input.resolution="720p";
+  if(schema.required?.some(k=>!Object.hasOwn(input,k)&&props[k]?.default===undefined))throw Error("Unsupported video setting");
+  return input;
+}
+async function runTask({model,prompt,references,ratio},key,fetcher,
+    {id=randomUUID(),wait=delay,allowed=async()=>true},video){
   const spec=spicyEditProfile(model);
-  if(!key||!prompt?.trim()||(spec?(!references.length||references.length>spec.refs||prompt.length>spec.limit):
+  if(!key||!prompt?.trim()||(video?model!==clipModel||references.length!==1:spec?(!references.length||references.length>spec.refs||prompt.length>spec.limit):
       (!spicyGenerators.has(model)||references.length)))throw Error("Invalid SpicyAPI input");
-  const deadline=Date.now()+360000;
+  const deadline=Date.now()+(video?900000:360000);
   async function request(url,opts,timeout=45000){
     const left=deadline-Date.now();
     if(left<=0)throw Error("SpicyAPI task timed out");
@@ -57,9 +80,15 @@ export async function renderSpicy({model,prompt,references,ratio},key,fetcher=fe
     if(done.uri!=="spicy://f/"+ticket.fileId)throw Error("SpicyAPI reference unconfirmed");
     return done.uri;
   }
+  let schema;
+  if(video){
+    await active();
+    schema=(await call("/models/"+clipModel+"?includeSchema=1")).inputSchema;
+    clipInput(schema,"",prompt); // Validate before uploading a private photo.
+  }
   const refs=[];
   for(const uri of references){await active();refs.push(await upload(uri));}
-  const input={prompt};
+  const input=video?clipInput(schema,refs[0],prompt):{prompt};
   if(spec?.kind==="qwen")input.image_url=refs[0];
   else if(spec)input.image_urls=refs;
   if(model.startsWith("bytedance/seedream-")&&["1:1","3:4","4:3","9:16","16:9","2:3","3:2"].includes(ratio))input.aspect_ratio=ratio;
@@ -79,7 +108,14 @@ export async function renderSpicy({model,prompt,references,ratio},key,fetcher=fe
         const result=await request(storageUrl(asset.url),{method:"GET"},90000);
         const bytes=await boundedBody(result,30*1024*1024);
         const cost=Number(task.cost);
-        return {model,blob:await checkedImage(new Blob([bytes],{type:"image/png"})),...(Number.isFinite(cost)&&cost>=0&&cost<100?{cost}:{})};
+        let blob;
+        if(video){
+          const mp4=bytes.length>=16&&bytes.toString("ascii",4,8)==="ftyp"&&/^(?:iso.|mp4.|avc1|M4V |dash)/.test(bytes.toString("ascii",8,12));
+          const webm=bytes.length>=16&&bytes.readUInt32BE(0)===0x1a45dfa3&&bytes.subarray(0,256).includes("webm");
+          if(!mp4&&!webm)throw Error("Invalid video payload");
+          blob=new Blob([bytes],{type:mp4?"video/mp4":"video/webm"});
+        }else blob=await checkedImage(new Blob([bytes],{type:"image/png"}));
+        return {model,blob,...(Number.isFinite(cost)&&cost>=0&&cost<100?{cost}:{})};
       }
       if(!asset?.pending)throw Error("SpicyAPI returned no result");
     }else if(!["queued","running"].includes(task.state)){

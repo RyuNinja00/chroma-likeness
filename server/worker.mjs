@@ -1,3 +1,4 @@
+import {validClip,runClip} from "./moving-photo.mjs";
 import {writerTool,validTool,runWriterTool} from "./writer-tools.mjs";
 import {rememberOutfits,outfitChanged} from "./character-memory.mjs";
 import {budgetLimit,providerLimits,quietHours,reservedTime,scheduledDelay,resolveCompanion,companionReport} from "./companion.mjs";
@@ -6,7 +7,7 @@ import {tracker,sceneState,sceneFields,wardrobeCommand,applyCommand,collectOutfi
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse, variantSource, hasHandyTag } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
-import { boundedBody, visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest, WriterTruncation } from "./providers.mjs";
+import { referenceCapacity, boundedBody, visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest, WriterTruncation } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import {everyReply} from "./photo-checks.mjs";
@@ -99,6 +100,8 @@ export function manualRequest(shared, chats, revision, now=Date.now(),lastId=nul
     if(req.textOnly===true&&!writerTool(kind))continue;
     if(writerTool(kind)){
       if(!validTool(req))continue;
+    }else if(kind==="animate"){
+      if(!validClip(req,chat.id))continue;
     }else if(kind==="context"||kind==="variation"){
       if(typeof req.replyId!=="string"||!req.replyId||req.replyId.length>512)continue;
     }else if(kind==="retry"){
@@ -235,9 +238,9 @@ export class Worker {
   }
   async heartbeat(ext,mode,extra={}) {
     this.mode=mode;
-    const now=Date.now(), busyUntil=mode.startsWith("planning")?now+150000:mode==="generating image"?now+390000:0;
+    const now=Date.now(), busyUntil=mode==="animating photo"?now+930000:mode.startsWith("planning")?now+150000:mode==="generating image"?now+(this.companion?.image?.provider==="comfyui"?630000:390000):0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,photoSets:2,diagnostics:1,writerTools:1,sceneFollow:1,cardVision:1,characterMemory:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,movingPhoto:1,photoSets:2,diagnostics:1,writerTools:1,sceneFollow:1,cardVision:1,characterMemory:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -245,6 +248,8 @@ export class Worker {
     const config=s.config||{};
     const settings=resolveCompanion(config);
     this.companion=companionReport(config,settings);
+    this.checkAll=await everyReply(this.ledger.dir,config.serverChecks);
+    this.companion.photoChecks=this.checkAll?"every eligible reply":"cues and initiative";
     if(config.companion||this.beforeCompanion){
       this.beforeCompanion??={limit:this.limit,providerLimits:this.providerLimits,quiet:this.quiet,vision:this.vision};
       if(!settings.error){
@@ -280,7 +285,7 @@ export class Worker {
       if(!eligible(chat))return false;
       if(c.scope==="all"||c.chatIds?.includes(chat.id))return true;
       const r=s["serverManual/"+chat.id];
-      return r?.once===true&&(writerTool(r.kind)||["context","scene","variation","set"].includes(r.kind));
+      return r?.once===true&&(writerTool(r.kind)||["context","scene","variation","set","animate"].includes(r.kind));
     });
     if(!this.lastWasLearning&&Object.keys(s).some(k=>k.startsWith("serverLikeness/"))){
       const {processLikeness}=await import("./likeness-learning.mjs");
@@ -305,7 +310,7 @@ export class Worker {
     if(!manual){this.lastChatId=chat.id;const t=activityOf(chat);if(t!==null)this.chatSeen.set(chat.id,t);}
     const active=async()=>{const now=await this.control(ext,c.revision);return !!now&&!now.serverRuntime.paused;};
     const linked=linkedScene(chats,chat,s);
-    if(linked&&!writerTool(manual?.req.kind)){
+    if(linked&&manual?.req.kind!=="animate"&&!writerTool(manual?.req.kind)){
       await syncScene(this.api,ext,s,chats,linked,this.ledger,active);
       if(!manual && linked.id===chat.id && parse(chat.metadata)?.sceneStatus==="concluded"){
         await this.heartbeat(ext,"monitoring "+chats.length+" chats");return;
@@ -343,6 +348,7 @@ export class Worker {
     if(manual?.receipt){await finishManual(manual.req.status);return;}
     if(manual?.cancelled){await finishManual("cancelled");return;}
     if(manual?.expired){await finishManual("expired");return;}
+    if(manual?.req.kind==="animate")return runClip(this,ext,s,c,cfg,manual,finishManual);
     if(writerTool(manual?.req.kind))return runWriterTool(this,ext,s,c,cfg,manual,finishManual);
     if(isSet&&previousSetFailure){const job=this.ledger.state.jobs[previousSetFailure];await finishManual("set stopped: "+(job.status==="skipped"&&job.stage||job.status));return;}
     if(isSet&&setPlan?.status==="done"&&setIndex>=0&&!plannedFrame){await finishManual("set stopped: planned frame missing");return;}
@@ -411,7 +417,7 @@ export class Worker {
     if(manual&&current["serverManualCancel/"+chat.id]?.id===manual.req.id){await finishManual("cancelled");return;}
     const stateKey="state/"+chat.id;
     s[stateKey]=current[stateKey]||{};
-    const policy=!manual&&reply?photoPolicy(context,chat.mode,s.config,await everyReply(this.ledger.dir)):null;
+    const policy=!manual&&reply?photoPolicy(context,chat.mode,s.config,this.checkAll):null;
     const stateOnly=!!(policy&&!continuing&&!policy.eligible);
     const world=reply&&!direct?await tracker(this.api,chat,reply,s.config):undefined;
     const command=!manual&&reply&&wardrobeCommand(context);
@@ -572,7 +578,12 @@ export class Worker {
             });
           }catch{console.warn("Closet collection unconfirmed for job",id.slice(0,12));}
         }
-        await discover(this.api,s.config,chat,people,context,p.updates.newPeople,allowed);
+        try{
+          await discover(this.api,s.config,chat,available,context,p.updates.newPeople,async()=>{
+            const latest=await this.control(ext,c.revision);
+            return latest?.config?.autoFriends!=="off"&&JSON.stringify(latest?.config?.friendSkip)===JSON.stringify(s.config.friendSkip)&&await allowed();
+          },p.updates.userName);
+        }catch{console.warn("Friend save unconfirmed for job",id.slice(0,12));}
       }
       if(planningSet&&p?.set){
         await this.ledger.mark(id,"done",{shots:p.shots,caption:p.caption||""});
@@ -606,7 +617,7 @@ export class Worker {
         // Requests send at most 3 pictures of one person (spicyRequest/imageRequest cut there).
         // The picked photo is what was asked for, so it replaces the last extra heart rather
         // than being cut off the end (before 0.9.1 a heart with two extras lost it).
-        const room=Math.min(3,spicy?spicy.refs:3),data=room>1?await this.frameReference(manual.req.follow.path).catch(()=>null):null;
+        const room=Math.min(3,referenceCapacity(cfg)),data=room>1||!cast[0].refs.length?await this.frameReference(manual.req.follow.path).catch(()=>null):null;
         if(data){
           cast[0]={...cast[0],refs:[...(cast[0].refs||[]).slice(0,room-1),data]};followed=true;p.followPhoto=true;
           p.prompt+=" Continue from the "+(cast[0].refs.length>1?"last ":"")+"reference photo: the same place, light and outfit, one step bolder, in a new pose and framing.";
@@ -644,13 +655,14 @@ export class Worker {
         const {approvedGuidance}=await import("./clothing-memory.mjs");
         const guidance=approvedGuidance(this.ledger,item,chat.id,person.id,key);
         if(guidance)(p.guidance??=[]).push({...guidance,index});
-        if(cast.length===1&&item.nativeConditioning&&(!spicy||spicy.refs>1&&person.refs?.length)){
+        if(cast.length===1&&item.nativeConditioning&&referenceCapacity(cfg)>1&&(!spicy||person.refs?.length)&&
+          !(cfg.imageProvider==="comfyui"&&cfg.comfyOrigin&&!/klein|flux[-_.]?2/i.test(cfg.edit))){
           const {clothingReference}=await import("./clothing-learning.mjs");
           const data=await clothingReference(this.api,this.ledger,item,chat.id,person.id,key,cfg.imageProvider);
           if(data)p.clothing={data,description:item.outfit};
         }
       }
-      if(spicy){
+      if(spicy||cfg.imageProvider==="comfyui"){
         cfg={...cfg,jobId:id,allowed:async()=>!reservedTime(this.quiet)&&await allowed()};
       }
       // Recovery retries (shorter prompt after a length error, uncensored model after a
@@ -699,7 +711,7 @@ export class Worker {
       const row=await this.api.upload(chat.id,result.blob,result.model,p.prompt);
       const solo=!followed&&cast.length===1&&cast[0].anchorRevision&&cast[0].refs?.[0]&&result.blob.size<=4*1024*1024;
       const feedback=solo?{solo:cast[0].id,editor:editorId(cfg),
-        angles:cast[0].refs.slice(1,Math.min(3,spicy?.refs??3)).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
+        angles:cast[0].refs.slice(1,Math.min(3,referenceCapacity(cfg)-Number(!!p.clothing))).map(referenceId),anchorHash:jobKey(cast[0].anchorRevision,cast[0].refs[0]),
         imageHash:jobKey("data:"+result.blob.type+";base64,"+Buffer.from(await result.blob.arrayBuffer()).toString("base64"))}:{};
       await this.ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url,...(cast.length===1?{referencePerson:cast[0].id}:{}),...feedback,...(typeof result.cost==="number"?{cost:result.cost}:{})});
       if(!await allowed()||((series||intent.follow)&&!await sourceCurrent())){await this.ledger.mark(id,"gallery-only");return;}

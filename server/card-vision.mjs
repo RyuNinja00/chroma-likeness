@@ -1,3 +1,4 @@
+import {changeDescription} from "./outfit-history.mjs";
 // Vision jobs that used to run in the browser (worker 0.10.0): describing a new heart, and
 // rewriting an outfit's description after a 👍/👎 on one of its photos. Each request names one
 // character in one monitored chat; the worker re-reads the card before and after the paid call
@@ -120,7 +121,7 @@ export async function processCardVision(worker,ext,shared,control,chats,config,f
       detail="Appearance notes saved";
     }else{
       const item=before.item,change={};
-      if(answer.description.length>=20&&norm(answer.description)!==norm(item.outfit)){change.prevOutfit=item.outfit;change.outfit=answer.description;}
+      if(answer.description.length>=20&&norm(answer.description)!==norm(item.outfit)){Object.assign(change,changeDescription(item,answer.description));}
       if(answer.note)change.notes=[answer.note,...(Array.isArray(item.notes)?item.notes:[]).filter(x=>x!==answer.note)].slice(0,6);
       detail=change.outfit?"Description updated"+(answer.note?"; learned: "+answer.note:""):answer.note?"Learned: "+answer.note:"The description already matches";
       if(!Object.keys(change).length){await ledger.mark(id,"done",{detail});return finish("saved",detail);}
@@ -131,6 +132,11 @@ export async function processCardVision(worker,ext,shared,control,chats,config,f
     const saved=await snapshot();
     const ok=req.kind==="heart"?JSON.stringify(saved.learning?.features)===JSON.stringify(answer):saved.item?.outfit===expectOutfit;
     if(!ok)throw Error("Save not confirmed");
+    if(req.kind==="outfit"&&expectOutfit!==before.item.outfit&&await current()){
+      const stateKey="state/"+chat.id,state=(await api.storage(ext))[stateKey];
+      if(state?.outfitKeys?.[req.person]===req.key&&state.outfits?.[req.person]===before.item.outfit)
+        await api.patch(ext,{[stateKey]:{...state,outfits:{...state.outfits,[req.person]:expectOutfit}}});
+    }
     await ledger.mark(id,"done",{detail});
     return finish("saved",detail);
   }catch(e){

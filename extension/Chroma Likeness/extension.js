@@ -220,7 +220,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.41";
+const manifestVersion = "4.5.1-server.42";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -2955,7 +2955,9 @@ function framingFor(json, ctx) {
   return ctx?.arena === "conversation" ? "3:4" : "4:3";
 }
 function videoEnabled() {
-  return config.videoOn !== false && Boolean(modelFor("video")) && Boolean(spicyKey());
+  const status=serverData?.serverWorkerStatus;
+  const native=serverData?.serverRuntime?.enabled&&status?.movingPhoto===1&&status.companion?.keys?.spicyapi==="Docker"&&modelFor("video")===defaultModels.video;
+  return config.videoOn !== false && Boolean(modelFor("video")) && Boolean(spicyKey()||native);
 }
 const sceneFields = {location:"Location",time:"Time of day",date:"Story date",weather:"Weather",activity:"Activity"};
 function sceneDetails(state) {
@@ -3193,6 +3195,20 @@ async function unlockPhoto(path) {
 }
 // Moving photos: animate a still with the SpicyAPI video model.
 async function animatePicture(row, character) {
+  const shared = serverStore && await serverStore.get();
+  if (shared?.serverRuntime?.enabled && shared.serverWorkerStatus?.movingPhoto === 1 && modelFor("video") === defaultModels.video) {
+    const path = imgPath(row.url), id = chatId;
+    if (!id || !path.startsWith("/api/gallery/file/" + enc(id) + "/") || !row.id)
+      throw Error("Open the source chat and select the posted Chroma still there.");
+    if (!videoEnabled()) throw Error("Check the video switch and the SpicyAPI key.");
+    const permission = picturePermission(shared,id);
+    if (!permission || !window.confirm("Send this posted Chroma still to SpicyAPI for a five-second Wan clip? Docker will use one writer call and one paid video, counted against the image limit. The clip will be saved and posted here.")) return;
+    const request = {id:uid(),at:Date.now(),kind:"animate",model:defaultModels.video,confirm:true,path,galleryId:row.id,...permission};
+    await serverStore.patch({["serverManual/"+id]:request});
+    dockerProgress(id,"🎬 Moving photo queued…",30000);
+    note("Moving photo queued on Docker. You can close this browser.");
+    return;
+  }
   const mark = markerStart("🎬 Making a moving photo…");
   try { return await animatePictureNow(row, character); } finally { markerEnd(mark); }
 }
@@ -3235,6 +3251,22 @@ async function animatePictureNow(row, character) {
 // ---------- Closet, album, reaction loop, daily photos ----------
 // Closet: saved outfits per person, kept on the character card (friends inside the host card).
 // Outfits the writer reports are collected automatically, up to 15 per person.
+// Keep both clients on a single timeline. Legacy prevOutfit is an independent
+// fallback when the last native entry has been restored.
+function outfitHistory(item) {
+  const rows = item.nativeOutfitHistory ?? [];
+  if (!Array.isArray(rows) || rows.some(r => typeof r?.description !== "string" || !Number.isFinite(r.at)))
+    throw Error("Invalid description history");
+  if (typeof item.prevOutfit !== "string" || !item.prevOutfit.trim() || item.prevOutfit === item.outfit ||
+      rows.some(r => r.description === item.prevOutfit)) return rows;
+  return [...rows,{description:item.prevOutfit,at:0}].slice(0,12);
+}
+function changeDescription(item, description) {
+  if (item.outfit === description) return {};
+  return {outfit:description,prevOutfit:item.outfit,
+    nativeOutfitHistory:[{description:item.outfit,at:Date.now()},...outfitHistory(item)].slice(0,12),
+    nativeProposal:null,nativeGuidance:null,nativeConditioning:null};
+}
 function normOutfit(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
@@ -3354,7 +3386,7 @@ async function rateOutfit(id, key, path, direction) {
       'Return {"description":"<the description rewritten so future pictures get the outfit right: keep what is correct, fix or sharpen what the rated picture got wrong (for a good rating, add the details it got right); every garment with colour, fabric, cut, length and fit, plus shoes and accessories; under 900 characters>","note":"<one short instruction that would have fixed the rated picture, or empty if nothing is wrong>"}');
     const description = typeof result?.description === "string" ? result.description.trim() : "";
     const tip = typeof result?.note === "string" ? result.note.trim().slice(0, 160) : "";
-    if (description.length >= 20 && normOutfit(description) !== normOutfit(item.outfit)) { patch.prevOutfit = item.outfit; patch.outfit = description.slice(0, 1200); }
+    if (description.length >= 20 && normOutfit(description) !== normOutfit(item.outfit)) { Object.assign(patch, changeDescription(item, description.slice(0, 1200))); }
     if (tip) patch.notes = [tip, ...(item.notes || []).filter((x) => x !== tip)].slice(0, 6);
     msg += patch.outfit ? " Description updated" + (tip ? "; learned: " + tip : "") + "." : tip ? " Learned: " + tip + "." : " The description already matches.";
   } else msg += " Choose a vision model in Settings to learn from ratings.";
@@ -4024,7 +4056,7 @@ function refreshNativeRefs(item){
  const traits=list=>(list||[]).map(g=>[g.color,g.pattern,g.fabric,g.category].filter(v=>v!=="unknown").join(" ")).join(", ")||"None";
  nativeReview.textContent=[
    item?.nativeConditioning?"Approved clothing image enabled for "+item.nativeConditioning.provider+".":"",
-   item?.nativeOutfitHistory?.length?"Previous description · "+item.nativeOutfitHistory[0].description:"",
+   item&&outfitHistory(item).length?"Previous description · "+outfitHistory(item)[0].description:"",
    proposal?"Original · "+proposal.previous+"\nProposed · "+proposal.description+"\nPositive gallery image · "+proposal.galleryId:"No pending correction.",
    proposal?.summary?proposal.summary.positive+" positive · "+proposal.summary.negative+" poor · "+proposal.summary.newPhotos+" newly analyzed":"",
    proposal?.summary?.disagreements?.length?"Check conflicting details · "+proposal.summary.disagreements.join(", "):"",
@@ -4130,7 +4162,7 @@ async function queueWardrobe(actionName){
       if(!window.confirm(requestText+" Confirm the rating and any new link. Each image must show one fully clothed adult in an ordinary setting. Allow one paid "+(extra.visionProvider==="redpill"?"RedPill":"Venice")+(extra.visionModel?" ("+extra.visionModel+")":"")+" request with the full photos if needed? Review changes before applying them.\n"+examples.map(r=>r.rating+" · "+r.galleryId).join("\n")))return;
       Object.assign(extra,{referenceId:refId,rating:rated.rating,evidence:examples.map(r=>[r.id,r.galleryId,r.rating])});
     }else if(actionName==="restore-description"){
-      const prior=item.nativeOutfitHistory?.[0];
+      const prior=outfitHistory(item)[0];
       if(!prior)throw Error("No previous learned description is available.");
       if(!window.confirm("Restore “"+prior.description+"”? This removes the current proposal and stops approved photo reuse."))return;
       Object.assign(extra,{historyAt:prior.at,outfit:prior.description,currentDescription:item.outfit});
@@ -4143,9 +4175,13 @@ async function queueWardrobe(actionName){
       extra.proposalId=proposal.id;
       if(actionName==="approve-photo"){
         extra.conditionProvider=shared.config?.imageProvider;
-        if(extra.conditionProvider==="spicyapi"&&!(spicyEditProfile(shared.config?.models?.edit)?.refs>1))
+        if(extra.conditionProvider==="comfyui"&&!shared.serverWorkerStatus?.companion?.shared&&
+           !/klein|flux[-_.]?2/i.test(shared.config?.comfyModels?.edit||shared.config?.comfyModels?.gen))
+          throw Error("IPAdapter uses faces only. Approve the description or choose Klein.");
+        if(extra.conditionProvider==="runware"&&shared.config?.runwareModels?.edit==="runware:108@20"||
+            extra.conditionProvider==="spicyapi"&&!(spicyEditProfile(shared.config?.models?.edit)?.refs>1))
           throw Error("Use approval without photo reuse for a single-image editor.");
-        if(!["venice","runware","comfyui","spicyapi"].includes(extra.conditionProvider))throw Error("Choose a supported image provider first.");
+        if(!["venice","runware","comfyui","spicyapi","openuncensored"].includes(extra.conditionProvider))throw Error("Choose a supported image provider first.");
       }
       const confirmation=actionName==="reject"?"Dismiss this proposal?":"Replace the saved description with “"+proposal.description+"”?"+
         (extra.conditionProvider?" Future single-character images of this outfit in this chat will send the full positive photo to "+extra.conditionProvider+".":"");
@@ -4169,7 +4205,7 @@ nativeWardrobeBox.append(node("small","Learning combines analyzed ratings for th
 for(const [actionName,labelText] of [["learn-latest","Rate latest solo outfit photo and learn"],["rate-learn","Save rating and learn"],["learn","Learn from saved rating"],["learn-batch","Compare up to four rated photos"],["refresh-learning","Reanalyze selected photos"],["approve","Approve description only"],["approve-photo","Approve and use positive photo"],["reject","Dismiss proposal"],["stop-conditioning","Stop using clothing photo"],["restore-description","Restore previous description"],["forget-learning","Forget clothing observations"]])
   button(nativeWardrobeBox,labelText,()=>queueWardrobe(actionName));
 const settings = section("Settings and diagnostics", true);
-settings.append(node("small","In native server mode ComfyUI uses the worker’s shared Marinara connection. The local ComfyUI address below applies to browser jobs."));
+settings.append(node("small","Direct Docker jobs use the ComfyUI address saved on the worker. Shared mode uses Marinara’s connection. The address below is for browser jobs and browsing models."));
 const imageProviderSelect = label(settings, "Picture provider", node("select"));
 options(imageProviderSelect, [["venice", "Venice (venice.ai)"], ["spicyapi", "SpicyAPI (spicyapi.ai)"], ["runware", "Runware (runware.ai)"], ["openuncensored", "OpenUncensored (openuncensored.com)"], ["comfyui", "ComfyUI on your PC (local, free)"]]);
 const keyInput = label(settings, "API key for the picture provider above", node("input"));
@@ -4451,6 +4487,13 @@ options(handoffSelect, [
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
+const serverChecksSelect = label(settings, "Server · photo checks", node("select"));
+options(serverChecksSelect, [
+  ["inherit","Use Docker’s setting"],
+  ["cues","Photo cues and initiative"],
+  ["every-reply","Every eligible reply · original style (extra paid writer calls)"],
+]);
+settings.append(node("small","Every eligible reply uses up to one extra job and writer call, even when no photo is sent. Initiative and story settings still control unsolicited photos."));
 const serverSetsSelect = label(settings, "Server · Conversation photo sets", node("select"));
 options(serverSetsSelect, [["off", "One photo"], ["on", "Allow explicit requests for two to four photos (one paid job each)"]]);
 const serverReturnSelect = label(settings, "Server · when a linked scene ends", node("select"));
@@ -4660,11 +4703,12 @@ function dockerStatusText(shared,now=Date.now()){
   lines.push("Worker checked in at "+new Date(status.at).toLocaleTimeString()+" · "+status.mode);
   if(report.error)lines.push(report.error);
   if(report.warning)lines.push(report.warning);
+  if(report.photoChecks)lines.push("Photo checks · "+report.photoChecks);
   if(report.writer)lines.push("Writer · "+report.writer.provider+" / "+report.writer.model);
   if(report.image){
     const image=report.image;
     lines.push("Pictures · "+image.provider+(report.shared?" via Marinara":" direct"));
-    if(image.provider==="comfyui")lines.push("Model and workflow come from the Engine connection.");
+    if(report.shared&&image.provider==="comfyui")lines.push("Model and workflow come from the Engine connection.");
     else lines.push("New · "+image.gen,"Hearted · "+(image.edit||"missing"));
   }
   if(!report.error){
@@ -4750,6 +4794,7 @@ function fillForm() {
   explicitSelect.value = config.explicitRoute || "uncensored";
   ageGuardSelect.value = config.ageGuard || "on";
   ageModeSelect.value = config.ageMode || "real";
+  serverChecksSelect.value = config.serverChecks || "inherit";
   serverSetsSelect.value = config.serverSets || "off";
   serverReturnSelect.value = config.serverReturn || "off";
   serverMemorySelect.value = config.serverMemory || "off";
@@ -4785,6 +4830,8 @@ button(controls, "Refresh model lists", async () => {
   note("Model lists refreshed from Marinara, SpicyAPI" + (textProvider() === "nanogpt" ? " and NanoGPT." : "."));
 });
 button(controls, "Save settings", async () => {
+  if(serverChecksSelect.value==="every-reply"&&config.serverChecks!=="every-reply"&&
+     !window.confirm("Let the writer check every eligible reply across all monitored chats? This can use a paid call and a job for each reply, even without a photo."))return;
   const companion=readDockerForm();
   if(serverStore){
     if(!serverData)throw Error("Reload settings from Marinara before saving. Shared storage is unavailable.");
@@ -4808,6 +4855,7 @@ button(controls, "Save settings", async () => {
     ageMode: ageModeSelect.value,
     serverMemory: serverMemorySelect.value,
     serverCollect: collectSelect.value,
+    serverChecks: serverChecksSelect.value,
     serverSets: serverSetsSelect.value,
     serverReturn: serverReturnSelect.value,
     autoFriends: autoFriendsSelect.value,
@@ -5886,6 +5934,42 @@ button(castBox,"Add friend to selected character’s card",async()=>{
   await selectChat(chatId);characterSelect.value=owner+"~friend~"+slot;companion.value="";refreshCompanions();await paint();
   friendName.value="";prompt.value="";note("Friend added. Generate a solo portrait or heart a solo photo for "+name+".");
 });
+// Offer the original discovery undo even after a browser-free session.
+function untouchedFriend(slot,name) {
+  return !!slot && slot.auto===true && slot.name===name &&
+    Object.keys(slot).every(k=>["auto","name","appearance","foundIn"].includes(k));
+}
+button(castBox,"Undo discovery of selected friend",async()=>{
+  const id=chatId, person=characterSelect.value, f=cards.find(c=>c.id===person);
+  if(!id||!f?.owner||!f.auto)throw Error("Choose a friend marked found in chat.");
+  const [owner,slot]=person.split("~friend~");
+  if(owner!==f.owner||!/^f[a-z0-9]+$/.test(slot))throw Error("Invalid friend selection.");
+  const read=async()=>{
+    const raw=parse((await host("/characters/"+enc(owner))).data,{});
+    return (raw.data??raw).extensions?.chromaLikenessFriends?.[slot];
+  };
+  const before=await read();
+  if(!untouchedFriend(before,f.name))throw Error("Only an automatic friend without saved profile or wardrobe data can be removed here.");
+  if(!window.confirm("Remove "+f.name+" from this card and stop discovering this name there? Gallery pictures stay saved."))return;
+  if(serverStore){
+    await flushServer();
+    const latest=await serverStore.get();
+    if(serverError||!latest?.config)throw Error("Reload settings first.");
+    if(latest.serverRuntime?.enabled&&!serverDrained(latest))throw Error("Pause server jobs and wait for them to finish before undoing discovery.");
+    verifyDockerRevision(latest,config);
+    const name=owner+"/"+f.name.toLowerCase();
+    const friendSkip=[...new Set([...(latest.config.friendSkip||[]),name])].slice(-100);
+    const next={...latest.config,friendSkip};
+    await serverStore.patch({config:next});
+    if(!(await serverStore.get())?.config?.friendSkip?.includes(name))throw Error("Could not confirm the name was excluded.");
+    config=next;if(serverData)serverData.config=next;
+  }else await setConfig({friendSkip:[...(config.friendSkip||[]),owner+"/"+f.name.toLowerCase()].slice(-100)});
+  if(id!==chatId||person!==characterSelect.value||JSON.stringify(before)!==JSON.stringify(await read()))
+    throw Error("Selection changed. Discovery suppressed, card left unchanged.");
+  await host("/characters/"+enc(owner),"PATCH",{data:{extensions:{chromaLikenessFriends:{[slot]:null}},skipVersionSnapshot:true}});
+  if(await read())throw Error("Removal unconfirmed. Check the character card.");
+  await selectChat(id);note("Discovery undone. Existing gallery pictures are unchanged.");
+});
 castBox.append(node("small","Friends travel with the host card. Use a solo portrait for each heart, then select both people for a shared picture."));
 const prompt = label(create, "Scene or image prompt", node("textarea"));
 prompt.rows = 3;
@@ -6251,14 +6335,33 @@ async function paintOutfit() {
     body.append(list);
   }
   const actions = node("div", undefined, "actions");
+  const saveDescription = async (value, fields = {}, undo = false) => {
+    const selectedChat = chatId;
+    const latest = (await readCloset(id)).find(i => i.key === key);
+    if (!latest || latest.outfit !== item.outfit || JSON.stringify(outfitHistory(latest)) !== JSON.stringify(outfitHistory(item)))
+      throw Error("The outfit changed. Reopen it to see the latest description.");
+    const delta = changeDescription(latest, value);
+    if (undo) {
+      const rows = outfitHistory(latest).slice(1);
+      delta.nativeOutfitHistory = rows;
+      delta.prevOutfit = rows[0]?.description ?? (latest.prevOutfit === value ? null : latest.prevOutfit ?? null);
+    }
+    await writeCloset(id, { [key]: { ...fields, ...delta } });
+    if (selectedChat && delta.outfit) {
+      const state = await sceneState(selectedChat);
+      if (selectedChat === chatId && state.outfitKeys?.[id] === key) await wearOutfit(id, value, key);
+    }
+  };
   outfitButton(actions, "Save changes", async () => {
     const outfit = text.value.trim();
     if (outfit.length < 4) throw Error("Describe the outfit first.");
-    await writeCloset(id, { [key]: { title: title.value.trim() || null, outfit, ...(outfit !== item.outfit ? { prevOutfit: item.outfit } : {}) } });
+    await saveDescription(outfit, { title: title.value.trim() || null });
     return "Saved.";
   });
-  if (item.prevOutfit) outfitButton(actions, "Undo last change", async () => {
-    await writeCloset(id, { [key]: { outfit: item.prevOutfit, prevOutfit: item.outfit } });
+  const prior = outfitHistory(item)[0];
+  if (prior) outfitButton(actions, "Undo last change", async () => {
+    if (!window.confirm("Restore “" + prior.description + "”? This clears pending suggestions and stops clothing photo reuse.")) return "Unchanged.";
+    await saveDescription(prior.description, {}, true);
     return "Restored the previous description.";
   });
   outfitButton(actions, "Wear it in this chat", async () => {

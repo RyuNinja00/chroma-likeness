@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {mkdir,open,rename,readFile,unlink,stat,readdir,statfs} from "node:fs/promises";
 import {join} from "node:path";
 const MAX=30*1024*1024;
-const types=new Set(["image/png","image/jpeg","image/webp"]);
+const types=new Set(["image/png","image/jpeg","image/webp","video/mp4","video/webm"]);
 export class PhotoSpool {
  constructor(dir,maxBytes=512*1024*1024){this.dir=join(dir,"spool");this.maxBytes=maxBytes;}
  path(id){if(!/^[a-f0-9]{64}$/.test(id))throw Error("Invalid spool job ID");return join(this.dir,id+".image");}

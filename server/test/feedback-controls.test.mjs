@@ -16,7 +16,7 @@ test("client clothing batch confirms the exact server evidence and restore binds
  const item={key:"o1",outfit:"New",nativeOutfitHistory:[{description:"Old coat",at:17}],
   nativeOutfitReferences:{version:1,items:refs,preferredId:"r2"}};
  let req,accepted=false;
- const ctx={chatId:"a",uid:()=>"id",characterSelect:field("p"),nativeWardrobeLoaded:{chat:"a",person:"p",items:[item]},
+ const ctx={outfitHistory:runInNewContext(src.slice(src.indexOf("function outfitHistory("),src.indexOf("function changeDescription("))+"outfitHistory"),chatId:"a",uid:()=>"id",characterSelect:field("p"),nativeWardrobeLoaded:{chat:"a",person:"p",items:[item]},
    serverStore:{get:async()=>({serverRuntime:{enabled:true,scope:"all",revision:"r",pauseToken:"p"}}),
    patch:async p=>{req=structuredClone(p["serverWardrobe/a"]);}},nativeRefItems:field("r3"),nativeWardrobeItems:field("o1"),
    serverDrained:()=>true,nativeWardrobeStatus:{},window:{confirm:()=>accepted}};
@@ -25,6 +25,8 @@ test("client clothing batch confirms the exact server evidence and restore binds
  assert.deepEqual(req.evidence,selectEvidence(item,"a","r3",true).map(r=>[r.id,r.galleryId,r.rating]));
  assert.equal(req.evidence.length,4);assert.equal(req.confirm,true);
  await queue("restore-description");assert.equal(req.historyAt,17);assert.equal(req.outfit,"Old coat");assert.equal(req.currentDescription,"New");
+ delete item.nativeOutfitHistory;item.prevOutfit="Old shirt";
+ await queue("restore-description");assert.equal(req.historyAt,0);assert.equal(req.outfit,"Old shirt");
 });
 test("client likeness request only publishes IDs after confirmation and blocks a second pending request",async()=>{
  const shared={serverRuntime:{enabled:true,revision:"r",scope:"all",protocol:"native-v1"},serverWorkerStatus:{likenessLearning:true},
@@ -37,4 +39,14 @@ test("client likeness request only publishes IDs after confirmation and blocks a
  ctx.window.confirm=()=>true;await submit();
  assert.equal(shared["serverLikeness/a"].jobId,"test");assert.doesNotMatch(JSON.stringify(shared["serverLikeness/a"]),/sensitive/);
  await assert.rejects(submit(),/previous comparison/);
+});
+
+test("browser outfit edits share the native history format and discovery undo protects saved data",()=>{
+ const history=readFileSync(new URL("../outfit-history.mjs",import.meta.url),"utf8").replace(/^export /gm,"");
+ assert.ok(src.includes(history));
+ const pristine=runInNewContext(src.slice(src.indexOf("function untouchedFriend("),src.indexOf('button(castBox,"Undo discovery'))+"untouchedFriend");
+ const friend={name:"Ren",auto:true,foundIn:"here",appearance:"Short hair"};
+ assert.equal(pristine(friend,"Ren"),true);
+ for(const update of [{name:"Other"},{auto:false},{profile:{}},{closet:{}},{notes:"Keep this"}])
+   assert.equal(pristine({...friend,...update},"Ren"),false);
 });

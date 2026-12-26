@@ -43,7 +43,7 @@ export async function runWriterTool(worker,ext,s,c,cfg,{chat,req},finish){
     const intent=chat.mode==="conversation"?request(turns,previous,config.serverSets==="on"):{};
     if(intent.follow)previousPhoto={cast:previous.cast,scene:previous.scene};
     if(intent.total>1)frame={index:1,total:intent.total};
-    policy=photoPolicy(turns,chat.mode,config,await everyReply(ledger.dir));
+    policy=photoPolicy(turns,chat.mode,config,await everyReply(ledger.dir,config.serverChecks));
     if(!intent.follow&&!policy.eligible)return finish("no automatic photo under current settings");
   }
   const details=await api.chat(chat.id), ids=parse(details.characterIds,[]);

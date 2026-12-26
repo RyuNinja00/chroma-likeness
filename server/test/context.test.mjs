@@ -451,3 +451,43 @@ test("daily photo selects a hearted primary and runs only once in the morning sl
   assert.deepEqual(selected,[[["q"],"2026-12-26/morning"]]);assert.equal(deliveries.length,1);
  });
 });
+
+test("sixteen visible turns retain the latest exchange within the old character budget",async()=>{
+  const turns=Array.from({length:18},(_,i)=>({...reply,id:String(i),content:"start"+i+" "+"x".repeat(8000)+" end"+i}));
+  turns.splice(12,0,{...reply,content:"hidden",extra:{hiddenFromAI:true}});
+  let recent;
+  await plan({provider:"nanogpt"},turns,[person],"conversation",null,async(_,o)=>{
+    recent=JSON.parse(JSON.parse(o.body).messages[1].content).recent;
+    return Response.json({choices:[{message:{content:'{"picture":false}'}}]});
+  });
+  assert.equal(recent.length,16);assert.match(recent[0].content,/^start2 .* end2$/);
+  assert.ok(recent.reduce((n,m)=>n+m.content.length,0)<=21600);
+  for(const row of recent.slice(-2))assert.equal(row.content.length,6000);
+  assert.doesNotMatch(JSON.stringify(recent),/hidden/);
+});
+test("friends can recur in narration but never via hidden turns, user messages, skipped names or a duplicate",async()=>{
+ const friends={},api={character:async()=>({data:{extensions:{chromaLikenessFriends:friends}}}),
+    request:async(_,m,b)=>Object.assign(friends,b.data.extensions.chromaLikenessFriends)};
+ const text="Tess and Nora greet June, Ren, Sam and Jordan at the park.";
+ const turns=[{...reply,content:text},{...reply,id:"b",content:text+" May arrives."},
+   {...reply,id:"c",content:"May",extra:{hiddenFromAI:true}},user("May")];
+ const names=["Sam","Jordan","Ren Grey","May","Tess Green","Nora","June"];
+ const add=(names,config={})=>discover(api,{friendSkip:["p/jordan"],...config},{id:"chat"},[person],turns,
+   names.map(name=>({hostCard:"p",name})),enabled,"Sam Davis");
+ await add(names,{autoFriends:"off"});assert.deepEqual(friends,{});
+ await add(names);assert.deepEqual(Object.values(friends).map(x=>x.name),["Tess Green","Nora"]);
+ await add(["Tess","Nora","June"]);assert.equal(Object.keys(friends).length,3);
+ friends.fextra={name:"Taylor",auto:true};
+ await add(["Jordan"],{friendSkip:[]});assert.equal(Object.keys(friends).length,4);
+});
+
+test("panel every-reply and memory use one writer check, and cue mode restores memory-only checks",()=>fixture(async({worker,s,rows,providers,ledger})=>{
+ const checks=[];
+ Object.assign(s.config,{serverChecks:"every-reply",serverMemory:"on"});
+ providers.plan=async(...args)=>{checks.push(args[9]);return {picture:false};};
+ await worker.tick();
+ assert.equal(s.serverWorkerStatus.companion.photoChecks,"every eligible reply");
+ assert.equal(checks.length,1);assert.equal(checks[0].policy.review,true);assert.equal(checks[0].stateOnly,false);
+ s.config.serverChecks="cues";rows.push({...reply,id:"b",createdAt:new Date(3000).toISOString()});await worker.tick();
+ assert.equal(checks.length,2);assert.equal(checks[1].stateOnly,true);assert.equal(ledger.usage().image,0);
+}));

@@ -51,7 +51,7 @@ for folder in "$home/data" "$home/private"; do
   if [[ ! -d $folder ]]; then mkdir "$folder"; worker_access "$folder"; fi
 done
 fields=(MARINARA_URL MARINARA_NETWORK MARINARA_ADMIN_SECRET MARINARA_BASIC_USER MARINARA_BASIC_PASS
-        CHROMA_NANOGPT_KEY CHROMA_VENICE_KEY CHROMA_SPICYAPI_KEY CHROMA_RUNWARE_KEY CHROMA_GARMENT_VISION_MODEL CHROMA_REDPILL_KEY CHROMA_REDPILL_VISION_MODEL TZ)
+        CHROMA_NANOGPT_KEY CHROMA_VENICE_KEY CHROMA_SPICYAPI_KEY CHROMA_RUNWARE_KEY CHROMA_GARMENT_VISION_MODEL CHROMA_REDPILL_KEY CHROMA_REDPILL_VISION_MODEL CHROMA_OPENUNCENSORED_KEY CHROMA_COMFY_URL TZ)
 declare -A values=([MARINARA_NETWORK]=bridge [TZ]=America/Los_Angeles)
 if [[ -f $config ]]; then
   while IFS= read -r line || [[ -n $line ]]; do
@@ -108,6 +108,9 @@ ask CHROMA_RUNWARE_KEY "Runware key for images"
 ask CHROMA_GARMENT_VISION_MODEL "Venice vision model ID for optional learning" plain
 ask CHROMA_REDPILL_KEY "RedPill API key for writing or vision"
 ask CHROMA_REDPILL_VISION_MODEL "Optional RedPill multi-image model ID for learning (overrides Venice, - clears)" plain
+ask CHROMA_OPENUNCENSORED_KEY "OpenUncensored key for images (optional)"
+ask CHROMA_COMFY_URL "Direct ComfyUI origin, e.g. http://192.168.1.50:8188 (optional)" plain
+[[ -z "${values[CHROMA_COMFY_URL]:-}" || "${values[CHROMA_COMFY_URL]}" =~ ^https?://[^/@?#[:space:]]+/?$ ]] || fail "Use a ComfyUI HTTP(S) origin without login or path."
 stage_settings(){
   for key in "${fields[@]}"; do printf '%s=%s\n' "$key" "${values[$key]:-}"; done > "$tmp/private/settings"
   chmod 600 "$tmp/private/settings"

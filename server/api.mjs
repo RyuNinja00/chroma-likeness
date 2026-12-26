@@ -113,7 +113,7 @@ export class Marinara {
     const f = new FormData();
     f.append("provider","chroma-likeness");
     f.append("model",model); f.append("prompt",prompt);
-    const extension={"image/png":"png","image/jpeg":"jpg","image/webp":"webp"}[image.type];
+    const extension={"image/png":"png","image/jpeg":"jpg","image/webp":"webp","video/mp4":"mp4","video/webm":"webm"}[image.type];
     if(!extension)throw new Error("Unsupported image MIME");
     f.append("file",image,"likeness."+extension);
     const row = await this.request("/api/gallery/" + enc(id) + "/upload","POST",f);
@@ -132,8 +132,9 @@ export class Marinara {
   async deliveryConfirmed(chatId,jobId,url){
     return Boolean(await this.findMessage(chatId,m=>delivered(m,jobId,url)));
   }
-  async deliver(chat, reply, person, row, prompt, jobId, pictured=[person], text="", edit=null) {
+  async deliver(chat, reply, person, row, prompt, jobId, pictured=[person], text="", edit=null, clip=false) {
     const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt,chromaServerJob:jobId,likenessCast:pictured};
+    if(clip)Object.assign(attachment,{type:"video",name:"Character video",durationSeconds:5});
     const extra = {chromaLikeness:true,likenessCast:pictured,chromaServerJob:jobId};
     const path = "/api/chats/" + enc(chat.id) + "/messages";
     const turns = await this.turns(chat.id,60);
