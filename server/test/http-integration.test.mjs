@@ -87,10 +87,7 @@ test("Conversation requests plan and deliver exactly three individual photos ove
  });
 }));
 
-test("a rejected frame stops the set and only a one-shot local viewer gets the prompt",{timeout:10000},()=>fixture("conversation",async ctx=>{
- const {worker,ledger,shared,counts}=ctx;
- const prompt="PrivateMarker: Pat with a child at the pier.\n\u001b[31m";
- automaticPhotos(ctx,["Pat at the pier.",prompt,"Should never run"]);
+async function inspectNext(ledger,run){
  const viewer=spawn(process.execPath,[fileURLToPath(new URL("../inspect-prompt.mjs",import.meta.url))],
    {env:{...process.env,DATA_DIR:ledger.dir},stdio:["ignore","pipe","pipe"]});
  const exit=once(viewer,"close");
@@ -101,6 +98,19 @@ test("a rejected frame stops the set and only a one-shot local viewer gets the p
   assert.match(String(ready),/Waiting/);
   const path=join(ledger.dir,".chroma-inspect-prompt.fifo");
   assert.equal((await lstat(path)).mode&0o077,0);
+  await run();
+  assert.equal((await exit)[0],0);
+  assert.ok(!output.includes("\u001b"));
+  await assert.rejects(lstat(path),{code:"ENOENT"});
+  return JSON.parse(output);
+ }finally{if(viewer.exitCode===null)viewer.kill("SIGKILL");}
+}
+
+test("a rejected frame stops the set and only a one-shot local viewer gets the prompt",{timeout:10000},()=>fixture("conversation",async ctx=>{
+ const {worker,ledger,shared,counts}=ctx;
+ const prompt="PrivateMarker: Pat with a child at the pier.\n\u001b[31m";
+ automaticPhotos(ctx,["Pat at the pier.",prompt,"Should never run"]);
+ const output=await inspectNext(ledger,async()=>{
   for(let i=0;i<4;i++)await worker.tick();
   assert.deepEqual(counts,{plan:2,image:1,upload:1,post:1,patch:0});
   const rejected=shared.serverWorkerStatus.recentJobs.find(job=>job.status==="skipped");
@@ -109,11 +119,35 @@ test("a rejected frame stops the set and only a one-shot local viewer gets the p
   assert.match(rejected.error,/Age check.*photo 2 of 3/);
   assert.equal(rejected.writerReason,null);
   assert.doesNotMatch(JSON.stringify(shared)+await readFile(ledger.path,"utf8"),/PrivateMarker|child at the pier/);
-  assert.equal((await exit)[0],0);
-  assert.deepEqual(JSON.parse(output),{job:rejected.id,frame:{index:2,total:3},match:"child",prompt});
-  assert.ok(!output.includes("\u001b"));
-  await assert.rejects(lstat(path),{code:"ENOENT"});
- }finally{if(viewer.exitCode===null)viewer.kill("SIGKILL");}
+ });
+ const rejected=ledger.recent().find(job=>job.status==="skipped");
+ assert.deepEqual(output,{job:rejected.id,frame:{index:2,total:3},match:"child",prompt});
+}));
+
+test("truncation during an automatic set reports counts, never leaks the fragment or repeats a paid attempt",{timeout:10000},()=>fixture("conversation",async ctx=>{
+ const {worker,ledger,shared,counts}=ctx;
+ automaticPhotos(ctx,[]);
+ worker.providers.plan=(...args)=>{
+  args[5]=async(_,opts)=>{
+   const {max_tokens}=JSON.parse(opts.body);
+   counts.plan++;
+   const content=counts.plan===1?JSON.stringify({picture:true,characterId:"p",prompt:"Pat at the pier."}):'{"picture":true,"prompt":"PrivateMarker';
+   return Response.json({choices:[{finish_reason:"length",message:{content,reasoning:"PrivateMarker"}}],
+     usage:{completion_tokens:max_tokens,completion_tokens_details:{reasoning_tokens:3012}}});
+  };
+  return plan(...args);
+ };
+ const output=await inspectNext(ledger,async()=>{
+  for(let i=0;i<4;i++)await worker.tick();
+  assert.deepEqual(counts,{plan:2,image:1,upload:1,post:1,patch:0});
+ });
+ const failed=shared.serverWorkerStatus.recentJobs.find(job=>job.status==="needs-review");
+ assert.equal(failed.stage,"planning");
+ assert.equal(failed.imageAt,null);
+ assert.match(failed.error,/Writer response truncated for photo 2 of 3.*4096.*3012/);
+ assert.deepEqual(output,{job:failed.id,error:failed.error});
+ assert.doesNotMatch(JSON.stringify([output,shared])+await readFile(ledger.path,"utf8"),/PrivateMarker/);
+ assert.deepEqual(ledger.usage(),{claims:2,text:2,image:1});
 }));
 
 test("with sets off the same request stays a single reply and private validation details are discarded",()=>fixture("conversation",async ctx=>{

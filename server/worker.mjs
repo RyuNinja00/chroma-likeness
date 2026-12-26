@@ -5,7 +5,7 @@ import {storyTurn,visible,tracker,sceneState,sceneFields,wardrobeCommand,applyCo
 import {spicyEditProfile} from "./spicy-prompts.mjs";
 import { Marinara, parse, variantSource, hasHandyTag } from "./api.mjs";
 import { Ledger, LedgerWriteError, jobKey } from "./ledger.mjs";
-import { visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest } from "./providers.mjs";
+import { visionSettings, referenceId, editorId, validate, profile, profiles, initialPortrait, plan, image, imageRequest, WriterTruncation } from "./providers.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { readFileSync } from "node:fs";
 import { photoCue } from "./adult-rules.mjs";
@@ -13,7 +13,7 @@ export const WORKER_VERSION=(()=>{try{return String(JSON.parse(readFileSync(new 
 import { MEDIA_DIR, ready, exchange, takeResult, acknowledge } from "./media-exchange.mjs";
 import { recoverGalleryPhoto } from "./gallery-recovery.mjs";
 import { PhotoSpool } from "./recovery.mjs";
-import { reportRejectedPrompt } from "./inspect-prompt.mjs";
+import { reportPlanningIssue } from "./inspect-prompt.mjs";
 import { pathToFileURL } from "node:url";
 const eligible=c=>c?.id && ["conversation","roleplay","game"].includes(c.mode) && !(parse(c.metadata)||{}).internalAssistant;
 export function scopeChats(chats,control) {
@@ -592,7 +592,7 @@ export class Worker {
           ". No image submitted for this job."+(intent.setsDisabled?" Conversation photo sets are off.":""):"";
         await this.ledger.mark(id,"skipped",{stage:skipStage,...(writerReason?{writerReason}:{}),...(error?{error}:{})});
         console.log("Skipped "+id.slice(0,12)+": "+skipStage+(writerReason?" ("+writerReason+")":"")+(error?" "+error:""));
-        if(rejectedPrompt)await reportRejectedPrompt(this.ledger.dir,id,rejectedPrompt);
+        if(rejectedPrompt)await reportPlanningIssue(this.ledger.dir,id,rejectedPrompt);
         return;
       }
       if(await this.nativeBusy(chat.id)){await this.ledger.mark(id,"skipped",{stage:"Marinara generation restarted"});return;}
@@ -776,6 +776,7 @@ export class Worker {
       if(previous!=="done")await this.ledger.mark(id,"needs-review",{stage:previous||"unknown",httpStatus:e.status||null,...(error?{error}:{})});
       else await this.ledger.mark(id,"done",{postDeliveryWarning:true,httpStatus:e.status||null});
       console.warn("Job needs review:",id.slice(0,12),previous||"unknown",e.status||e.name,error);
+      if(e instanceof WriterTruncation)await reportPlanningIssue(this.ledger.dir,id,{error});
       reportPhoto(previous==="done"?"done":"needs-review");
       await this.heartbeat(ext,"job needs review").catch(()=>{});
       // Back off on rate limiting / overload without replaying an ambiguous paid job.

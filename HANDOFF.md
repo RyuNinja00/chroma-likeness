@@ -1,10 +1,18 @@
 # Chroma Likeness handoff
 
-Updated December 26, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.3** (integration build)
+Updated December 26, 2026 · [Client 4.5.1-server.40](releases/Chroma-Likeness-Marinara-4.5.1-server.40.zip) · Native Docker worker **0.13.4** (integration build)
 
 ## Where to resume
 
 Develop on `server-side` and promote verified changes to `feature/picture-test`. This integration build includes the 0.13.2 fixes from [5ad82d2](https://github.com/RyuNinja00/chroma-likeness/commit/5ad82d2c2bd4bef17ee142a1686cef4f85c71c3a). The release on `main` is unchanged. Keep client server.40.
+
+## Photo planning in worker 0.13.4
+
+Two reported jobs stopped with `Writer response truncated` before rendering. The previous planner rejected every `finish_reason=length` response, including a complete JSON object. The earlier logs cannot tell us whether either plan was complete or how many tokens were spent on reasoning.
+
+- The native planner asks for compact JSON and allows 4,096 tokens for each automatic frame. A manual three-photo plan gets 6,144 tokens in a single call. Models identified as reasoning writers by name get 8,192 tokens and no forced temperature. Check [writer limits and diagnostics](server/README.md#writer-response-truncated) before changing providers.
+- Only a complete response can proceed through the existing validation checks. A short manual set stops before the first render. Truncation never adds a paid retry or replays an old job. Both the log and the one-shot terminal viewer report incomplete plans without exposing partial text.
+- Local coverage includes simulated provider limits, stopping after the second frame and exact provider counts in the mock HTTP flow. The live provider and Unraid installation still need verification. Check the reported worker version, then send a fresh request with photo sets enabled. Check for one delivery per frame and the token counts if the problem recurs.
 
 ## Conversation photos and validation in worker 0.13.3
 

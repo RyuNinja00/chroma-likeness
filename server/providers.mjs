@@ -429,6 +429,30 @@ export async function writerPing(cfg,fetcher=fetch){
   if(!text)throw new Error("Writer returned an empty reply");
   return {model:cfg.writer,reply:text.replace(/\s+/g," ").slice(0,60)};
 }
+// Keep the same model-name hints as the client's shapeRequest. The native
+// worker doesn't have the client's live model catalog.
+const reasoningWriter=id=>!/(?:non|no)[-_ ]?think/i.test(id)&&/(?:^|[\/-])(?:r1|o[134](?:-mini)?|qwq)\b|reason|think/i.test(id);
+
+export class WriterTruncation extends Error {
+  constructor(limit,usage,frame){
+    const counts=["requested "+limit+" tokens"];
+    for(const [key,value] of [["used",usage?.completion_tokens],["reasoning",usage?.completion_tokens_details?.reasoning_tokens]]){
+      if(Number.isSafeInteger(value)&&value>=0)counts.push(key+" "+value);
+    }
+    super("Writer response truncated"+(frame?" for photo "+frame.index+" of "+frame.total:"")+
+      " ("+counts.join(", ")+"). No image sent for this job.");
+  }
+}
+
+// Follow the client's replyText for visible content. Parse the entire answer
+// strictly: a complete object nested inside unfinished JSON isn't a plan.
+function writerText(content){
+  const text=typeof content==="string"?content:Array.isArray(content)?
+    content.filter(p=>p&&(!p.type||p.type==="text"||p.type==="output_text")&&typeof p.text==="string").map(p=>p.text).join(""):"";
+  return text.trim().replace(/^<(think|thinking|reasoning)>[\s\S]*?<\/\1>\s*/i,"")
+    .replace(/^\x60\x60\x60(?:json)?|\x60\x60\x60$/gi,"").trim();
+}
+
 export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},manual=false,direct=null,options={}) {
   const rows=turns.filter(t=>{
     const extra=parse(t.extra)||{};
@@ -477,6 +501,10 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     set.premise?"Build the set around requestedScene.":"Build the set from the recent chat.",
     set.dare?'The set answers this dare, playfully and fully within the tone: "'+set.dare.replace(/"/g,"'")+'".':"",
     set.dare||options.caption?"caption is one short line the character sends with the set, in her voice.":""].filter(Boolean).join(" "):"";
+  // Automatic sets plan one frame per call. Only the manual set response
+  // needs room for several complete descriptions in the same object.
+  const reasoning=reasoningWriter(cfg.writer);
+  const limit=reasoning?8192:4096+(set?1024*(set.count-1):0);
   const system=insist=>[
     "You decide whether the latest chat moment becomes a picture and write its prompt for an adults-only app about invented adult characters.",
     set?setRule:"Return JSON only: {picture:boolean, characterId:string, characterIds?:string[], prompt:string, framing?:portrait|landscape|square, outfits?:{characterId:description}, outfitKeys?:{characterId:savedWardrobeKey}, reason?:string}. When picture is false, give the reason in a few words.",
@@ -488,12 +516,13 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     direct?"For a requested scene, use only the selected cast and picture the requested scene as asked; never change its subject.":"",
     "Every person pictured is an adult: never change a character's stated age, never describe anyone as a child or teenager, and return picture:false if the moment involves a minor. For uncertain identity, an unknown subject or a larger group, return picture:false.",
     "Describe the visible scene in positive terms. Do not repeat these rules or append disclaimers or negative prompts to the description.",
+    "Return one compact JSON object. Omit unchanged optional fields and explanations. Keep each prompt under "+(editor?.scene||1200)+" characters and finish the JSON.",
     "Scene tone: "+heatRule(options.heat,memory.mood)+hint,
     instructions
   ].filter(Boolean).join(" ");
   const ask=insist=>send(roots[cfg.provider],cfg.textKey,{
     // As on main: a low temperature, and Venice's own system prompt switched off.
-    model:cfg.writer,stream:false,max_tokens:set?1000+set.count*(editor?700:500):editor?1600:1200,temperature:0.3,
+    model:cfg.writer,stream:false,max_tokens:limit,...(reasoning?{}:{temperature:0.3}),
     ...(cfg.provider==="venice"?{venice_parameters:{include_venice_system_prompt:false}}:{}),
     messages:[
       {role:"system",content:system(insist)},
@@ -507,19 +536,26 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   },fetcher);
   const read=async r=>{
     const data=await boundedJson(r,1024*1024);
-    if(data.choices?.[0]?.finish_reason==="length")throw new Error("Writer response truncated");
-    const raw=String(data.choices?.[0]?.message?.content||"").trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/g,"");
-    try{return JSON.parse(raw)}catch{throw new Error("Invalid writer response")}
+    const choice=data?.choices?.[0],atLimit=choice?.finish_reason==="length";
+    let decision;
+    try{decision=JSON.parse(writerText(choice?.message?.content));}
+    catch{if(!atLimit)throw new Error("Invalid writer response");}
+    if(atLimit&&(typeof decision?.picture!=="boolean"||
+        (decision.picture&&set&&(!Array.isArray(decision.shots)||decision.shots.length!==set.count)))){
+      throw new WriterTruncation(limit,data?.usage,options.frame);
+    }
+    return {decision,atLimit};
   };
-  let p=await read(await ask(false));
+  const first=await read(await ask(false));
+  let p=first.decision;
   // As on main: a photo was asked for or taken in the story, but the writer pictured
   // nobody. Ask once more, insisting. Manual requests already insist the first time.
   // The retry is a separate provider attempt: the worker reserves and records it,
   // and refuses it when the text allowance is spent or the jobs were paused.
   let retryRefused=false;
-  if(p?.picture===false&&options.asked&&!manual&&!options.stateOnly){
+  if(p?.picture===false&&!first.atLimit&&options.asked&&!manual&&!options.stateOnly){
     if(await options.onRetry?.()===false)retryRefused=true;
-    else p=await read(await ask(true));
+    else p=(await read(await ask(true))).decision;
   }
   const updates=options.capture&&p?Object.fromEntries(["outfits","outfitKeys","mood","location","time","date","weather","activity","newPeople","looks"].filter(k=>p[k]!=null).map(k=>[k,p[k]])):null;
   const skip=(reason,result=null,why="")=>{options.onSkip?.(reason,why);return result;};
@@ -528,8 +564,8 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
   if(p?.picture===false)return skip(options.asked||manual?"writer declined requested photo":"writer declined photo",updates?{picture:false,updates}:null,why);
   if(p?.picture!==true)throw new Error("Writer did not return a boolean picture decision");
   if(set){
-    const list=Array.isArray(p.shots)?p.shots.filter(x=>x&&typeof x==="object").slice(0,set.count):[];
-    if(list.length<2)throw new Error("Writer returned no usable photo set");
+    const list=Array.isArray(p.shots)?p.shots.slice(0,set.count):[];
+    if(list.length!==set.count||list.some(x=>!x||typeof x!=="object"||Array.isArray(x)))throw new Error("Writer returned no usable photo set");
     const shots=[];
     for(const shot of list){
       const one=shape({...shot,framing:shot.framing||p.framing},{index:shots.length+1,total:list.length});

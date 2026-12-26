@@ -12,14 +12,16 @@ const privatePipe=s=>s.isFIFO()&&s.uid===process.getuid()&&!(s.mode&0o077);
 const safeFlags=flags.O_NONBLOCK|flags.O_NOFOLLOW;
 const maxBytes=32768;
 
-export async function reportRejectedPrompt(dir,id,{frame,match,prompt}){
+export async function reportPlanningIssue(dir,id,{frame,match,prompt,error}){
   let pipe;
   try{
     const path=pipePath(dir);
     if(!privatePipe(await lstat(path)))return;
     pipe=await open(path,flags.O_WRONLY|safeFlags);
     if(!privatePipe(await pipe.stat()))return;
-    const data=Buffer.from(JSON.stringify({job:id.slice(0,12),frame,match,prompt})+"\n");
+    // Only a validated diagnostic goes out on truncation, never partial model output.
+    const job=id.slice(0,12);
+    const data=Buffer.from(JSON.stringify(error?{job,error}:{job,frame,match,prompt})+"\n");
     if(data.length<=maxBytes)await pipe.write(data);
   }catch{ /* A missing or disconnected viewer must never change the job. */ }
   finally{if(pipe)await pipe.close().catch(()=>{});}
@@ -56,13 +58,13 @@ function watch(dir){
     stop();
   },150);
   const expire=setTimeout(()=>{
-    console.error("No rejected prompt received in five minutes.");
+    console.error("No age-check rejection or truncated writer plan received in five minutes.");
     stop();
   },5*60_000);
   process.once("SIGINT",stop);
   process.once("SIGTERM",stop);
   process.once("SIGHUP",stop);
-  console.error("Waiting up to five minutes for the next age-check rejection in any monitored chat. Ctrl+C cancels.");
+  console.error("Waiting up to five minutes for an age-check rejection or truncated writer plan in any monitored chat. Ctrl+C cancels.");
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

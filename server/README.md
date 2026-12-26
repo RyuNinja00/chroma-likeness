@@ -15,6 +15,14 @@ The service now runs directly in Node.js 22. No Chromium, Playwright, browser pr
 
 The list covers pending review, cancelled after generation and gallery-only jobs with a saved file. A job that never produced a file cannot be recovered. Restoration does not reconstruct the original prompt, metadata or character learning. The worker rejects a request after five minutes, a scope change or a new pause.
 
+## Writer response truncated
+
+**Needs review · Planning** with `Writer response truncated` means the writing provider signaled a length limit. The worker stops that job before sending an image request. The writer call can still be billed. An earlier frame may already be in the gallery. Review the Activity log before requesting a new set. The worker never retries a truncated response automatically.
+
+Worker 0.13.4 requests one compact JSON object. The requested output limits are 4,096 tokens per single photo or automatic frame, and 5,120 / 6,144 / 7,168 for a manual set of two / three / four photos. For model names that indicate reasoning, such as R1, o3-mini or a thinking variant, it requests 8,192 tokens and leaves temperature to the writer. These are ceilings. The provider may enforce a smaller limit and longer replies may cost more.
+
+If the complete JSON object arrived at the limit, it still has to pass all normal checks. The worker never invents missing text or renders from an unfinished set. The Activity log and [terminal viewer](#inspect-a-rejected-photo-prompt) report the requested limit and any returned completion and reasoning token counts on truncation. If this keeps happening, compare those counts and the **Writing model** in Docker companion. A shorter-answering writer may help. The image model has not run at this stage.
+
 ## Inspect a rejected photo prompt
 
 `skipped (prompt rejected by validation)` means the worker’s age check matched wording in a proposed photo description. The writer ran, but that job made no image request. The match alone cannot establish who was in the scene. In 0.13.3, a standalone “No minors.” sentence at the end of a longer description is removed before validation. All other scene wording is still checked. The Activity log and Recent Docker jobs show the reason and, for a set, the affected frame.
@@ -26,7 +34,7 @@ On **worker 0.13.3 or later**, start the viewer in a private terminal **before**
 | Direct Unraid | `docker exec -it chroma-likeness node inspect-prompt.mjs` |
 | Compose, from the existing project | `docker compose exec chroma-worker node inspect-prompt.mjs` |
 
-The viewer waits up to five minutes for the next age-check rejection across **all monitored chats**. It prints the short job ID, frame if present, first matching term and proposed photo prompt, then exits. Check the ID against the Activity log. Press Ctrl+C to cancel. Keep the terminal output private. This uses a one-shot local pipe and adds no prompt to the ledger, Docker logs or shared settings. It cannot retrieve past prompts, and it shows neither the conversation history nor the complete writer response. If the photo succeeds or the writer declines, there is no validation event to display. The viewer itself makes no provider calls. A fresh request can incur charges.
+The viewer waits up to five minutes for one event across **all monitored chats**. An age-check rejection shows the short job ID, frame if present, first matching term and proposed photo prompt. From 0.13.4, an incomplete writer plan at the output limit shows the job ID and a diagnostic with token counts. Partial text stays private. The viewer exits after either event. Check the ID against the Activity log. Press Ctrl+C to cancel. Keep the terminal output private. This uses a one-shot local pipe and adds no prompt to the ledger, Docker logs or shared settings. It cannot retrieve past prompts, and it shows neither the conversation history nor the complete writer response. If the photo succeeds or the writer declines, there is no validation event to display. The viewer itself makes no provider calls. A fresh request can incur charges.
 
 A `reply` job covers one photo. An automatic set uses `auto-frame` for each photo. A manually queued set starts with `set-plan`. If an automatic frame fails validation, earlier deliveries remain and the remaining frames stop. A rejected manual plan generates no frames.
 
@@ -147,7 +155,7 @@ With automatic friend discovery enabled, a proposed new person needs a known hos
 
 **Existing server.40 installations** can keep the approved browser client. Browser-only use needs no Docker update. For direct Unraid deployments, follow [the Unraid update instructions](UNRAID.md#upgrading-picture-controls).
 
-**Testing 0.13.3 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include the new `inspect-prompt.mjs` module. Check that the panel reports **0.13.3**.
+**Testing 0.13.4 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include the new `inspect-prompt.mjs` module. Check that the panel reports **0.13.4**.
 
 ### Update an existing Compose worker to 0.13.2
 
