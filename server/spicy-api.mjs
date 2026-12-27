@@ -3,6 +3,7 @@ import {randomUUID} from "node:crypto";
 import {setTimeout as delay} from "node:timers/promises";
 import {HttpError} from "./api.mjs";
 import {boundedBody,checkedImage,spicyGenerators,lengthLimitFrom} from "./providers.mjs";
+import {imageField,videoPath,spicySchema,nearestRatio,imagePath} from "./live-models.mjs";
 import {editSpec} from "./editor-routing.mjs";
 
 const api="https://api.spicyapi.ai/api/v1";
@@ -20,59 +21,84 @@ export function renderSpicy(request,key,fetcher=fetch,options={}){
 export function renderClip(request,key,fetcher=fetch,options={}){
   return runTask(request,key,fetcher,options,true);
 }
-function clipInput(schema,uri,prompt){
-  const props=schema?.properties;
-  if(!props?.prompt)throw Error("Missing video model schema");
-  const many=["image_urls","images","reference_images"].find(k=>props[k]?.type==="array");
-  const one=["image_url","image","first_frame_url","first_frame","start_image_url","start_image","input_image"].find(k=>props[k]?.type==="string");
-  if(!many&&!one)throw Error("Missing video image field");
-  const input={prompt,[many||one]:many?[uri]:uri};
-  if(props.duration){
-    const d=props.duration;
-    if(d.enum&&!d.enum.map(Number).includes(5)||d.minimum>5||d.maximum<5)throw Error("Five-second video unavailable");
-    input.duration=d.type==="string"?"5":5;
+function requiredInputs(schema,input){
+  for(const key of schema.required||[]){
+    if(Object.hasOwn(input,key))continue;
+    if(schema.properties[key]?.default===undefined)throw Error("Unsupported required model input");
   }
-  if(props.resolution?.enum?.includes("720p")&&props.resolution.default===undefined)input.resolution="720p";
-  if(schema.required?.some(k=>!Object.hasOwn(input,k)&&props[k]?.default===undefined))throw Error("Unsupported video setting");
   return input;
 }
-// Probe only candidate editors, never a user-supplied URL. Treat an absent
-// listing or an incompatible schema as unavailable, not a transport failure.
-function editorInput(schema,model,prompt,refs,strength){
-  const props=schema?.properties;
-  if(!props?.prompt||prompt.length>props.prompt.maxLength)return null;
-  const many=["image_urls","images","reference_images"].find(k=>props[k]?.type==="array");
-  const one=["image_url","image","input_image","image_uri","input_image_url"].find(k=>props[k]?.type==="string");
-  if(many?refs.length>props[many].maxItems||refs.length<props[many].minItems:!one||refs.length!==1)return null;
-  const input={prompt,[many||one]:many?refs:refs[0]};
-  if(editSpec(model).kind==="repaint"){
+function clipInput(model,schema,uri,prompt){
+  const props=schema.properties;
+  if(prompt.length>props.prompt.maxLength)throw Error("Video prompt too long");
+  const first=["image_url","first_frame_url","first_frame","start_image_url","start_image","input_image_url","input_image","image","start_frame_url"]
+    .find(k=>props[k]?.type==="string");
+  const field=first?{key:first}:imageField(props);
+  if(!field||field.min>1||field.max<1)throw Error("Video needs a single opening frame");
+  const input={prompt,[field.key]:field.array?[uri]:uri};
+  const duration=["duration_seconds","duration","duration_in_seconds","seconds"].find(k=>props[k]);
+  if(duration){
+    const d=props[duration],value=d.enum?.find(x=>/^(5|5s)$/.test(String(x)))??(d.type==="string"?"5":5);
+    if(d.enum&&!d.enum.includes(value)||d.minimum>5||d.maximum<5||d.const!=null&&d.const!==value||
+      d.multipleOf&&5%d.multipleOf!==0)throw Error("Five-second video unavailable");
+    input[duration]=value;
+  }else if(![clipModel,"alibaba/wan-2.2/image-to-video"].includes(model))throw Error("Unconfirmed video duration");
+  for(const key of ["generate_audio","enable_audio","audio","sound","with_audio"]){
+    if(props[key]?.type==="boolean"){
+      if(props[key].const===true||props[key].enum&&!props[key].enum.includes(false))throw Error("Silent video unavailable");
+      input[key]=false;
+    }
+  }
+  if(props.resolution?.enum?.includes("720p"))input.resolution="720p";
+  return requiredInputs(schema,input);
+}
+export async function inspectClip(model,key,fetcher=fetch){
+  if(!videoPath(model))throw Error("Unsupported video model");
+  const schema=await spicySchema(model,key,fetcher,true);
+  clipInput(model,schema,"",""); // Verify compatibility before any writer call.
+  return schema;
+}
+export function modelInput(schema,model,prompt,refs,strength,ratio){
+  const props=schema.properties;
+  if(prompt.length>props.prompt.maxLength)throw Error("Model prompt too long");
+  const input={prompt};
+  if(refs.length){
+    const field=imageField(props);
+    if(!field||refs.length>field.max||refs.length<field.min)throw Error("Reference count outside model limits");
+    input[field.key]=field.array?refs:refs[0];
+  }
+  if(editSpec(model)?.kind==="repaint"){
     const field=["strength","denoise","denoising_strength","image_strength"].find(k=>props[k]?.type==="number");
-    if(!field)return null;
+    if(!field)throw Error("Unknown repaint strength");
     const {minimum=0,maximum=1}=props[field];
-    if(minimum>maximum||minimum>1||maximum<0)return null;
+    if(minimum>maximum||minimum>1||maximum<0)throw Error("Unsupported repaint range");
     input[field]=Math.max(minimum,Math.min(maximum,strength??0.6));
   }
-  if(schema.required?.some(k=>!Object.hasOwn(input,k)&&props[k]?.default===undefined))return null;
-  return input;
+  if(props.aspect_ratio){
+    const aspect=props.aspect_ratio.enum?nearestRatio(ratio,props.aspect_ratio.enum):ratio;
+    if(aspect)input.aspect_ratio=aspect;
+  }
+  if(props.resolution?.enum?.length&&props.resolution.default===undefined){
+    const normal=props.resolution.enum.find(x=>/^(1k|1024|720p)$/i.test(x));
+    if(normal)input.resolution=normal;
+  }
+  return requiredInputs(schema,input);
 }
 export async function inspectEditor(request,cfg,fetcher){
-  const {model,prompt,references,strength}=request;
+  const {model,prompt,references,strength,ratio}=request;
   if(!editSpec(model)||!cfg.imageKey)throw Error("Unknown reference editor");
   if(cfg.allowed&&!await cfg.allowed())throw Object.assign(Error("Editor selection cancelled"),{cancelled:true});
-  const r=await fetcher(api+"/models/"+model+"?includeSchema=1",{method:"GET",redirect:"error",
-    headers:{authorization:"Bearer "+cfg.imageKey},signal:AbortSignal.timeout(15000)});
-  if([404,410].includes(r.status))return null;
-  if(!r.ok)throw new HttpError(r.status,"SpicyAPI");
-  const response=JSON.parse((await boundedBody(r,512*1024)).toString());
-  if(response.code!=null&&Number(response.code)!==200)throw Error("Editor lookup failed");
-  const schema=(response.data??response).inputSchema;
-  return editorInput(schema,model,prompt,references,strength)?schema:null;
+  let schema;
+  try{schema=await spicySchema(model,cfg.imageKey,fetcher);}
+  catch(e){if([404,410].includes(e.status)||e.message==="Model unavailable or mismatched")return null;throw e;}
+  try{modelInput(schema,model,prompt,references,strength,ratio);return schema;}catch{return null;}
 }
-async function runTask({model,prompt,references,ratio,strength,editorSchema},key,fetcher,
+async function runTask({model,prompt,references,ratio,strength,editorSchema,clipSchema},key,fetcher,
     {id=randomUUID(),wait=delay,allowed=async()=>true},video){
   const spec=editSpec(model);
-  if(!key||!prompt?.trim()||(video?model!==clipModel||references.length!==1:spec?(!references.length||references.length>spec.refs||prompt.length>spec.limit):
-      (!spicyGenerators.has(model)||references.length)))throw Error("Invalid SpicyAPI input");
+  const custom=editorSchema&&imagePath(model,references.length>0);
+  if(!key||!prompt?.trim()||(video?!videoPath(model)||references.length!==1:spec?(!references.length||references.length>spec.refs||prompt.length>spec.limit):
+      !custom&&(!spicyGenerators.has(model)||references.length)))throw Error("Invalid SpicyAPI input");
   const deadline=Date.now()+(video?900000:360000);
   async function request(url,opts,timeout=45000){
     const left=deadline-Date.now();
@@ -125,20 +151,20 @@ async function runTask({model,prompt,references,ratio,strength,editorSchema},key
   let schema;
   if(video){
     await active();
-    schema=(await call("/models/"+clipModel+"?includeSchema=1")).inputSchema;
-    clipInput(schema,"",prompt); // Validate before uploading a private photo.
+    schema=clipSchema??await inspectClip(model,key,fetcher);
+    clipInput(model,schema,"",prompt); // Validate before uploading a private photo.
   }
   if(spec?.kind==="repaint"&&!editorSchema)
     editorSchema=await inspectEditor({model,prompt,references,strength},{imageKey:key,allowed},fetcher);
-  if((spec?.kind==="repaint"||editorSchema)&&!editorInput(editorSchema,model,prompt,references,strength))
-    throw Error("Unsupported reference editor schema");
+  if(spec?.kind==="repaint"&&!editorSchema)throw Error("Unsupported reference editor schema");
+  if(editorSchema)modelInput(editorSchema,model,prompt,references,strength,ratio);
   const refs=[];
   for(const uri of references){await active();refs.push(await upload(uri));}
-  const input=video?clipInput(schema,refs[0],prompt):{prompt};
-  if(editorSchema)Object.assign(input,editorInput(editorSchema,model,prompt,refs,strength));
+  const input=video?clipInput(model,schema,refs[0],prompt):{prompt};
+  if(editorSchema)Object.assign(input,modelInput(editorSchema,model,prompt,refs,strength,ratio));
   else if(spec?.kind==="qwen")input.image_url=refs[0];
   else if(spec)input.image_urls=refs;
-  if(model.startsWith("bytedance/seedream-")&&(!editorSchema||editorSchema.properties.aspect_ratio&&(!editorSchema.properties.aspect_ratio.enum||editorSchema.properties.aspect_ratio.enum.includes(ratio)))&&["1:1","3:4","4:3","9:16","16:9","2:3","3:2"].includes(ratio))input.aspect_ratio=ratio;
+  if(!editorSchema&&model.startsWith("bytedance/seedream-")&&["1:1","3:4","4:3","9:16","16:9","2:3","3:2"].includes(ratio))input.aspect_ratio=ratio;
   await active();
   phase={submission:true};
   let task=await call("/jobs/createTask",{model,input},{"Idempotency-Key":id});

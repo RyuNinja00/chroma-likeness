@@ -99,6 +99,7 @@ export function companionReport(config,settings,env=process.env){
     return {...report,warning:e instanceof TypeError?"Invalid provider settings. Save settings again.":e.message};
   }
   report.writer={provider:cfg.provider,model:modelId(cfg.writer)};
+  if(!cfg.shared&&["spicyapi","venice"].includes(cfg.imageProvider))report.models=cfg.live?"live":"bundled";
   report.discovery=config.autoFriends==="off"?"manual":"automatic";
   report.editorFallback=cfg.shared?"shared Engine":cfg.fallback;
   report.image={provider:cfg.imageProvider,gen:modelId(cfg.gen),edit:modelId(cfg.edit)};

@@ -1,14 +1,14 @@
 # Chroma Likeness
 
-**[Download client 4.5.1-server.43](releases/Chroma-Likeness-Marinara-4.5.1-server.43.zip)** · Browser mode or optional Docker worker **0.16.0** (integration build) · [Release notes and handoff](HANDOFF.md#where-to-resume)
+**[Download client 4.5.1-server.44](releases/Chroma-Likeness-Marinara-4.5.1-server.44.zip)** · Browser mode or optional Docker worker **0.17.0** (integration build) · [Release notes and handoff](HANDOFF.md#where-to-resume)
 
-**[Docker 0.16.0 changes](server/README.md#group-cards-and-editor-fallbacks)** · Monitored chats can identify a group card from repeated speaker labels and save its members. The direct worker supports Z-Image Turbo and Base LoRA repainting. **Server · editor fallback** can preserve two hearts with a compatible editor. Alternate pair editors and written appearances are opt-in. Review prices before enabling either option.
+**[Docker 0.17.0 changes](server/README.md#live-model-checks)** · Docker can now read model limits from SpicyAPI and Venice, animate posted stills with additional five-second models and recognize group cards from narration. Use **Check saved models on Docker** to verify your selections without generating media. Live image limits are opt-in.
 
 **[Docker writer controls](server/README.md#docker-writer-controls)** · Preview, Draft and Surprise me can use the Docker writer. This build adds optional closet collection and improves continuity before the first heart. [Review the migration audit](server/MAIN-COMPARISON.md#docker-controls-and-wardrobe-review).
 
-**Conversation photos** · [Inspect a rejected photo prompt](server/README.md#inspect-a-rejected-photo-prompt) or [enable automatic sets of two to four photos](server/README.md#context-and-continuity). Worker 0.16.0 [recognizes indirect requests and offers optional checks on every eligible reply](server/README.md#automatic-photo-checks), [handles writer output limits](server/README.md#writer-response-truncated) and pairs with server.43. The [Unraid integration instructions](server/UNRAID.md#test-worker-0160) keep the current appdata.
+**Conversation photos** · [Inspect a rejected photo prompt](server/README.md#inspect-a-rejected-photo-prompt) or [enable automatic sets of two to four photos](server/README.md#context-and-continuity). Worker 0.17.0 [recognizes indirect requests and offers optional checks on every eligible reply](server/README.md#automatic-photo-checks), [handles writer output limits](server/README.md#writer-response-truncated) and pairs with server.44. The [Unraid integration instructions](server/UNRAID.md#test-worker-0170) keep the current appdata.
 
-**Using Handy Adaptive?** Use server.43 for the new writer controls. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2 or later. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
+**Using Handy Adaptive?** Use server.44 for the new writer controls. For Docker, [upgrade your existing worker](server/README.md#install-or-upgrade) to 0.13.2 or later. It filters Handy controls out of writer prompts and checks for competing pictures before rendering and delivery. [Compatibility and verification](HANDOFF.md#handy-adaptive-compatibility-in-worker-0132)
 
 This build adapts image prompts to the selected model and recovers from more prompt-length and image-size errors. When a fallback editor only accepts one photo, two-person requests can continue with written descriptions. [Review retry behavior and billing considerations](HANDOFF.md#prompt-recovery-in-server40-and-worker-0131).
 
@@ -44,7 +44,7 @@ The features below describe browser mode. In server mode, Docker handles automat
 
 Use the current build for character memory, scene memory and Docker controls. The [standalone 4.6.0 ZIP](releases/Chroma-Likeness-Marinara-4.6.0.zip) includes photo search for users who prefer the earlier browser-only client. Choose one ZIP and replace your existing copy.
 
-1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.5.1-server.43.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
+1. In Marinara, go to Settings → Addons → Personal Extensions and import `releases/Chroma-Likeness-Marinara-4.5.1-server.44.zip`. If you're building from source, run `scripts/package.sh` first and import the ZIP it makes.
 2. Approve it. Marinara asks again after every change to the extension.
 3. Reload the browser tab. The Marinara server doesn't need restarting.
 4. Open the Likeness panel, add your Venice and NanoGPT keys (and SpicyAPI’s for moving photos), and press **Auto-configure**. Turn Illustrator off in your chats; Likeness makes the pictures.

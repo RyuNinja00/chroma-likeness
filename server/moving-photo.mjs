@@ -3,13 +3,14 @@
 import {parse} from "./api.mjs";
 import {jobKey,LedgerWriteError} from "./ledger.mjs";
 import {galleryReference} from "./outfit-references.mjs";
-import {clipModel,renderClip} from "./spicy-api.mjs";
+import {videoPath} from "./live-models.mjs";
+import {clipModel,renderClip,inspectClip} from "./spicy-api.mjs";
 import {motionDirection} from "./providers.mjs";
 import {mentionsMinor} from "./adult-rules.mjs";
 import {reservedTime} from "./companion.mjs";
 
 export function validClip(req,chat){
-  return req.confirm===true&&req.model===clipModel&&typeof req.galleryId==="string"&&
+  return req.confirm===true&&videoPath(req.model)&&typeof req.galleryId==="string"&&
     !!req.galleryId&&req.galleryId.length<=512&&typeof req.path==="string"&&req.path.length<=512&&
     req.path.startsWith("/api/gallery/file/"+encodeURIComponent(chat)+"/")&&
     /^[a-z0-9_. -]+\.(png|jpe?g|webp)$/i.test(req.path.split("/").at(-1))&&req.path.split("/").length===6;
@@ -35,7 +36,7 @@ async function sourceFor(api,chat,req){
 export async function runClip(worker,ext,s,c,cfg,{chat,req},finish){
   const {api,ledger}=worker;
   const id=jobKey("moving-photo",chat.id,req.id);
-  const selected=config=>config?.videoOn!==false&&(config?.models?.video??clipModel)===clipModel;
+  const selected=config=>config?.videoOn!==false&&(config?.models?.video??clipModel)===req.model;
   const key=(process.env.CHROMA_SPICYAPI_KEY||s.config.spicyKey||"").trim();
   if(!selected(s.config)||!key)return finish("Check video model and SpicyAPI key");
   if(ledger.state.jobs[id])return finish(ledger.state.jobs[id].status);
@@ -58,6 +59,16 @@ export async function runClip(worker,ext,s,c,cfg,{chat,req},finish){
     if(worker.spool)await worker.spool.capacity();
     if(!await allowed()||reservedTime(worker.quiet))return finish("cancelled");
     if(!await ledger.claim(id,{kind:"animate",chat:chat.id,accountingVersion:1}))return finish("already attempted");
+    let clipSchema;
+    try{clipSchema=await inspectClip(req.model,key,worker.clipFetcher);}
+    catch(error){
+      const status="video model unavailable or incompatible";
+      await ledger.mark(id,"skipped",{stage:status,httpStatus:error.status||null});
+      return finish(status);
+    }
+    if(!await allowed()||reservedTime(worker.quiet)||!await same()){
+      await ledger.mark(id,"cancelled");return finish("cancelled");
+    }
     await worker.heartbeat(ext,"planning motion");
     await ledger.mark(id,"planning",{textSubmittedAt:Date.now()});
     const motion=await motionDirection(cfg,before.scene,chat.mode==="conversation",worker.clipFetcher);
@@ -67,7 +78,7 @@ export async function runClip(worker,ext,s,c,cfg,{chat,req},finish){
     }
     await worker.heartbeat(ext,"animating photo");
     await ledger.mark(id,"generating",{imageSubmittedAt:Date.now()});
-    const result=await renderClip({model:req.model,prompt:motion,references:[uri]},key,worker.clipFetcher,{id,allowed:ready});
+    const result=await renderClip({model:req.model,clipSchema,prompt:motion,references:[uri]},key,worker.clipFetcher,{id,allowed:ready});
     const spool=worker.spool?await worker.spool.save(id,result.blob):null;
     await ledger.mark(id,"rendered",{spool,cost:result.cost});
     if(!await allowed()||!await same()){

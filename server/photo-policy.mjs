@@ -1,5 +1,5 @@
 import {parse,hasHandyTag} from "./api.mjs";
-import {photoCue} from "./adult-rules.mjs";
+import {photoCue,mentionsMinor} from "./adult-rules.mjs";
 
 const roles=new Set(["assistant","character","model","narrator","user"]);
 
@@ -52,6 +52,45 @@ export function speakerEvidence(turns,roots){
     }
   }
   return [...counts.values()];
+}
+
+// A narration cue is a named actor doing or saying something. Merely
+// appearing in a list, a quoted message, or someone's recollection is weak.
+const actor="(\\p{Lu}[\\p{L}’'-]{1,39})";
+const spoken=/(?:(?:ask|answer|whisper|call|shout|murmur|add|remark|exclaim|suggest)(?:s|ed)?|(?:say|tell|speak|agree|joke|reply)s?|said|repli(?:es|ed)|told|spoke|agreed|joked)/.source;
+const movement=[
+  /(?:laugh|lean|turn|walk|look|join|lift|offer|point|hand|open|pick|follow|enter|pull|push|help|snap|pour|wink|roll|tilt|greet|sigh)(?:s|ed|ing)?/,
+  /(?:smil|wav|gestur|glanc|clos|arriv|rais|giggl|pos|danc|mov)(?:e|es|ed|ing)/,
+  /(?:nod|grin|shrug|step|grab|hug)(?:s)?|nodded|grinned|shrugged|stepped|grabbed|hugged/,
+  /(?:stand|sit|hold|run|bring|take|send|wear)s?|(?:reach|watch|brush)(?:es|ed|ing)?/
+].map(re=>re.source).join("|");
+const acting=new RegExp("(?<![\\p{L}\\p{N}])"+actor+"(?:[ \\t]+(?:and|&)[ \\t]+"+actor+")?[ \\t]+(?:(?:both|also|then|quietly|softly|slowly|quickly|just|is|are|was|were)[ \\t]+){0,2}(?:"+spoken+"|"+movement+"|sat|stood|took|held|ran|sent|brought)\\b","gu");
+const attribution=new RegExp("\\b"+spoken+"[ \\t]+"+actor+"(?=[.,!?; \\n]|$)","gu");
+export function narrativeEvidence(turns,roots){
+  const counts=new Map(),seen=new Set();
+  for(const turn of turns.slice(-16)){
+    if(!turn.id||turn.role==="user"||seen.has(turn.id))continue;
+    const [row]=planningTurns([turn]);
+    const host=row?.characterId||(!turn.characterId&&roots.length===1?roots[0]:null);
+    if(!row||!roots.includes(host))continue;
+    seen.add(turn.id);
+    const text=row.content.slice(0,6000).replace(/^[ \t]*>.*$/gm,"")
+      .replace(/"[^"\n]*"|“[^”\n]*”/g," ").replace(/[*_]/g,"");
+    if(mentionsMinor(text))continue;
+    const names=new Set();
+    for(const m of text.matchAll(acting)){
+      names.add(m[1]);if(m[2])names.add(m[2]);
+    }
+    for(const m of text.matchAll(attribution))names.add(m[1]);
+    for(const name of names){
+      const key=name.toLowerCase();
+      if(pseudoSpeaker.test(key)||/^(?:then|she|he|they|we|both|i|one|two|someone|her|him|it)$/.test(key))continue;
+      const id=JSON.stringify([host,key]);
+      if(!counts.has(id)&&counts.size<32)counts.set(id,{host,name,replies:0});
+      if(counts.has(id))counts.get(id).replies++;
+    }
+  }
+  return [...counts.values()].filter(x=>x.replies>=2);
 }
 
 const picture=/\b(?:photos?|pictures?|pics?|selfies?|snapshots?|photographs?|polaroids?|images?|nudes?)\b|📸|📷/i;

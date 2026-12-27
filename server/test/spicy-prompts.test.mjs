@@ -422,3 +422,34 @@ test("live HTTP prompt length response supplies only a number, once, behind the 
  assert.equal(reservations[0].limit,500);assert.ok(api.created[0].input.prompt.length<=500);
  assert.doesNotMatch(JSON.stringify(reservations),/private scene/);
 });
+test("live limits keep the selected Seedream model, approved outfit and main heart, rebuilding reference numbers",async()=>{
+ const api=catalogApi(()=>({properties:{prompt:{type:"string",maxLength:650},
+   image_urls:{type:"array",maxItems:2},aspect_ratio:{type:"string",enum:["2:3","1:1"]}}}));
+ const r=await image({...worker(pro),live:true},{prompt:"Standing in the garden. ".repeat(40),ratio:"3:4",
+   clothing:{data,description:"green coat"}},{...person,refs:[data,data,data]},api.fetch);
+ assert.equal(r.model,pro);assert.deepEqual(api.queries,[pro]);assert.equal(api.uploads,2);assert.equal(api.created.length,1);
+ const input=api.created[0].input;
+ assert.equal(input.aspect_ratio,"2:3");assert.ok(input.prompt.length<=650);
+ assert.match(input.prompt,/Image 2 supplies only/);assert.doesNotMatch(input.prompt,/Image 3/);
+});
+test("additional SpicyAPI IDs require live mode, a compatible schema and an exact model role",async()=>{
+ const models={edit:"example/portrait-v1/edit",gen:"example/studio/text-to-image"};
+ assert.throws(()=>validate({...config,models},{}),/supported/);
+ for(const edit of ["example/m/image-to-video","../edit","example/bad?x/edit","https://example.org/edit"])
+   assert.throws(()=>validate({...config,serverModelChecks:"live",models:{...models,edit}},{}),/supported/);
+ const cfg=validate({...config,serverModelChecks:"live",models},{CHROMA_SPICYAPI_KEY:"server-key"});
+ const api=catalogApi(id=>({properties:{prompt:{type:"string"},...(id===models.edit?{input_image_url:{type:"string"}}:{})}}));
+ await image(cfg,{prompt:"A garden"},hearted,api.fetch);
+ await image(cfg,{prompt:"A garden"},{refs:[]},api.fetch);
+ assert.deepEqual(api.queries,[models.edit,models.gen]);assert.equal(api.created[0].input.input_image_url,"spicy://f/fil_0");
+ assert.deepEqual(api.created.map(x=>x.model),[models.edit,models.gen]);assert.equal(api.uploads,1);
+ const bad=catalogApi(()=>({...schema(true),required:["unknown_setting"]}));
+ await assert.rejects(image(cfg,{prompt:"A park"},hearted,bad.fetch),/required/);
+ assert.equal(bad.uploads,0);assert.equal(bad.created.length,0);
+});
+test("a live pair limit can use an opted-in compatible alternate before any upload",async()=>{
+ const api=catalogApi(id=>id===pro?schema(false):schema(true));
+ const r=await image({...worker(pro),live:true,fallback:"compatible"},{prompt:"Sam and Ren at the lake."},pair,api.fetch);
+ assert.deepEqual(api.queries,[pro,five]);assert.equal(r.model,five);
+ assert.equal(api.uploads,2);assert.equal(api.created.length,1);
+});

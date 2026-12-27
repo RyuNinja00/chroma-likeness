@@ -240,7 +240,7 @@ export class Worker {
     this.mode=mode;
     const now=Date.now(), busyUntil=mode==="animating photo"?now+930000:mode.startsWith("planning")?now+150000:mode==="generating image"?now+(this.companion?.image?.provider==="comfyui"?630000:390000):0;
     const usage=this.usage();
-    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,movingPhoto:1,photoSets:2,diagnostics:1,writerTools:1,sceneFollow:1,cardVision:1,characterMemory:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
+    await this.api.patch(ext,{serverWorkerStatus:{companion:this.companion,at:now,busyUntil,mode,resultAt:this.resultAt,resultChat:this.resultChat,runtime:"node",workerVersion:WORKER_VERSION,photoActivity:this.photoActivity||null,galleryRecovery:this.spool?1:0,pictureActions:1,movingPhoto:1,clipSchemas:1,modelChecks:1,photoSets:2,diagnostics:1,writerTools:1,sceneFollow:1,cardVision:1,characterMemory:1,portraitRetry:true,visionProvider:this.vision.provider||"venice",likenessLearning:!!(!this.companion?.error&&this.vision.key&&this.vision.vision),startedAt:this.startedAt,blocked:Object.fromEntries(this.blocked),...extra,results:Object.fromEntries(this.results),jobs:this.ledger.summary?.()||{},recentJobs:this.ledger.recent?.(8)||[],budget:{limit:this.limit,used:usage.claims,text:{used:usage.text,limit:this.providerLimits.text},image:{used:usage.image,limit:this.providerLimits.image}}}});
   }
   async tick() {
     const ext=await this.api.extension(), s=await this.api.storage(ext), c=s.serverRuntime;
@@ -673,7 +673,7 @@ export class Worker {
           if(data)p.clothing={data,description:item.outfit};
         }
       }
-      if(spicy||cfg.imageProvider==="comfyui"){
+      if(cfg.imageProvider==="spicyapi"||cfg.imageProvider==="comfyui"||cfg.live){
         cfg={...cfg,jobId:id,allowed:async()=>!reservedTime(this.quiet)&&await allowed()};
       }
       // Recovery retries (shorter prompt after a length error, uncensored model after a

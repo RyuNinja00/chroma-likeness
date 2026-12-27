@@ -53,11 +53,19 @@ async function fixture(t,mode="conversation"){
      return new Response(opts.badPayload?png:Buffer.from("0000ftypisom0000"));
    }
    assert.equal(o.headers.authorization,"Bearer spicy-secret");
-   if(u.pathname.includes("/models/"))return Response.json({data:{inputSchema:{properties:{prompt:{},image_url:{type:"string"},duration:{type:"string",enum:["5"]}}}}});
+   if(u.pathname.includes("/models/")){
+     opts.lookups=(opts.lookups||0)+1;
+     assert.equal(o.method,"GET");assert.equal(o.body,undefined);
+     assert.ok(u.pathname.endsWith("/models/"+shared.config.models.video));
+     opts.lookup?.();
+     return Response.json({data:{inputSchema:opts.schema||{properties:{prompt:{},image_url:{type:"string"},duration:{type:"string",enum:["5"]}}}}});
+   }
    if(u.pathname.endsWith("upload-url"))return Response.json({method:"PUT",uploadUrl:"https://cdn.spicyapi.ai/in",fileId:"fil_1",maxBytes:100});
    if(u.pathname.endsWith("commit"))return Response.json({uri:"spicy://f/fil_1"});
    assert.ok(u.pathname.endsWith("createTask"));stats.submits++;
-   const {model,input}=JSON.parse(o.body);assert.equal(model,clipModel);assert.equal(input.duration,"5");assert.equal(input.image_url,"spicy://f/fil_1");
+   const {model,input}=JSON.parse(o.body);assert.equal(model,shared.config.models.video);
+   opts.sentInput=input;
+   if(!opts.schema){assert.equal(input.duration,"5");assert.equal(input.image_url,"spicy://f/fil_1");}
    assert.match(input.prompt,/smiles/);assert.ok(o.headers["Idempotency-Key"]);
    opts.sent?.();
    return Response.json({taskId:"job_1",state:"succeeded",output:{assets:[{url:"https://cdn.spicyapi.ai/out"}]}});
@@ -109,11 +117,54 @@ test("client offers Docker-only key animation and submits IDs only on confirmati
  let yes=false,queued;
  const controls=runInNewContext(src.slice(src.indexOf("function videoEnabled("),src.indexOf("const sceneFields ="))+
    src.slice(src.indexOf("async function animatePicture("),src.indexOf("async function animatePictureNow("))+"({videoEnabled,animatePicture})",
-   {serverData:shared,config:{},modelFor:()=>clipModel,defaultModels:{video:clipModel},spicyKey:()=>"",serverStore:{get:async()=>shared,patch:async p=>queued=p},
+   {serverData:shared,config:{},modelFor:()=>shared.config?.models?.video??clipModel,defaultModels:{video:clipModel},spicyKey:()=>"",serverStore:{get:async()=>shared,patch:async p=>queued=p},
    chatId:"a",enc:encodeURIComponent,imgPath:v=>v,picturePermission:()=>({revision:"r"}),window:{confirm:()=>yes},uid:()=>"q",note:()=>{},dockerProgress:()=>{}});
  assert.ok(controls.videoEnabled());
  const row={id:"still",url:path,prompt:"private"};
  await controls.animatePicture(row);assert.equal(queued,undefined);
  yes=true;await controls.animatePicture(row);assert.equal(queued["serverManual/a"].kind,"animate");
  assert.doesNotMatch(JSON.stringify(queued),/private/);
+ shared.serverWorkerStatus.clipSchemas=1;shared.config={models:{video:"kling/2.1/image-to-video"}};
+ assert.ok(controls.videoEnabled());await controls.animatePicture(row);
+ assert.equal(queued["serverManual/a"].model,shared.config.models.video);
+});
+const kling="kling/2.1/image-to-video";
+function choose(f,model,properties){
+ f.shared.config.models.video=model;
+ f.shared["serverManual/a"].model=model;
+ f.opts.schema={properties:{prompt:{type:"string"},...properties}};
+}
+test("confirmed non-default video models bind their own opening frame, duration and silent settings",async t=>{
+ for(const [model,props,expected] of [
+   [kling,{image_url:{type:"string"},duration_seconds:{type:"integer",enum:[5,10]},resolution:{enum:["720p","1080p"]}},
+     {image_url:"spicy://f/fil_1",duration_seconds:5,resolution:"720p"}],
+   ["kling/o3/image-to-video",{start_frame_url:{type:"string"},duration_seconds:{minimum:3,maximum:15},generate_audio:{type:"boolean",default:true}},
+     {start_frame_url:"spicy://f/fil_1",duration_seconds:5,generate_audio:false}],
+   ["alibaba/wan-2.2/image-to-video",{image_url:{type:"string"}},{image_url:"spicy://f/fil_1"}],
+   ["example/model/i2v",{image_urls:{type:"array",minItems:1},seconds:{type:"string",enum:["5s","10s"]}},
+     {image_urls:["spicy://f/fil_1"],seconds:"5s"}]
+ ]){
+   const f=await fixture(t);choose(f,model,props);await f.w.tick();
+   assert.equal(f.job()?.status,"done",JSON.stringify(f.shared["serverManualResult/a"]));
+   assert.equal(f.opts.lookups,1);
+   const {prompt,...fields}=f.opts.sentInput;assert.deepEqual(fields,expected);
+   assert.deepEqual(f.stats,{submits:1,writer:1,uploads:1});
+   assert.equal(f.messages.at(-1).extra.attachments[0].durationSeconds,5);
+ }
+});
+test("video preflight refuses incompatible or changed selections before a writer, upload or video attempt",async t=>{
+ for(const props of [{duration_seconds:{enum:[10]}},{duration:{maximum:4}},{},{duration:{enum:[5]},audio:{type:"boolean",const:true}},
+     {duration:{enum:[5]},extra:{type:"string"}}]){
+   const f=await fixture(t);choose(f,kling,{image_url:{type:"string"},...props});
+   if(props.extra)f.opts.schema.required=["extra"];
+   await f.w.tick();assert.equal(f.job().status,"skipped");assert.equal(f.stats.writer,0);assert.equal(f.stats.submits,0);
+   assert.deepEqual(f.ledger.usage(),{claims:1,text:0,image:0});
+ }
+ const changed=await fixture(t);changed.shared["serverManual/a"].model=kling;
+ await changed.w.tick();assert.equal(changed.opts.lookups,undefined);assert.equal(changed.stats.writer,0);
+ const paused=await fixture(t);paused.opts.lookup=()=>paused.shared.serverRuntime.paused=true;
+ await paused.w.tick();assert.equal(paused.stats.writer,0);assert.equal(paused.job().status,"cancelled");
+ for(const model of ["https://vendor/site/image-to-video","v/../image-to-video","v/model%2f/image-to-video","v/m/text-to-video","v/m/image-to-video?x"]){
+   assert.equal(manualRequest({"serverManual/a":{...req(),model}},[chat],"r"),null);
+ }
 });

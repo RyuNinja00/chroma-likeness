@@ -23,6 +23,23 @@ export function variantSource(extra,target,chatId){
       cast.some(id=>typeof id!=="string"||!id||id.length>512))return null;
   return {scene:a.prompt,characterIds:cast};
 }
+// Read network responses with a hard byte limit before decoding.
+export async function boundedBody(response,maxBytes){
+  const declared=Number(response.headers.get("content-length")||0);
+  if(declared>maxBytes){await response.body?.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
+  if(!response.body)throw new Error("Provider returned an empty response");
+  const reader=response.body.getReader(), chunks=[];
+  let size=0;
+  try{
+    while(true){
+      const {done,value}=await reader.read();if(done)break;
+      size+=value.byteLength;
+      if(size>maxBytes){await reader.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
+      chunks.push(Buffer.from(value));
+    }
+  }finally{reader.releaseLock();}
+  return Buffer.concat(chunks,size);
+}
 export class HttpError extends Error {
   constructor(status, action) { super(action + " HTTP " + status); this.status = status; }
 }

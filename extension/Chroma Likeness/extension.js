@@ -158,7 +158,7 @@ function logStep(message, level = "info", timestamp = Date.now()) {
 const workerStates = new Set("claimed planning generating rendered uploading uploaded delivering done skipped cancelled cancelled-after-generation gallery-only needs-review".split(" "));
 const workerStages = new Set([...workerStates, "writer declined photo", "writer declined requested photo", "state update only", "prompt rejected by validation",
   "no usable photo plan", "no character selected", "cast not in chat", "ineligible portrait", "heart changed",
-  "select a group member", "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
+  "video model unavailable or incompatible", "select a group member", "pair needs two hearts and a multi-image editor", "reserved provider quiet hours started", "follow-up cast changed",
   "Marinara generation restarted", "conversation changed", "recovered shared image", "saved outfit missing",
   "provider reservation active", "not a garment-only product image"]);
 const workerEvents = new Set();
@@ -221,7 +221,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.43";
+const manifestVersion = "4.5.1-server.44";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -474,6 +474,9 @@ const spicyKnown = [
   ["alibaba/z-image-turbo-lora/edit", "Z-Image Turbo · repaints the heart", { gen: false, edit: true, nsfw: true }],
   ["alibaba/z-image-base-lora/edit", "Z-Image Base · repaints the heart", { gen: false, edit: true, nsfw: true }],
   ["alibaba/wan-2.2-spicy/image-to-video", "Wan 2.2 Spicy · image to video", { image: false, gen: false, edit: false, video: true, nsfw: true }],
+  ["alibaba/wan-2.2/image-to-video", "Wan 2.2 · image to video", { image:false, gen:false, edit:false, video:true }],
+  ["kling/2.1/image-to-video", "Kling 2.1 · image to video", { image:false, gen:false, edit:false, video:true }],
+  ["kling/o3/image-to-video", "Kling O3 · image to video", { image:false, gen:false, edit:false, video:true }],
 ];
 const defaultModels = { gen: "alibaba/z-image-spicy-pro/text-to-image", edit: "bytedance/seedream-5.0-pro/edit", video: "alibaba/wan-2.2-spicy/image-to-video" };
 const imageRoles = new Set(["gen", "edit"]);
@@ -2957,7 +2960,7 @@ function framingFor(json, ctx) {
 }
 function videoEnabled() {
   const status=serverData?.serverWorkerStatus;
-  const native=serverData?.serverRuntime?.enabled&&status?.movingPhoto===1&&status.companion?.keys?.spicyapi==="Docker"&&modelFor("video")===defaultModels.video;
+  const native=serverData?.serverRuntime?.enabled&&status?.movingPhoto===1&&status.companion?.keys?.spicyapi==="Docker"&&(modelFor("video")===defaultModels.video||status.clipSchemas===1);
   return config.videoOn !== false && Boolean(modelFor("video")) && Boolean(spicyKey()||native);
 }
 const sceneFields = {location:"Location",time:"Time of day",date:"Story date",weather:"Weather",activity:"Activity"};
@@ -3197,14 +3200,18 @@ async function unlockPhoto(path) {
 // Moving photos: animate a still with the SpicyAPI video model.
 async function animatePicture(row, character) {
   const shared = serverStore && await serverStore.get();
-  if (shared?.serverRuntime?.enabled && shared.serverWorkerStatus?.movingPhoto === 1 && modelFor("video") === defaultModels.video) {
+  const model=modelFor("video"), status=shared?.serverWorkerStatus;
+  if (shared?.serverRuntime?.enabled && status?.movingPhoto===1 && (status.clipSchemas===1||model===defaultModels.video)) {
+    if(model!==(shared.config?.models?.video??defaultModels.video))throw Error("Save the selected video model and reload Chroma first.");
+    if(!/^[a-z0-9][a-z0-9_.-]*(?:\/[a-z0-9][a-z0-9_.-]*){0,3}\/(?:image-to-video|i2v)$/i.test(model)||model.length>160||model.includes(".."))
+      throw Error("Choose a SpicyAPI image-to-video model for Docker.");
     const path = imgPath(row.url), id = chatId;
     if (!id || !path.startsWith("/api/gallery/file/" + enc(id) + "/") || !row.id)
       throw Error("Open the source chat and select the posted Chroma still there.");
     if (!videoEnabled()) throw Error("Check the video switch and the SpicyAPI key.");
     const permission = picturePermission(shared,id);
-    if (!permission || !window.confirm("Send this posted Chroma still to SpicyAPI for a five-second Wan clip? Docker will use one writer call and one paid video, counted against the image limit. The clip will be saved and posted here.")) return;
-    const request = {id:uid(),at:Date.now(),kind:"animate",model:defaultModels.video,confirm:true,path,galleryId:row.id,...permission};
+    if (!permission || !window.confirm("Send this posted Chroma still to SpicyAPI for a five-second clip using "+model+"? Prices vary by model. Docker will use one writer call and one paid video, counted against the image limit. The clip will be saved and posted here.")) return;
+    const request = {id:uid(),at:Date.now(),kind:"animate",model,confirm:true,path,galleryId:row.id,...permission};
     await serverStore.patch({["serverManual/"+id]:request});
     dockerProgress(id,"🎬 Moving photo queued…",30000);
     note("Moving photo queued on Docker. You can close this browser.");
@@ -4488,6 +4495,12 @@ options(handoffSelect, [
   ["off", "Keep on the repaint model (the face changes more)"],
   ["reset", "Forget which models turned down explicit scenes, then use auto"],
 ]);
+const serverModelChecks = label(settings, "Server · image model limits", node("select"));
+options(serverModelChecks, [
+  ["bundled","Use bundled limits"],
+  ["live","Check live SpicyAPI or Venice limits before rendering"],
+]);
+settings.append(node("small","Direct Docker only. Live checks can use additional SpicyAPI image models. An unavailable model or failed lookup stops that render. Successful lookups are cached for five minutes."));
 const serverEditorSelect = label(settings, "Server · editor fallback", node("select"));
 options(serverEditorSelect, [
   ["strict","Keep the chosen pair editor and require face support"],
@@ -4596,6 +4609,7 @@ async function queueDiagnostic(kind){
   const shared=await serverStore.get(),status=shared.serverWorkerStatus||{};
   const age=Date.now()-Number(status.at||0);
   if(status.runtime!=="node"||!(age>=0&&age<120000))throw Error("No recent heartbeat from the Docker worker. Check that the container is running.");
+  if(kind==="models"&&status.modelChecks!==1)throw Error("Update Docker to 0.17.0 or later for model checks.");
   if(status.diagnostics!==1)throw Error("Update the Docker worker to 0.7.0 or later to test it from here.");
   if(shared.serverRuntime?.enabled&&shared.serverRuntime.paused)throw Error("Resume server jobs first: a paused worker makes no provider calls.");
   const old=shared.serverDiagnostic;
@@ -4613,6 +4627,7 @@ function showDiagnostic(shared){
   dockerTestLine.textContent=text;
   logStep(text,result.status==="ok"?"info":"warn");
 }
+button(dockerBox,"Check saved models on Docker (no generation)",()=>queueDiagnostic("models"));
 button(dockerBox,"Test server writer (1 small text call on Docker)",()=>queueDiagnostic("writer"));
 button(dockerBox,"Test server picture (1 image call on Docker, not posted)",()=>queueDiagnostic("image"));
 const dockerVision=label(dockerBox,"Server vision for wardrobe and likeness learning",node("select"));
@@ -4712,6 +4727,7 @@ function dockerStatusText(shared,now=Date.now()){
   if(report.error)lines.push(report.error);
   if(report.warning)lines.push(report.warning);
   if(report.photoChecks)lines.push("Photo checks · "+report.photoChecks);
+  if(report.models)lines.push("Image model limits · "+report.models);
   if(report.discovery)lines.push("Friends and group cards · "+report.discovery);
   if(report.editorFallback)lines.push("Editor fallback · "+report.editorFallback);
   if(report.writer)lines.push("Writer · "+report.writer.provider+" / "+report.writer.model);
@@ -4804,6 +4820,7 @@ function fillForm() {
   explicitSelect.value = config.explicitRoute || "uncensored";
   ageGuardSelect.value = config.ageGuard || "on";
   ageModeSelect.value = config.ageMode || "real";
+  serverModelChecks.value = config.serverModelChecks==="live"?"live":"bundled";
   serverEditorSelect.value = config.serverEditorFallback || "strict";
   serverChecksSelect.value = config.serverChecks || "inherit";
   serverSetsSelect.value = config.serverSets || "off";
@@ -4868,6 +4885,7 @@ button(controls, "Save settings", async () => {
     ageMode: ageModeSelect.value,
     serverMemory: serverMemorySelect.value,
     serverCollect: collectSelect.value,
+    serverModelChecks: serverModelChecks.value,
     serverEditorFallback: serverEditorSelect.value,
     serverChecks: serverChecksSelect.value,
     serverSets: serverSetsSelect.value,

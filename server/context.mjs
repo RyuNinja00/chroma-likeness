@@ -9,7 +9,7 @@ const clip=(x,n=160)=>typeof x==="string"?x.trim().slice(0,n):"";
 const ordinary=x=>typeof x==="string"&&x.trim().length>=4&&x.length<=600&&!mentionsMinor(x);
 const normalize=x=>clip(x,600).toLowerCase().replace(/\s+/g," ");
 const extensions=card=>{const raw=parse(card.data)||{};return (raw.data??raw).extensions||{}};
-import {planningTurns,pseudoSpeaker,speakerEvidence} from "./photo-policy.mjs";
+import {planningTurns,pseudoSpeaker,speakerEvidence,narrativeEvidence} from "./photo-policy.mjs";
 export {storyTurn} from "./photo-policy.mjs";
 export function visible(turns){
   return turns.filter(t=>{
@@ -138,9 +138,21 @@ export async function discover(api,config,chat,people,turns,proposals,allowed,us
   const group=roots.find(p=>p.id===groupCard&&!p.group&&!p.refs?.length);
   const excluded=new Set([first(userName),first(chat.userName)]);
   const skipped=(id,name)=>config.friendSkip?.some(k=>typeof k==="string"&&k.startsWith(id+"/")&&first(k.slice(id.length+1))===first(name));
-  const speakers=group?speakerEvidence(turns,Array.isArray(chat.characterIds)?chat.characterIds:roots.map(p=>p.id))
-    .filter(s=>s.host===group.id&&s.replies>=2&&!excluded.has(first(s.name))&&!skipped(group.id,s.name)&&
-      !people.some(p=>p.id!==group.id&&p.owner!==group.id&&first(p.name)===first(s.name))):[];
+  const rootIds=Array.isArray(chat.characterIds)?chat.characterIds:roots.map(p=>p.id);
+  const speakers=[];
+  if(group){
+    const collective=/[&+/]|\b(?:and|duo|pair|couple|twins|siblings|brothers|sisters|roommates|friends|band|crew|family|team|group|trio|ensemble|cast|club|partners|housemates|coworkers)\b/i.test(group.name);
+    const eligible=s=>s.host===group.id&&s.replies>=2&&!excluded.has(first(s.name))&&!skipped(group.id,s.name)&&
+      !people.some(p=>p.id!==group.id&&p.owner!==group.id&&first(p.name)===first(s.name));
+    speakers.push(...speakerEvidence(turns,rootIds).filter(eligible));
+    const actors=narrativeEvidence(turns,rootIds).filter(eligible);
+    // For a title that doesn't identify a group, require independent card
+    // evidence of both names rather than relying on a guest-filled scene.
+    const supported=actors.filter(s=>collective||new RegExp("(?<![\\p{L}\\p{N}])"+s.name+"(?![\\p{L}\\p{N}])","u").test(group.appearance||""));
+    if(supported.length>=2)for(const s of supported){
+      if(!speakers.some(x=>first(x.name)===first(s.name)))speakers.push(s);
+    }
+  }
   const seen=new Set([...people.filter(p=>{
     const duo=/[&+,/]|\band\b/i.test(p.name);
     return !duo||!(p.group||p===group&&speakers.length>=2);

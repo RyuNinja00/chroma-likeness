@@ -1,7 +1,8 @@
 import {spicyEditProfile,spicyEditPrompt,spicyLocalEdit,spicyWardrobeChange,spicyQuality} from "./spicy-prompts.mjs";
+import {imagePath,capabilities,nearestRatio} from "./live-models.mjs";
 import {editorRoute,editorSettings,editSpec,writtenInput} from "./editor-routing.mjs";
-import {speakerEvidence,planningTurns,photoInstructions} from "./photo-policy.mjs";
-import { HttpError, parse } from "./api.mjs";
+import {narrativeEvidence,speakerEvidence,planningTurns,photoInstructions} from "./photo-policy.mjs";
+import { HttpError, parse, boundedBody } from "./api.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import {adultAnchor,adultWording,heatRule,mentionsMinor,minorMatch} from "./adult-rules.mjs";
 const roots={redpill:"https://api.redpill.ai/v1/chat/completions",nanogpt:"https://api.nano-gpt.com/api/v1/chat/completions",venice:"https://api.venice.ai/api/v1/chat/completions",spicyapi:"https://api.spicyapi.ai/v1/chat/completions"};
@@ -10,10 +11,10 @@ export const spicyGenerators=new Set(["bytedance/seedream-5.0-pro/text-to-image"
   "black-forest-labs/flux-2-pro/text-to-image","black-forest-labs/flux-2-dev/text-to-image",
   "alibaba/z-image-spicy-pro/text-to-image","alibaba/z-image-spicy/text-to-image"]);
 
-function spicyConfig(models,key){
+function spicyConfig(models,key,live){
   if(!key?.trim())throw Error("Enter your SpicyAPI key in Chroma’s Settings (or CHROMA_SPICYAPI_KEY on the server) to use SpicyAPI pictures");
-  if(!editSpec(models?.edit)||!spicyGenerators.has(models?.gen))
-    throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5, FLUX.2 Pro, FLUX.2 Dev Qwen Image Edit Spicy or Z-Image Turbo/Base LoRA for edits");
+  if(!editSpec(models?.edit)&&!(live&&imagePath(models?.edit,true))||!spicyGenerators.has(models?.gen)&&!(live&&imagePath(models?.gen,false)))
+    throw Error("Choose a supported SpicyAPI generation model and Seedream 5.0 Pro, Seedream 5.5, FLUX.2 Pro, FLUX.2 Dev, Qwen Image Edit Spicy or Z-Image Turbo/Base LoRA for edits");
   return {gen:models.gen,edit:models.edit,imageKey:key.trim()};
 }
 
@@ -37,7 +38,7 @@ export function validate(config, env=process.env) {
   if(imageProvider==="spicyapi"){
     if(shared)throw Error("SpicyAPI requires direct mode. Disable the shared media overlay first.");
     if(!textKey||!writer)throw Error("Configure a writing model and key");
-    return {provider,textKey,writer,imageProvider,shared,...editorSettings(config),...spicyConfig(config.models,spicyKey),
+    return {provider,textKey,writer,imageProvider,shared,...editorSettings(config),...spicyConfig(config.models,spicyKey,config.serverModelChecks==="live"),
       ratio:config.ratio||"auto",style:config.style||"auto",explicitRoute:config.explicitRoute==="chosen"?"chosen":"uncensored"};
   }
   if(!shared&&imageProvider==="comfyui"){
@@ -378,23 +379,7 @@ export function wardrobeState(state,people){
   }
   return {...state,outfits,outfitKeys};
 }
-// Read network responses with a hard byte limit before decoding.
-export async function boundedBody(response,maxBytes){
-  const declared=Number(response.headers.get("content-length")||0);
-  if(declared>maxBytes){await response.body?.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
-  if(!response.body)throw new Error("Provider returned an empty response");
-  const reader=response.body.getReader(), chunks=[];
-  let size=0;
-  try{
-    while(true){
-      const {done,value}=await reader.read();if(done)break;
-      size+=value.byteLength;
-      if(size>maxBytes){await reader.cancel().catch(()=>{});throw new Error("Provider response exceeds size limit");}
-      chunks.push(Buffer.from(value));
-    }
-  }finally{reader.releaseLock();}
-  return Buffer.concat(chunks,size);
-}
+export {boundedBody};
 async function boundedJson(response,maxBytes){return JSON.parse((await boundedBody(response,maxBytes)).toString("utf8"));}
 async function send(url,key,body,fetcher,timeout=120000) {
   const r=await fetcher(url,{method:"POST",headers:{authorization:"Bearer "+key,"content-type":"application/json"},body:JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(timeout)});
@@ -511,7 +496,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
     "Read recent turns oldest to newest. The final correction overrides earlier descriptions, then current tracker, then remembered state. Low confidence scores mean pay extra attention to matching that trait to the heart. Match speaker IDs and quoted speaker labels. Never picture a group card itself.",
     "Even with picture false, optionally update mood {level:0-10,note}, location, time, date, weather, activity and outfits by ID only on clear evidence. Preserve unchanged garments when one changes. Use the complete resulting outfit.",
     "For lookMode extract, return looks by ID with only stable physical traits explicitly in that card. For imagine, fill in unspecified physical traits consistently. Omit clothes, dialogue and setting. Apply the look to the prompt.",
-    options.discover?"For named adult fictional characters who speak or participate in at least two separate replies, return newPeople as [{host:card ID,name,appearance}] and userName if known. Exclude the player, bystanders and names only mentioned in passing. If one root card genuinely represents a duo or ensemble, return its ID as groupCard and list each missing member in newPeople even when picture is false. Use speakerLabels as evidence. Separate cards in one chat or a solo character quoting a friend do not qualify. Picture only existing member IDs.":"",
+    options.discover?"For named adult fictional characters who speak or participate in at least two separate replies, return newPeople as [{host:card ID,name,appearance}] and userName if known. Exclude the player, bystanders and names only mentioned in passing. If one root card genuinely represents a duo or ensemble, return its ID as groupCard and list each missing member in newPeople even when picture is false. Use speakerLabels or recurringActors as evidence. Count active members in narrated scenes even without Name: labels. Never treat a visiting character as part of a solo card. Separate cards in one chat or a solo character quoting a friend do not qualify. Picture only existing member IDs.":"",
     options.stateOnly?"State update only. Always return picture false.":"",
     options.caption?"Include text, one brief in-character line accompanying a photo.":"",
     options.frame?"Describe only photo "+options.frame.index+" of "+options.frame.total+" in the requested sequence. Return one standalone prompt for this frame, never a collage or a list.":"",
@@ -573,6 +558,7 @@ export async function plan(cfg,turns,people,mode,daily,fetcher=fetch,state={},ma
       {role:"system",content:system(insist)},
       {role:"user",content:JSON.stringify({mode,daily,manual,requestedScene:set?set.premise||null:direct?.scene||null,...(set?{photoCount:set.count,requestedShots:set.scenes.length?set.scenes:undefined,dare:set.dare||undefined}:{}),requestedCast:direct?.characterIds||null,style:cfg.style,
         memory,tracker:options.tracker,frame:options.frame,previousPhoto:options.previousPhoto,
+        recurringActors:options.discover?narrativeEvidence(turns,options.rootIds||people.filter(p=>!p.owner).map(p=>p.id)):undefined,
         speakerLabels:options.discover?speakerEvidence(turns,options.rootIds||people.filter(p=>!p.owner).map(p=>p.id)):undefined,
         characters:people.map(({id,name,owner,appearance,traits,confidence,closet,group,extract})=>({id,name,friendOf:owner,appearance,traits,confidence,group,lookMode:extract?.mode,
           outfit:state.outfits?.[id]||"",wardrobeKey:state.outfitKeys?.[id]||null,
@@ -698,15 +684,24 @@ function spicyRequest(cfg,p,cast,limit=Infinity){
     return {...base,prompt:[anchor,scene,...notes,q.look,q.limits].filter(Boolean).join(" ").slice(0,cap),references:[]};
   }
   const spec=editSpec(model);
-  if(!spec||cast.some(person=>!person.refs?.length)||cast.length>spec.refs)
+  const cap=referenceCapacity(cfg);
+  if(!spec&&cfg.live&&imagePath(model,true)){
+    // New editors use the generic numbered identity and garment instructions.
+    const request=imageRequest({...cfg,imageProvider:"generic",resolvedEditor:true},p,cast);
+    return {...request,provider:"spicyapi"};
+  }
+  if(!spec||cast.some(person=>!person.refs?.length)||cast.length>cap)
     throw Error("This edit requires one heart per person and a compatible editor");
   const single=cast.length===1;
-  const references=single?cast[0].refs.slice(0,Math.min(3,spec.refs)):cast.map(person=>person.refs[0]);
+  const garment=single&&p.clothing?.data&&!p.changeOutfit&&cap>1&&(!p.followPhoto||cap>2);
+  const slots=Math.min(3,cap-Number(!!garment));
+  const references=single?cast[0].refs.slice(0,slots):cast.map(person=>person.refs[0]);
+  if(single&&p.followPhoto&&slots>1)references[references.length-1]=cast[0].refs.at(-1);
   const angles=references.length-cast.length;
   const garments=[];
   if(!p.changeOutfit)for(const [index,person] of cast.entries()){
     const guidance=p.guidance?.find(g=>g.index===index);
-    const photo=Boolean(single&&p.clothing?.data&&spec.refs>references.length);
+    const photo=Boolean(garment);
     if(photo)references.push(p.clothing.data);
     const description=guidance?.description||p.clothing?.description||p.outfits?.[person.id];
     if(photo||description)garments.push({index,photo,description,notes:guidance?.emphasis,corrections:guidance?.corrections});
@@ -723,13 +718,17 @@ function spicyRequest(cfg,p,cast,limit=Infinity){
 }
 // Reserve the identity and an approved garment before adding optional angles.
 export function referenceCapacity(cfg){
+  const live=cfg.caps?.editing&&cfg.caps.model===cfg.edit?cfg.caps.refs:Infinity;
+  return Math.min(live,bundledCapacity(cfg));
+}
+function bundledCapacity(cfg){
   if(cfg.imageProvider==="runware"){
     if(cfg.edit==="runware:108@20")return 1;
     if(cfg.edit==="runware:108@22")return 3;
   }
   if(cfg.imageProvider==="venice"&&/^(?:seedream-v5-(?:5|pro)|qwen-image-3|minimax-h3-image|firered-image)-edit$|^qwen-edit-uncensored$/.test(cfg.edit))return 3;
   if(cfg.imageProvider==="openuncensored"&&/^qwen/.test(cfg.edit))return 3;
-  if(cfg.imageProvider==="spicyapi")return editSpec(cfg.edit)?.refs??1;
+  if(cfg.imageProvider==="spicyapi")return editSpec(cfg.edit)?.refs??(cfg.live?4:1);
   return 4;
 }
 export function imageRequest(cfg,p,person) {
@@ -747,7 +746,7 @@ export function imageRequest(cfg,p,person) {
   if(cfg.imageProvider==="spicyapi")return spicyRequest(cfg,p,cast);
   const faceOnly=cfg.imageProvider==="comfyui"&&cfg.comfyOrigin&&!/klein|flux[-_.]?2/i.test(cfg.edit);
   const cap=referenceCapacity(cfg);
-  const clothing=!faceOnly&&cap>1&&!p.changeOutfit&&cast.length===1&&p.clothing;
+  const clothing=!faceOnly&&cap>1&&(!p.followPhoto||cap>2)&&!p.changeOutfit&&cast.length===1&&p.clothing;
   const identitySlots=Math.min(3,cap-Number(!!clothing));
   const references=cast.length===1?cast[0].refs.slice(0,identitySlots):cast.flatMap(x=>x.refs.slice(0,1));
   if(p.followPhoto&&cast.length===1&&identitySlots>1&&cast[0].refs.length>identitySlots)
@@ -799,10 +798,39 @@ export function imageRequest(cfg,p,person) {
   const prompt=prefix+basePrompt+identity+directions+clothingTail+qualityTail;
   return {provider:cfg.imageProvider??"venice",model,ratio,width,height,prompt,references};
 }
+async function negotiate(cfg,editing,fetcher){
+  if(!cfg.live||cfg.shared)return cfg;
+  if(cfg.allowed&&!await cfg.allowed())throw Object.assign(Error("Model lookup cancelled"),{cancelled:true});
+  const caps=await capabilities(cfg,editing,fetcher);
+  if(caps.limit!=null&&caps.limit<64)throw Error("Model prompt limit too small");
+  return {...cfg,caps};
+}
+function applyLimits(cfg,request,p,person){
+  const caps=cfg.caps;
+  if(!caps||caps.model!==request.model||caps.editing!==!!request.references.length)return request;
+  if(request.references.length>caps.refs)throw Error("Too many references for the selected editor");
+  if(caps.limit&&request.prompt.length>caps.limit){
+    if(caps.editing&&request.provider==="spicyapi"&&editSpec(request.model))
+      request=spicyRequest(cfg,p,Array.isArray(person)?person:[person],caps.limit);
+    else request=rebuildToLimit(cfg,p,person,request,caps.limit);
+  }
+  const ratio=nearestRatio(request.ratio,caps.ratios);
+  if(caps.schema)request.editorSchema=caps.schema;
+  if(ratio){request.ratio=ratio;request.useRatio=true;}
+  else if(request.provider==="venice"&&caps.divisor>1&&caps.divisor<=512){
+    for(const key of ["width","height"])request[key]=Math.max(caps.divisor,Math.floor(request[key]/caps.divisor)*caps.divisor);
+  }
+  return request;
+}
 export async function image(cfg,p,person,fetcher=fetch){
   if(cfg.shared)throw Error("Shared media must go through Marinara");
   const cast=Array.isArray(person)?person:[person];
-  const route=editorRoute(cfg,p,cast);
+  let route=editorRoute(cfg,p,cast);
+  const heart=cast.some(c=>c.refs?.length);
+  if(cfg.live&&heart&&!route.written&&!route.alternates&&!route.blocked){
+    cfg=await negotiate(cfg,true,fetcher);
+    route=editorRoute(cfg,p,cast);
+  }
   if(route.blocked)throw Error("Choose a compatible editor for the requested pair");
   const original=cfg.edit;
   cfg={...cfg,resolvedEditor:true};
@@ -810,9 +838,15 @@ export async function image(cfg,p,person,fetcher=fetch){
   if(route.alternates){
     const {inspectEditor}=await import("./spicy-api.mjs");
     for(const edit of route.alternates){
-      const candidate=imageRequest({...cfg,edit},p,cast);
-      schema=await inspectEditor(candidate,cfg,fetcher);
-      if(schema){cfg={...cfg,edit};break;}
+      let next={...cfg,edit};
+      if(cfg.live){
+        try{next=await negotiate(next,true,fetcher);}
+        catch(e){if([404,410].includes(e.status)||e.message==="Model unavailable or mismatched")continue;throw e;}
+        if(next.caps.refs<cast.length)continue;
+      }
+      const candidate=applyLimits(next,imageRequest(next,p,cast),p,cast);
+      schema=await inspectEditor(candidate,next,fetcher);
+      if(schema){cfg=next;break;}
     }
     // When no handoff is listed, retain the user's repaint editor.
     if(!schema&&!route.repaint){
@@ -824,9 +858,14 @@ export async function image(cfg,p,person,fetcher=fetch){
     const next=writtenInput(p,cast);
     p=next.plan;person=next.cast;
   }
+  if(cfg.live&&heart&&!route.written&&cfg.caps?.model!==cfg.edit)cfg=await negotiate(cfg,true,fetcher);
+  if(cfg.live&&p.followPhoto&&cast[0].refs.length>1&&referenceCapacity(cfg)<2)
+    throw Error("Selected editor cannot keep both the heart and follow-up photo");
   let request=imageRequest(cfg,p,person);
   const routed=explicitRequest(cfg,p,person,request);
   if(routed){request=routed.request;cfg={...cfg,[request.references.length?"edit":"gen"]:routed.model};}
+  if(cfg.live&&(cfg.caps?.model!==request.model||cfg.caps.editing!==!!request.references.length))
+    cfg=await negotiate(cfg,!!request.references.length,fetcher);
   if(cfg.imageProvider==="comfyui"){
     const {renderComfy}=await import("./direct-comfy.mjs");
     try{return await renderComfy(request,cfg,cast,fetcher);}
@@ -850,6 +889,17 @@ export async function image(cfg,p,person,fetcher=fetch){
   // A limit learned from an earlier length error is applied before the first attempt across all providers.
   const learned=Number(cfg.promptLimits?.[request.provider+"|"+request.model]);
   if(learned>0&&request.prompt.length>learned)request=rebuildToLimit(cfg,p,person,request,learned);
+  request=applyLimits(cfg,request,p,person);
+  const prepareRetry=async plan=>{
+    if(!plan||!cfg.onImageRetry)return false;
+    if(cfg.live){
+      const role=plan.request.references.length?"edit":"gen";
+      const retryCfg=await negotiate({...cfg,[role]:plan.request.model},role==="edit",fetcher);
+      plan.request=applyLimits(retryCfg,plan.request,p,person);
+    }
+    return await cfg.onImageRetry(plan)===true;
+  };
+  if(cfg.live&&cfg.allowed&&!await cfg.allowed())throw Object.assign(Error("Generation cancelled"),{cancelled:true});
   if(cfg.imageProvider==="spicyapi"){
     const {renderSpicy}=await import("./spicy-api.mjs");
     if(schema&&!routed)request.editorSchema=schema;
@@ -857,7 +907,7 @@ export async function image(cfg,p,person,fetcher=fetch){
     catch(e){
       const plan=spicyRecovery(cfg,p,person,request,e);
       // No retry hook (a server test picture) means nobody reserved the second call: don't make it.
-      if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
+      if(!await prepareRetry(plan))throw e;
       const r=await renderSpicy(plan.request,cfg.imageKey,fetcher,{id:(cfg.jobId||randomUUID())+"-retry",allowed:cfg.allowed});
       return finish({...r,recovered:plan.reason},plan.request);
     }
@@ -868,12 +918,12 @@ export async function image(cfg,p,person,fetcher=fetch){
     const plan=imageRecovery(cfg,p,person,request,e);
     // The retry is a second paid image call: the worker reserves and records it first.
     // Without a hook that says yes (a server test picture), it is never made.
-    if(!plan||await cfg.onImageRetry?.(plan)!==true)throw e;
+    if(!await prepareRetry(plan))throw e;
     const r=await renderImage(plan.request,cfg.imageKey,fetcher,plan.request.references.length?"":cfg.negative,cfg.retryDelayMs);
     return finish({...r,recovered:plan.reason},plan.request);
   }
 }
-export async function renderImage({provider,model,ratio,width,height,prompt,references,omitSize},key,fetcher=fetch,negative="",retryDelayMs=1500){
+export async function renderImage({provider,model,ratio,width,height,prompt,references,omitSize,useRatio},key,fetcher=fetch,negative="",retryDelayMs=1500){
   const editing=references.length>0;
   if(provider==="openuncensored"){
     const sizes=[[1024,1024],[1024,1536],[1536,1024],[1024,1792],[1792,1024]];
@@ -915,13 +965,13 @@ export async function renderImage({provider,model,ratio,width,height,prompt,refe
   // As on main: safe_mode stays off, or Venice blurs adult pictures. The prompt carries the adult anchor.
   const useNegative=Boolean(negative&&supportsNegative("venice",model));
   const body=editing?{modelId:model,prompt,images:references,aspect_ratio:ratio,output_format:"png",safe_mode:false}
-    :{model,prompt,width,height,format:"png",safe_mode:false,...(useNegative?{negative_prompt:negative}:{})};
+    :{model,prompt,...(useRatio?{aspect_ratio:ratio}:{width,height}),format:"png",safe_mode:false,...(useNegative?{negative_prompt:negative}:{})};
   let r;
   try{
     r=await sendTransient(imageRoot+(editing?"multi-edit":"generate"),key,body,fetcher,360000,retryDelayMs);
   }catch(e){
     // Mirror extension.js: on non-editing Venice 400 dimension errors, swap width/height to aspect_ratio once.
-    if(!editing&&e?.status===400&&/width|height|aspect|resolution/i.test(String(e?.detail||""))){
+    if(!editing&&!useRatio&&e?.status===400&&/width|height|aspect|resolution/i.test(String(e?.detail||""))){
       const swapped={model,prompt,aspect_ratio:ratio,format:"png",safe_mode:false,...(useNegative?{negative_prompt:negative}:{})};
       r=await sendTransient(imageRoot+"generate",key,swapped,fetcher,360000,retryDelayMs);
     }else throw e;

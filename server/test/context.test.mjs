@@ -566,3 +566,39 @@ test("a requested retry does not lose discovery from the first writer answer",as
    {},false,null,{discover:true,capture:true,asked:true,onRetry:async()=>true});
  assert.equal(calls,2);assert.deepEqual(result.updates,proposal);
 });
+const narrated=duoReplies.map((row,i)=>({...row,content:i?
+  "“I brought tea,” said Mia. Jess smiled at the table.":"*Mia opens the door. Jess waves hello.*"}));
+test("unlabeled actors in a named duo or confirmed ensemble become separate saved subjects",async()=>{
+ for(const [name,groupCard,appearance] of [["Mia & Jess",undefined],["The Twins","p"],["Weekend at the lake","p","Mia and Jess share a lakeside cabin."]]){
+   const ext={};const api=duoApi(ext);
+   const found=await discover(api,{}, {id:"chat"},[{...ensemble,name,appearance}],narrated,proposal.newPeople,enabled,"Player",groupCard);
+   assert.equal(found,"p",name);assert.equal(ext.chromaLikenessGroup,true);
+   assert.deepEqual(Object.values(ext.chromaLikenessFriends).map(p=>p.name),["Mia","Jess"]);
+ }
+});
+test("two guest mentions, a quoted message, cross-card speakers or a solo host cannot establish an ensemble",async()=>{
+ const host={...ensemble,name:"The Twins"};
+ for(const [people,rows] of [
+   [[{...host,name:"Ren"}],narrated],
+   [[host],narrated.map(m=>({...m,content:"We talked about Mia and Jess."}))],
+   [[host],narrated.map(m=>({...m,content:"“Mia dances and Jess sings.”"}))],
+   [[host],[narrated[0],narrated[0]]],
+   [[host],[narrated[0],{...narrated[1],role:"user"}]],
+   [[host],[narrated[0],{...narrated[1],extra:{hiddenFromAI:true}}]],
+   [[host,{id:"q",name:"Ren"}],[narrated[0],{...narrated[1],characterId:"q"}]],
+   [[host,{id:"q",name:"Ren"}],narrated.map(m=>({...m,characterId:undefined}))]
+ ]){
+   const api=duoApi({chromaLikenessFriends:{fa:{name:"Mia"},fb:{name:"Jess"}}});
+   await discover(api,{}, {id:"chat"},people,rows,proposal.newPeople,enabled,null,"p");
+   assert.equal(api.writes.length,0);
+ }
+});
+test("writer sees recurring narrative actors per host, but never receives them when discovery is disabled",async()=>{
+ for(const discover of [false,true]){
+   await plan({provider:"nanogpt",writer:"w"},narrated,[ensemble],"conversation",null,async(_,o)=>{
+     const body=JSON.parse(JSON.parse(o.body).messages[1].content);
+     assert.deepEqual(body.recurringActors,discover?[{host:"p",name:"Mia",replies:2},{host:"p",name:"Jess",replies:2}]:undefined);
+     return Response.json({choices:[{message:{content:'{"picture":false}'}}]});
+   },{},false,null,{discover});
+ }
+});

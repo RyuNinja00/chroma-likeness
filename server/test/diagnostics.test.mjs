@@ -63,7 +63,7 @@ test("writerPing switches off Venice's system prompt",async()=>{
 test("the extension queues server tests and shows each result once",async()=>{
   const {readFileSync}=await import("node:fs"),{runInNewContext}=await import("node:vm");
   const ui=readFileSync(new URL("../../extension/Chroma%20Likeness/extension.js",import.meta.url),"utf8");
-  const code=ui.slice(ui.indexOf("let shownDiagnostic"),ui.indexOf('button(dockerBox,"Test server writer'));
+  const code=ui.slice(ui.indexOf("let shownDiagnostic"),ui.indexOf('button(dockerBox,"Check saved models on Docker'));
   const shared={serverWorkerStatus:{runtime:"node",at:Date.now(),diagnostics:1},serverRuntime:{enabled:true,revision:"r"}};
   const logs=[];
   const env={serverStore:{get:async()=>shared,patch:async p=>Object.assign(shared,p)},uid:()=>"t1",dockerTestLine:{textContent:""},logStep:m=>logs.push(m),Date};
@@ -74,6 +74,9 @@ test("the extension queues server tests and shows each result once",async()=>{
   shared.serverDiagnosticResult={id:"t1",kind:"writer",status:"ok",detail:"fine",workerVersion:"0.7.0"};
   env.show(shared);env.show(shared);
   assert.equal(logs.filter(x=>/Server writer test: ok/.test(x)).length,1);
+  await assert.rejects(env.queue("models"),/0\.17\.0/);
+  shared.serverWorkerStatus.modelChecks=1;
+  await env.queue("models");assert.equal(shared.serverDiagnostic.kind,"models");
   shared.serverWorkerStatus.diagnostics=undefined;delete shared.serverDiagnostic;
   await assert.rejects(env.queue("image"),/0\.7\.0/);
 });
