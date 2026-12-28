@@ -17,7 +17,7 @@ Use **Docker companion → Check saved models on Docker (no generation)** to ref
 
 ## Group cards and editor fallbacks
 
-Use worker **0.17.1** and client **server.45**. Check the active settings under **Docker companion**.
+Use worker **0.17.1** and client **server.46**. Check the active settings under **Docker companion**.
 
 **Groups** · Leave **Other characters in a chat** on automatic to let ordinary writer checks discover groups. No additional check runs just for discovery. Two different members must each have evidence in two distinct visible replies from the same host within the last 16 turns. The worker counts speaker labels and also detects repeated named actions or dialogue attributions in English. For example, “Mia opens the door. Jess waves.” followed by “Mia said hello. Jess smiled.” provides two observations of each. Narration needs a collective title such as *The Twins* or independent evidence of both names in the host appearance. The writer must identify the group or an exact two-name card title must match both attributed members. Both members must be saved first. User messages, hidden turns, duplicate replies, quoted blocks and lists of names alone cannot establish a group. A saved main heart blocks automatic conversion.
 
@@ -37,7 +37,7 @@ A model lookup does not submit an image. The worker reserves the attempt before 
 
 ## Direct providers and moving photos
 
-Use [worker 0.17.1 and client server.45](UNRAID.md#upgrade-worker-0171) together. Existing provider choices stay in place. The worker queues one job at a time across all monitored chats. A long clip or local render can delay other chats.
+Use [worker 0.17.1 and client server.46](UNRAID.md#upgrade-worker-0171) together. Existing provider choices stay in place. The worker queues one job at a time across all monitored chats. A long clip or local render can delay other chats.
 
 - **ComfyUI** · Set `CHROMA_COMFY_URL` on the Docker host to a trusted HTTP(S) origin reachable from the worker. Choose ComfyUI in Chroma. Pick models from the client catalogue or type exact filenames. The browser address never controls worker requests. Use the separate shared Engine setup for a credentialed connection or a custom graph. That setup keeps its own workflow.
 - **SDXL** · Chroma uses the original speed, detail and likeness controls. Hearts require IPAdapter Plus Face. A pair can have zero, one or two hearts. A single heart applies to its own side. Clothing guidance stays textual with this face adapter. Missing dependencies can stop the job before rendering.
@@ -51,7 +51,7 @@ Use [worker 0.17.1 and client server.45](UNRAID.md#upgrade-worker-0171) together
 
 ## Docker writer controls
 
-Use **worker 0.17.1** and [client 4.5.1-server.45](../releases/Chroma-Likeness-Marinara-4.5.1-server.45.zip) together. Keep your existing monitoring settings and provider configuration. An active worker with the new controls advertises `writerTools: 1`. In browser mode or with older workers the original client controls still use the browser writer.
+Use **worker 0.17.1** and [client 4.5.1-server.46](../releases/Chroma-Likeness-Marinara-4.5.1-server.46.zip) together. Keep your existing monitoring settings and provider configuration. An active worker with the new controls advertises `writerTools: 1`. In browser mode or with older workers the original client controls still use the browser writer.
 
 | Control | With this worker |
 | --- | --- |
@@ -72,7 +72,7 @@ Available since worker 0.13.5 with client server.40. In **Chat (Conversation) ·
 
 The default **cues** mode checks for photo actions, indirect requests like “Show me your outfit”, short replies to a recent offer and sends like “📸 Here I am”. It also asks the writer to evaluate a scene when your initiative or story setting allows a spontaneous photo. The writer can decline. A possible cue alone does not authorize a second writer call. The worker can consider more replies than 0.13.4, so check your rolling limits.
 
-In client server.45, **Server · photo checks** has three choices. **Use Docker’s setting** inherits the volume switch below. **Photo cues and initiative** or **Every eligible reply** overrides the switch. Save changes and look for **Photo checks** in Docker companion. Preview uses the same setting. Each photo plan considers up to 16 visible turns with the existing 21,600-character dialogue ceiling, reserving up to 6,000 characters for each of the two latest turns.
+In client server.46, **Server · photo checks** has three choices. **Use Docker’s setting** inherits the volume switch below. **Photo cues and initiative** or **Every eligible reply** overrides the switch. Save changes and look for **Photo checks** in Docker companion. Preview uses the same setting. Each photo plan considers up to 16 visible turns with the existing 21,600-character dialogue ceiling, reserving up to 6,000 characters for each of the two latest turns.
 
 For the earlier client's broader coverage, you can ask the writer to check **every eligible reply** in all monitored chats, including replies during the gap between unsolicited photos. This sends more conversation context to your configured writer. **Each extra check can cost a writer call and one job even if it produces no image.** Review scope and limits before enabling. To set the Docker default on a direct Unraid installation run the following command.
 
@@ -122,7 +122,7 @@ A `reply` job covers one photo. An automatic set uses `auto-frame` for each phot
 
 ## Manual picture controls
 
-Use client **4.5.1-server.45** with worker **0.17.1** or later. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.46** with worker **0.17.1** or later. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -376,11 +376,21 @@ Only the selected main card receives the copy. The source, character text, frien
 3. Return to Gallery to review the latest successful candidate for this chat. The worker neither posts to the conversation nor modifies a roleplay or game reply. Leaving the candidate alone keeps your current look. A new retry replaces the preview and leaves the earlier picture in the gallery.
 4. Select **Use this look as the new heart** to start a new revision with blank notes, no extra references and no active ratings. The card keeps its wardrobe. If a previous heart existed, **Restore previous heart** brings back the preceding heart and extras and reactivates its learning. One previous reference set is stored on the card. **Clear heart and learning** also removes this backup. Accepting a portrait does not automatically rewrite Marinara’s shared image appearance.
 
+## Browser rating access
+
+In server.46, the gallery and chat thumbs can save a vote even when a browser vision request returns HTTP 401 or 403. The vote has no learned traits. Chroma checks Marinara’s character card response before reporting success. Clicking the same thumb again removes the vote.
+
+Automatic mode prioritizes eligible Docker comparisons. Otherwise it can use the browser’s writing and vision provider, whose credentials can differ from Docker’s. After a denial it skips further automatic browser comparisons for that provider and model until you save settings or reload the tab. This does not change the server queue. A missing browser key or paused worker also leaves automatic fallback votes without a comparison.
+
+- To skip all comparisons, choose **Server-side automatic photos → Gallery likeness ratings for this session → Save rating only**.
+- To troubleshoot, check the provider named in the Activity log. In **Settings**, check access to the selected vision model and browser key. **Test writer + vision in this browser** makes small provider requests that can incur charges. The vision test uses a drawn circle.
+- To compare an existing vote after resolving access, save settings, remove that vote, then rate the photo again. Failed comparisons are never replayed automatically.
+
 ## Server likeness ratings
 
 Configure [RedPill vision](#redpill) or set `CHROMA_VENICE_KEY` and `CHROMA_GARMENT_VISION_MODEL` in the worker environment. Use a vision model that accepts at least two images and JSON output. This setting is shared with clothing analysis.
 
-1. Enable native monitoring and generate a new solo photo with the character’s current main heart. Select **Learn on server from solo worker photos** under **Gallery likeness ratings for this session**. The default keeps the original browser controls. Server learning requires the new client and worker, a current heart revision and a solo worker output of at most 4 MiB in the selected chat.
+1. Enable native monitoring and generate a new solo photo with the character’s current main heart. Choose **Always on the server** under **Gallery likeness ratings for this session** to require server comparisons. Automatic mode can fall back to the browser. Server learning requires the new client and worker, a current heart revision and a solo worker output of at most 4 MiB in the selected chat.
 2. Use the gallery thumbs and confirm the comparison. Only use fictional, clearly adult, fully clothed characters in ordinary scenes. A new comparison sends the **full heart and generated photo** to the confirmed vision provider and consumes one job and one text attempt. The queue holds one pending request per chat for up to 30 minutes. Monitoring must be active. You can close the tab once the request is queued.
 3. Check the receipt in the server section. A positive rating reinforces matching details. A poor rating emphasizes differences to correct against the heart. The worker accepts only face, eyes, nose, hair, skin and build labels. It preserves manual traits. Up to three weighted features inform planning and new solo and paired image prompts. For Venice, Runware and ComfyUI, a single reference in a pair is assigned to its owner even when that person comes second. Changing the heart excludes ratings tied to its previous revision. Older unversioned votes keep their original behavior.
 4. Tap the same thumb again to remove a vote. Reversing the vote can reuse the comparison stored in the local ledger when the model, photo and anchor still match. No new provider allowance is used for a cache hit. **Cancel queued likeness comparison** stops pending work. A submitted call can still be billed. A changed vote or reference during analysis prevents applying its result.

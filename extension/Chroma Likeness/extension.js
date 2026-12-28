@@ -221,7 +221,7 @@ function paintLog() {
   logBox.textContent = logLines.length ? logText() : "Nothing logged yet.";
   if (atBottom) logBox.scrollTop = logBox.scrollHeight;
 }
-const manifestVersion = "4.5.1-server.45";
+const manifestVersion = "4.5.1-server.46";
 const netDown = new Map(); // host → when it stopped answering
 const shortChat = (id) => "chat …" + String(id || "").slice(-6);
 async function request(url, opts = {}) {
@@ -255,7 +255,9 @@ async function request(url, opts = {}) {
       err = [message, typeof details === "string" ? details : details && JSON.stringify(details)]
         .filter(Boolean).join(" — ");
     } catch {}
-    if (new URL(url, location.href).origin === "https://api.redpill.ai") {
+    const endpoint = new URL(url, location.href);
+    if (endpoint.origin === "https://api.redpill.ai" ||
+        ([401,403].includes(r.status) && endpoint.pathname.endsWith("/chat/completions"))) {
       // Avoid echoing provider errors that could include credentials or chat data.
       err = ""; body = undefined;
     }
@@ -2042,7 +2044,7 @@ async function chatCompletion(body, key = textKey(), provider = textProvider()) 
     });
   } catch (e) {
     // Some models refuse JSON mode; retry once as plain text.
-    if (shaped.response_format && /response_format|json_object|json mode|not supported/i.test(e.message)) {
+    if (![401,403].includes(e.status) && shaped.response_format && /response_format|json_object|json mode|not supported/i.test(e.message)) {
       const { response_format, ...plain } = shaped;
       return sendChat(plain, key, provider);
     }
@@ -4067,10 +4069,12 @@ button(serverSection, "Disable server monitoring (return to browser)", async () 
   serverModeLine.textContent = "Browser mode selected.";
   note("Server monitoring disabled. Re-enable contextual photos in this browser if needed.");
 });
+// Session-only, keyed by provider and model. Never keep credentials here.
+const ratingVisionDenials=new Map();
 const likenessRoute=label(serverSection,"Gallery likeness ratings for this session",node("select"));
-options(likenessRoute,[["auto","Automatic · on the server for solo server photos, otherwise in this browser"],["browser","Always in this browser"],["worker","Always on the server (solo server photos only)"]]);
+options(likenessRoute,[["auto","Automatic · on the server for solo server photos, otherwise in this browser"],["browser","Always in this browser"],["worker","Always on the server (solo server photos only)"],["vote","Save rating only · no vision call"]]);
 const likenessReceipt=node("small");
-serverSection.append(node("small","Server ratings compare the heart with a new solo worker photo. Confirm each comparison. The worker can finish after you close this tab."),likenessReceipt);
+serverSection.append(node("small","Server ratings compare the heart with a new solo worker photo. Confirm each comparison. The worker can finish after you close this tab. Save rating only records your thumb without comparing photos."),likenessReceipt);
 let lastLikenessReceipt="",lastCardVisionReceipt="";
 button(serverSection,"Cancel queued likeness comparison",async()=>{
   const chat=chatId,shared=await serverStore?.get(),vote=shared?.["serverLikeness/"+chat];
@@ -4985,6 +4989,7 @@ button(controls, "Save settings", async () => {
     if(saved.config?.companion?.revision!==companion.revision)throw Error("Marinara did not confirm this save. Reload settings before retrying.");
     showDockerStatus(saved);
   }else dockerStatus.textContent="Saved locally only. Docker requires Marinara shared storage.";
+  ratingVisionDenials.clear();
   if (!config.autoConfigured) refreshPickers(true).then(maybeAutoConfigure).catch(() => {});
   await autoWatch();
   updateConnections();
@@ -8391,7 +8396,14 @@ async function updateReference(id, expected, change) {
       if(next.votes[key]!==current.votes[key])diff[key]=next.votes[key]||null;
     patch.ratings=diff;
   }
-  await saveProfile(id,patch);
+  const saved=await saveProfile(id,patch);
+  for(const [path,vote] of Object.entries(patch.ratings||{})){
+    const actual=saved.ratings?.[path];
+    if(saved.anchor?.revision!==expected.revision || (vote
+      ? actual?.direction!==vote.direction || actual.anchorRevision!==vote.anchorRevision ||
+        JSON.stringify(actual.keys)!==JSON.stringify(vote.keys)
+      : actual!=null))throw Error("Marinara did not confirm the rating change. Refresh the character folder.");
+  }
 }
 async function getPicture(path) {
   const blob=await (await request(path)).blob();
@@ -8457,34 +8469,54 @@ async function rate(row,direction,id=characterSelect.value) {
   if(!ref)throw Error("Heart a reference for this character first.");
   const path=imgPath(row.url);if(!path)throw Error("Unsupported image address.");
   if(path===ref.url)throw Error("Rate a follow-up picture against this reference.");
-  // Automatic: a solo photo the worker made with this heart is learned on the server,
-  // like the browser release learned from its own photos. Anything else stays here.
-  let route=likenessRoute.value;
-  if(route==="auto"){
-    const shared=serverStore&&await serverStore.get().catch(()=>null),control=shared?.serverRuntime;
-    const entry=shared?.["photos/"+id]?.find(x=>x.path===path&&x.chat===chatId);
-    route=control?.enabled&&!control.paused&&shared.serverWorkerStatus?.likenessLearning&&entry?.learnId&&entry.anchorRevision===ref.revision?"worker":"browser";
-  }
-  if(route==="worker"&&ref.votes?.[path]?.direction!==direction)
-    return queueLikeness(id,ref,path,direction);
-  if(ref.votes?.[path]?.direction===direction){
+  const previous=ref.votes?.[path]?.direction;
+  if(previous===direction){
     await updateReference(id,ref,r=>{const votes={...r.votes};delete votes[path];return {...r,votes};});
     note("Rating removed.");return;
   }
-  if(!modelFor("vision")){
-    await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys:[],anchorRevision:ref.revision}}}));
+  const route=likenessRoute.value;
+  if(route==="worker")return queueLikeness(id,ref,path,direction);
+  const save=async(keys,message)=>{
+    // Comparison can take longer than the card cache lifetime. Recheck before writing.
+    refCache.delete(id);
+    await updateReference(id,ref,r=>{
+      if(r.votes?.[path]?.direction!==previous)throw Error("Rating changed. Refresh the character folder.");
+      return {...r,votes:{...r.votes,[path]:{direction,keys,anchorRevision:ref.revision}}};
+    });
     await autoShare(id);
-    note("Rating saved. Choose a vision model in Settings to learn which features to reinforce.");return;
+    note("Rating saved. "+message);
+  };
+  if(route==="vote")return save([],"No vision comparison requested.");
+  if(route==="auto"){
+    const shared=serverStore&&await serverStore.get(),control=shared?.serverRuntime;
+    if(control?.enabled&&control.paused)return save([],"Vision skipped while Docker is paused.");
+    const entry=shared?.["photos/"+id]?.find(x=>x.path===path&&x.chat===chatId);
+    if(control?.enabled&&shared.serverWorkerStatus?.likenessLearning&&entry?.learnId&&entry.anchorRevision===ref.revision)
+      return queueLikeness(id,ref,path,direction);
   }
+  const provider=textProvider(),name=textProviderNames[provider],model=modelFor("vision");
+  if(!model)return save([],"Choose a vision model in Settings to learn which features to reinforce.");
+  if(!textKey(provider))return save([],"No "+name+" browser key. Vision comparison skipped.");
+  const pair=JSON.stringify([provider,model]);
+  const denied=status=>name+" browser vision denied access (HTTP "+status+"). No features learned. Check the browser key and model access, then save settings.";
+  if(route==="auto"&&ratingVisionDenials.has(pair))return save([],denied(ratingVisionDenials.get(pair)));
+  const photo=await getPicture(path);
   const cue=direction==="up"?"most clearly match":"most visibly differ";
-  const result=await inspectPhoto([ref.blob,await getPicture(path)],
-    'LEFT is the approved reference. RIGHT is the rated picture. Which stable features '+cue+
-    ' between the two? Choose up to three from face, eyes, nose, hair, skin, build. Ignore lighting, expression, pose and clothing. Never invent a hidden feature. Return {"keys":[]} if uncertain, otherwise put only the chosen keys in that array.');
+  let result;
+  try{
+    result=await inspectPhoto([ref.blob,photo],
+      'LEFT is the approved reference. RIGHT is the rated picture. Which stable features '+cue+
+      ' between the two? Choose up to three from face, eyes, nose, hair, skin, build. Ignore lighting, expression, pose and clothing. Never invent a hidden feature. Return {"keys":[]} if uncertain, otherwise put only the chosen keys in that array.');
+  }catch(e){
+    if(![401,403].includes(e?.status))throw e;
+    ratingVisionDenials.set(pair,e.status);
+    logStep(denied(e.status)+" Automatic browser comparisons paused for this model until settings are saved or this tab reloads.","warn");
+    return save([],denied(e.status));
+  }
+  ratingVisionDenials.delete(pair);
   if(!Array.isArray(result?.keys))throw Error("The vision model did not return a comparison. Rating was not saved.");
   const keys=[...new Set(result.keys.filter(k=>traitKeys.includes(k)))].slice(0,3);
-  await updateReference(id,ref,r=>({...r,votes:{...r.votes,[path]:{direction,keys,anchorRevision:ref.revision}}}));
-  await autoShare(id);
-  note(keys.length?"Rating saved. Reference features to reinforce: "+keys.join(", ")+".":"Rating saved. No clear feature difference or match identified.");
+  return save(keys,keys.length?"Reference features to reinforce: "+keys.join(", ")+".":"No clear feature difference or match identified.");
 }
 // A heart must be a picture an image model made (Likeness, or Marinara's own image tools), never an uploaded photo:
 // the likeness belongs to an invented character, not to a real person whose photo was dropped into the gallery.

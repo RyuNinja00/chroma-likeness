@@ -1,10 +1,14 @@
 # Chroma Likeness handoff
 
-Updated December 27, 2026 · [Client 4.5.1-server.45](releases/Chroma-Likeness-Marinara-4.5.1-server.45.zip) · Native Docker worker **0.17.1**
+Updated December 27, 2026 · [Client 4.5.1-server.46](releases/Chroma-Likeness-Marinara-4.5.1-server.46.zip) · Native Docker worker **0.17.1**
 
 ## Where to resume
 
 Use `main` for installation. Develop on `server-side` and promote verified changes to `feature/picture-test` before an approved release. [Unraid upgrade](server/UNRAID.md#upgrade-worker-0171) · [Compose upgrade](server/README.md#install-or-upgrade)
+
+## Client server.46 rating fix
+
+The chat and gallery thumbs use the same rating handler. A browser vision 401 or 403 used to prevent the card write. The client now verifies a plain vote, pauses repeated automatic comparisons for the denied model and offers a session-only vote option. Docker comparison receipts and worker 0.17.1 are unchanged. See [rating access](server/README.md#browser-rating-access) and [regression tests](server/test/rating-access.test.mjs). Tests use mocked responses. Live account access remains unverified.
 
 ## Video gallery integration in 0.17.1 and server.45
 
