@@ -175,7 +175,9 @@ async function runTask({model,prompt,references,ratio,strength,editorSchema,clip
   for(;;){
     if(task.taskId!==taskId)throw Error("SpicyAPI task changed");
     if(task.state==="succeeded"){
-      const asset=task.output?.assets?.[0];
+      const assets=task.output?.assets;
+      const asset=(video&&Array.isArray(assets)&&assets.find(a=>
+        /^video\//i.test(a?.mime||a?.contentType||"")||/\.(mp4|webm)(?:[?#]|$)/i.test(a?.url)))||assets?.[0];
       if(asset&&!asset.pending&&asset.url){
         phase={afterRender:true};
         const result=await request(storageUrl(asset.url),{method:"GET"},90000);

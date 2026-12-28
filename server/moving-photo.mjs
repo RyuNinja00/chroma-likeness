@@ -36,7 +36,7 @@ async function sourceFor(api,chat,req){
 export async function runClip(worker,ext,s,c,cfg,{chat,req},finish){
   const {api,ledger}=worker;
   const id=jobKey("moving-photo",chat.id,req.id);
-  const selected=config=>config?.videoOn!==false&&(config?.models?.video??clipModel)===req.model;
+  const selected=config=>config?.videoOn!==false&&(config?.charGallery!=="off"||req.saveVideo===true)&&(config?.models?.video??clipModel)===req.model;
   const key=(process.env.CHROMA_SPICYAPI_KEY||s.config.spicyKey||"").trim();
   if(!selected(s.config)||!key)return finish("Check video model and SpicyAPI key");
   if(ledger.state.jobs[id])return finish(ledger.state.jobs[id].status);
@@ -85,13 +85,14 @@ export async function runClip(worker,ext,s,c,cfg,{chat,req},finish){
       await ledger.mark(id,"cancelled-after-generation");return finish("cancelled-after-generation");
     }
     await ledger.mark(id,"uploading");
-    const row=await api.upload(chat.id,result.blob,result.model,motion);
+    const owner=before.cast[0].split("~friend~")[0];
+    const row=await api.uploadVideo(owner,result.blob,result.model,motion);
     await ledger.mark(id,"uploaded",{galleryId:row.id,galleryUrl:row.url});
     if(!await allowed()||!await same()||await worker.nativeBusy(chat.id)){
       await ledger.mark(id,"gallery-only");return finish("gallery-only");
     }
     await ledger.mark(id,"delivering");
-    await api.deliver(chat,before.reply,before.cast[0].split("~friend~")[0],row,motion,id,before.cast,"",{action:"append"},true);
+    await api.deliver(chat,before.reply,owner,row,motion,id,before.cast,"",{action:"append"},true);
     await ledger.mark(id,"done");
     await worker.cleanupSpool(id);
     worker.resultChat=chat.id;worker.resultAt=Date.now();worker.results.set(chat.id,worker.resultAt);

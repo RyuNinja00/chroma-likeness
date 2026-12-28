@@ -4,7 +4,7 @@ This installs one native Docker worker next to an existing Marinara Engine. It r
 
 **Already running the Compose worker?** Keep that project, network and data volume. The installer stops if it detects the Compose worker. See [existing Compose installations](#existing-compose-installations) below. Never run two workers on the same installation.
 
-## Test worker 0.17.0
+## Upgrade worker 0.17.1
 
 For an existing **direct** installation, pause jobs and wait for the drained confirmation. Back up Marinara. In the Unraid terminal, run the following block. It checks for the existing installation, makes a private backup of worker appdata beside the current directory and starts the installer. Press Enter at the prompts to keep saved values. Keep the backup private because it can contain provider keys.
 
@@ -19,14 +19,14 @@ For an existing **direct** installation, pause jobs and wait for the drained con
   }
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
-  git clone --depth 1 --branch feature/picture-test https://github.com/RyuNinja00/chroma-likeness.git "$work/chroma"
+  git clone --depth 1 --branch main https://github.com/RyuNinja00/chroma-likeness.git "$work/chroma"
   tar -czf "${home}-backup-$(date +%Y%m%d-%H%M%S).tar.gz" -C "$home" .
   CHROMA_HOME="$home" bash "$work/chroma/scripts/install-unraid.sh"
   docker exec chroma-likeness node -p "require('./package.json').version"
 )
 ```
 
-Check for **0.17.0**. Under **Marinara → Settings → Addons → Personal Extensions** replace Chroma Likeness with [Chroma-Likeness-Marinara-4.5.1-server.44.zip](../releases/Chroma-Likeness-Marinara-4.5.1-server.44.zip). Approve the replacement and reload each open Marinara tab. Verify monitoring scope, model selections and budgets before resuming. See [Docker writer controls](README.md#docker-writer-controls). The standard installation instructions below still target the main release.
+Check for **0.17.1**. Under **Marinara → Settings → Addons → Personal Extensions** replace Chroma Likeness with [Chroma-Likeness-Marinara-4.5.1-server.45.zip](../releases/Chroma-Likeness-Marinara-4.5.1-server.45.zip). Approve the replacement and reload each open Marinara tab. Verify monitoring scope, model selections and budgets before resuming. See [Docker writer controls](README.md#docker-writer-controls). The standard installation instructions below still target the main release.
 
 For the new build, review [live model checks](README.md#live-model-checks). Save the exact video model, resume your worker and use **Check saved models on Docker** to test provider metadata without creating a picture or clip. Live image limits are optional.
 
@@ -40,7 +40,7 @@ To [inspect the next rejected prompt](README.md#inspect-a-rejected-photo-prompt)
 
 ## Upgrading picture controls
 
-For the Handy compatibility update, keep client **4.5.1-server.40** if installed. Pause jobs and wait for the drained confirmation. Back up the private appdata directory. Update older clients in place, then repeat [step 2](#2-install-from-the-unraid-terminal) using the same URL and network. Press Enter to retain saved credentials. Confirm **0.13.2** in the Docker companion panel before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
+Install client **4.5.1-server.45** in place. Pause jobs and wait for the drained confirmation. Back up the private appdata directory. Update older clients in place, then repeat [step 2](#2-install-from-the-unraid-terminal) using the same URL and network. Press Enter to retain saved credentials. Confirm **0.17.1** in the Docker companion panel before resuming. In **Contextual chat photos**, try **Picture the last reply** on a pictured reply, then **Regenerate or replace a picture**. Confirm a replacement only after selecting the intended preview. Each test may incur provider charges. See [manual picture controls](README.md#manual-picture-controls).
 
 ## Recover a photo
 
@@ -52,12 +52,12 @@ Client server.27 and later copy the latest eight job summaries from each worker 
 
 ## 1. Configure the extension
 
-1. Import `Chroma-Likeness-Marinara-4.5.1-server.40.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
+1. Import `Chroma-Likeness-Marinara-4.5.1-server.45.zip` in Marinara under **Settings → Addons → Personal Extensions**. Replace the older Chroma copy if present, approve it and reload. If you already have this version, keep it.
 2. Open **Chroma Likeness → Settings**. Under **Writing and vision run on**, choose **RedPill (OpenAI compatible)**, **NanoGPT** or **Venice** and explicitly select **Writing model**. Use the exact provider model ID in the custom field if the list is unavailable.
 3. Under **Picture provider**, choose your provider. Explicitly select both **New pictures** and **Hearted pictures**. The worker needs saved choices even if the picker displays defaults. For SpicyAPI, choose a supported generator and Seedream 5.0 Pro, Seedream 5.5 or Qwen Image Edit Spicy for editing.
 4. Click **Save settings**. Leave monitoring off until setup passes. **Keys typed here are saved in Marinara and the worker uses them**, so you can press Enter at every key prompt in the installer. A key entered in the installer (or later with `manage.sh keys`) takes precedence over the extension’s copy. Marinara connection credentials are separate. Do this step before the installer: its preflight reads these settings and stops with “No Chroma settings saved yet” otherwise.
 
-Use worker 0.13.2 with client server.40 for [Character memory](README.md#character-memory). Check the reported worker version after the upgrade, then refresh memory. Monitor both the original conversation and its linked scene to carry outfits and scene details between them. See [context and continuity](README.md#context-and-continuity) for the scene editor and optional settings.
+Use worker 0.17.1 with client server.45 for [Character memory](README.md#character-memory). Check the reported worker version after the upgrade, then refresh memory. Monitor both the original conversation and its linked scene to carry outfits and scene details between them. See [context and continuity](README.md#context-and-continuity) for the scene editor and optional settings.
 
 **After upgrading** open **Chroma Likeness → Settings and diagnostics → Docker companion**. Check the reported writer and picture models, key locations and server vision model. Adjust the settings and click **Save settings**. Wait for **Docker applied the saved settings**. See [Docker companion settings](README.md#docker-companion-settings) for limits and scheduling. The terminal key manager remains available for rotating private keys.
 
@@ -77,7 +77,7 @@ Open **Unraid → Terminal** and paste the whole block. Use the same command for
 
 **If Git or authenticated access is unavailable on Unraid**, sign in to GitHub on your computer, open the [main branch](https://github.com/RyuNinja00/chroma-likeness/tree/main) and choose **Code → Download ZIP**. Extract the ZIP, copy the project to Unraid and run `bash scripts/install-unraid.sh` from the project root. Keep the `server` and `scripts` directories together.
 
-**Single-file alternative for direct mode** · Download the raw [Chroma-Unraid-0.13.2.sh](../releases/Chroma-Unraid-0.13.2.sh) file from GitHub and copy it to Unraid. Run `sha256sum Chroma-Unraid-0.13.2.sh` in that folder. Check that it matches `1199e5709c89b9aa6b6f29e9e61e2a2ebccab585d93106b28edc49f8154a502e` before running `bash Chroma-Unraid-0.13.2.sh`. Choose one installation method.
+**Single-file alternative for direct mode** · Download the raw [Chroma-Unraid-0.17.1.sh](../releases/Chroma-Unraid-0.17.1.sh) file from GitHub and copy it to Unraid. Run `sha256sum Chroma-Unraid-0.17.1.sh` in that folder. Check that it matches `fac4184abd3253949a5a58365a5f795953e720df6438b0c512ad4937bf949a53` before running `bash Chroma-Unraid-0.17.1.sh`. Choose one installation method.
 
 From an existing trusted checkout, run `bash scripts/install-unraid.sh` at the repository root. Docker pulls the Node base image and installs the worker dependencies during the build. No GitHub access is required by the running container.
 

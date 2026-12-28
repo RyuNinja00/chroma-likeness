@@ -17,7 +17,7 @@ Use **Docker companion → Check saved models on Docker (no generation)** to ref
 
 ## Group cards and editor fallbacks
 
-Use worker **0.17.0** and client **server.44**. Check the active settings under **Docker companion**.
+Use worker **0.17.1** and client **server.45**. Check the active settings under **Docker companion**.
 
 **Groups** · Leave **Other characters in a chat** on automatic to let ordinary writer checks discover groups. No additional check runs just for discovery. Two different members must each have evidence in two distinct visible replies from the same host within the last 16 turns. The worker counts speaker labels and also detects repeated named actions or dialogue attributions in English. For example, “Mia opens the door. Jess waves.” followed by “Mia said hello. Jess smiled.” provides two observations of each. Narration needs a collective title such as *The Twins* or independent evidence of both names in the host appearance. The writer must identify the group or an exact two-name card title must match both attributed members. Both members must be saved first. User messages, hidden turns, duplicate replies, quoted blocks and lists of names alone cannot establish a group. A saved main heart blocks automatic conversion.
 
@@ -37,7 +37,7 @@ A model lookup does not submit an image. The worker reserves the attempt before 
 
 ## Direct providers and moving photos
 
-Use [worker 0.17.0 and client server.44](UNRAID.md#test-worker-0170) together. Existing provider choices stay in place. The worker queues one job at a time across all monitored chats. A long clip or local render can delay other chats.
+Use [worker 0.17.1 and client server.45](UNRAID.md#upgrade-worker-0171) together. Existing provider choices stay in place. The worker queues one job at a time across all monitored chats. A long clip or local render can delay other chats.
 
 - **ComfyUI** · Set `CHROMA_COMFY_URL` on the Docker host to a trusted HTTP(S) origin reachable from the worker. Choose ComfyUI in Chroma. Pick models from the client catalogue or type exact filenames. The browser address never controls worker requests. Use the separate shared Engine setup for a credentialed connection or a custom graph. That setup keeps its own workflow.
 - **SDXL** · Chroma uses the original speed, detail and likeness controls. Hearts require IPAdapter Plus Face. A pair can have zero, one or two hearts. A single heart applies to its own side. Clothing guidance stays textual with this face adapter. Missing dependencies can stop the job before rendering.
@@ -45,11 +45,13 @@ Use [worker 0.17.0 and client server.44](UNRAID.md#test-worker-0170) together. E
 - **OpenUncensored** · Choose generation and edit models. Save the key in the worker as `CHROMA_OPENUNCENSORED_KEY` or in Chroma. The worker uses the original size choices, known negative-prompt support and inline image results. External result links are refused. A recognized size or length error can use one additional counted attempt. A failed download or ambiguous response never triggers another generation.
 - **Animate** · Enable moving photos, select an image-to-video model and save a SpicyAPI key on the worker or in Chroma. In the original chat select a visible, posted Chroma still and confirm Animate. This sends the description to the writer and the full image and motion instructions to SpicyAPI. Each clip uses one job, one writer attempt and one video attempt counted against the image allowance. A video can cost more than a still. The worker checks the provider's input schema and accepts MP4 or WebM results up to 30 MiB. Conversation gets a new message. Roleplay and Game receive an attachment on the source reply. An unavailable, hidden or changed source can stop the job. Source lookup searches the latest 320 messages. The local recovery spool also retains completed clips if delivery fails. Docker checks the selected model before the motion writer runs. An incompatible model consumes a local job claim but no writer or video attempt.
 
+**Video delivery** · The worker saves clips to the first pictured character’s video gallery and verifies the returned URL and file bytes before posting. Confirmation grants permission for this one gallery upload. A failed read or mismatched file leaves the job for review. Check the gallery and chat before retrying. The browser can also [send a saved MP4 or WebM](../README.md#moving-photos) without starting a paid task.
+
 **Video choices** · The client includes [Wan 2.2](https://spicyapi.ai/models/wan-2-2), [Kling 2.1](https://spicyapi.ai/models/kling-2-1) and [Kling O3](https://spicyapi.ai/models/kling-o3) alongside Wan 2.2 Spicy. Other SpicyAPI IDs ending in `/image-to-video` or `/i2v` are eligible if the current schema accepts one opening still and a five-second duration. Only the two known Wan 2.2 variants can omit the duration field. The worker selects 720p when offered and disables recognized optional audio switches. Unsupported settings, changed model choices and incompatible durations stop the request. Check the model and price before confirming. No automatic video model substitution or paid video retry occurs.
 
 ## Docker writer controls
 
-Use **worker 0.17.0** and [client 4.5.1-server.44](../releases/Chroma-Likeness-Marinara-4.5.1-server.44.zip) together. Keep your existing monitoring settings and provider configuration. An active worker with the new controls advertises `writerTools: 1`. In browser mode or with older workers the original client controls still use the browser writer.
+Use **worker 0.17.1** and [client 4.5.1-server.45](../releases/Chroma-Likeness-Marinara-4.5.1-server.45.zip) together. Keep your existing monitoring settings and provider configuration. An active worker with the new controls advertises `writerTools: 1`. In browser mode or with older workers the original client controls still use the browser writer.
 
 | Control | With this worker |
 | --- | --- |
@@ -70,7 +72,7 @@ Available since worker 0.13.5 with client server.40. In **Chat (Conversation) ·
 
 The default **cues** mode checks for photo actions, indirect requests like “Show me your outfit”, short replies to a recent offer and sends like “📸 Here I am”. It also asks the writer to evaluate a scene when your initiative or story setting allows a spontaneous photo. The writer can decline. A possible cue alone does not authorize a second writer call. The worker can consider more replies than 0.13.4, so check your rolling limits.
 
-In client server.44, **Server · photo checks** has three choices. **Use Docker’s setting** inherits the volume switch below. **Photo cues and initiative** or **Every eligible reply** overrides the switch. Save changes and look for **Photo checks** in Docker companion. Preview uses the same setting. Each photo plan considers up to 16 visible turns with the existing 21,600-character dialogue ceiling, reserving up to 6,000 characters for each of the two latest turns.
+In client server.45, **Server · photo checks** has three choices. **Use Docker’s setting** inherits the volume switch below. **Photo cues and initiative** or **Every eligible reply** overrides the switch. Save changes and look for **Photo checks** in Docker companion. Preview uses the same setting. Each photo plan considers up to 16 visible turns with the existing 21,600-character dialogue ceiling, reserving up to 6,000 characters for each of the two latest turns.
 
 For the earlier client's broader coverage, you can ask the writer to check **every eligible reply** in all monitored chats, including replies during the gap between unsolicited photos. This sends more conversation context to your configured writer. **Each extra check can cost a writer call and one job even if it produces no image.** Review scope and limits before enabling. To set the Docker default on a direct Unraid installation run the following command.
 
@@ -120,7 +122,7 @@ A `reply` job covers one photo. An automatic set uses `auto-frame` for each phot
 
 ## Manual picture controls
 
-Use client **4.5.1-server.40** with worker **0.13.2** or later. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
+Use client **4.5.1-server.45** with worker **0.17.1** or later. The worker advertises support in its heartbeat. Wait for that update before requesting a picture.
 
 | Action | Behavior |
 | --- | --- |
@@ -233,14 +235,12 @@ With automatic friend discovery enabled, a writer proposal needs a known host an
 
 ## Install or upgrade
 
-Use [the Unraid integration update](UNRAID.md#test-worker-0170) for the paired client and worker. Older clients can keep running but do not expose the new Docker controls.
+Use [the Unraid update](UNRAID.md#upgrade-worker-0171) for the paired client and worker. Older clients can keep running but do not expose the new Docker controls.
 
-**Testing 0.17.0 with Compose** · In the steps below use the `server/` sources from [feature/picture-test](https://github.com/RyuNinja00/chroma-likeness/tree/feature/picture-test/server) instead of the 0.13.2 release. Keep the same project, volume, network and private configuration. Include all worker modules. Check that the panel reports **0.17.0**.
-
-### Update an existing Compose worker to 0.13.2
+### Update an existing Compose worker to 0.17.1
 
 1. Pause jobs in Chroma and wait for the drained confirmation. Back up Marinara, the worker volume and your private configuration. Keep the original project name, network, volume, Compose files and environment options.
-2. In your existing Chroma checkout on `main`, run `git pull --ff-only origin main`. For a source-only installation, download the [0.13.2 worker bundle](https://github.com/RyuNinja00/chroma-likeness/blob/main/releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz) and its [checksum](https://github.com/RyuNinja00/chroma-likeness/blob/main/releases/chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz.sha256). Run `sha256sum -c chroma-native-worker-0.13.2-29a2e6cb5489.tar.gz.sha256` beside the download, extract it into a staging folder and update the worker modules, package.json and Dockerfile in the original build directory. Keep the existing `.env`.
+2. In your existing Chroma checkout on `main`, run `git pull --ff-only origin main`. For a source-only installation, download the [0.17.1 worker bundle](https://github.com/RyuNinja00/chroma-likeness/blob/main/releases/chroma-native-worker-0.17.1.tar.gz) and its [checksum](https://github.com/RyuNinja00/chroma-likeness/blob/main/releases/chroma-native-worker-0.17.1.tar.gz.sha256). Run `sha256sum -c chroma-native-worker-0.17.1.tar.gz.sha256` beside the download, extract it into a staging folder and update the worker modules, package.json and Dockerfile in the original build directory. Keep the existing `.env`.
 3. From the original `server/` folder, run the commands below. For shared scheduling, add `-f compose.yaml -f compose.shared.yaml` after **each** `docker compose`. Retain any other flags used by the original project.
 
 ```sh
@@ -249,7 +249,7 @@ docker compose build chroma-worker &&
   docker compose up -d --no-deps chroma-worker
 ```
 
-4. In **Settings and diagnostics → Docker companion**, confirm one worker reporting **0.13.2**, the expected providers and the original chat scope before resuming. If verification fails, keep jobs paused and redeploy the previous worker with the same data volume. Avoid starting a second worker.
+4. In **Settings and diagnostics → Docker companion**, confirm one worker reporting **0.17.1**, the expected providers and the original chat scope before resuming. If verification fails, keep jobs paused and redeploy the previous worker with the same data volume. Avoid starting a second worker.
 
 ### First Compose installation
 

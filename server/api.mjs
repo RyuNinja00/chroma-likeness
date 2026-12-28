@@ -130,7 +130,7 @@ export class Marinara {
     const f = new FormData();
     f.append("provider","chroma-likeness");
     f.append("model",model); f.append("prompt",prompt);
-    const extension={"image/png":"png","image/jpeg":"jpg","image/webp":"webp","video/mp4":"mp4","video/webm":"webm"}[image.type];
+    const extension={"image/png":"png","image/jpeg":"jpg","image/webp":"webp"}[image.type];
     if(!extension)throw new Error("Unsupported image MIME");
     f.append("file",image,"likeness."+extension);
     const row = await this.request("/api/gallery/" + enc(id) + "/upload","POST",f);
@@ -139,6 +139,29 @@ export class Marinara {
     if (url.origin !== this.config.origin || !/^\/api\/gallery\/file\/[^/]+\/[^/]+$/.test(url.pathname) || decodeURIComponent(url.pathname.split("/")[4])!==id)
       throw new Error("Unexpected gallery URL");
     return { id: row.id, url: url.pathname };
+  }
+  async uploadVideo(owner, clip, model, prompt) {
+    const ext = {"video/mp4":"mp4","video/webm":"webm"}[clip.type];
+    if (!ext || !owner || /^\.{1,2}$/.test(owner)) throw new Error("Invalid video or character");
+    const root = "/api/characters/" + enc(owner) + "/gallery/videos/";
+    const form = new FormData();
+    form.append("provider","chroma-likeness");
+    form.append("label","Chroma moving photo");
+    form.append("model",model);
+    form.append("prompt",prompt);
+    form.append("file",clip,"likeness."+ext);
+    const saved = await this.request(root+"upload","POST",form);
+    if (!saved?.id || typeof saved.url !== "string") throw new Error("Video upload unconfirmed");
+    const url = new URL(saved.url,this.config.origin);
+    const filename = url.pathname.split("/").at(-1);
+    if (url.origin !== this.config.origin || url.pathname !== root+"file/"+filename ||
+        !/^[a-zA-Z0-9_-]+\.(mp4|webm)$/i.test(filename) || !filename.toLowerCase().endsWith("."+ext))
+      throw new Error("Unexpected character video URL");
+    // Verify that Marinara serves the uploaded bytes before attaching a permanent link.
+    const response = await this.response(url.pathname);
+    const bytes = await boundedBody(response,clip.size);
+    if (!bytes.equals(Buffer.from(await clip.arrayBuffer()))) throw new Error("Saved video differs from upload");
+    return {id:saved.id,url:url.pathname,filename};
   }
   async mirrorCharacter(id, image) {
     const extension={"image/png":"png","image/jpeg":"jpg","image/webp":"webp"}[image.type];
@@ -150,8 +173,9 @@ export class Marinara {
     return Boolean(await this.findMessage(chatId,m=>delivered(m,jobId,url)));
   }
   async deliver(chat, reply, person, row, prompt, jobId, pictured=[person], text="", edit=null, clip=false) {
-    const attachment = {type:"image",url:row.url,galleryId:row.id,name:"Character picture",prompt,chromaServerJob:jobId,likenessCast:pictured};
-    if(clip)Object.assign(attachment,{type:"video",name:"Character video",durationSeconds:5});
+    const attachment = {url:row.url,prompt,chromaServerJob:jobId,likenessCast:pictured,
+      ...(clip ? {type:"video",videoId:row.id,filename:row.filename,name:"Character video",durationSeconds:5}
+               : {type:"image",galleryId:row.id,name:"Character picture"})};
     const extra = {chromaLikeness:true,likenessCast:pictured,chromaServerJob:jobId};
     const path = "/api/chats/" + enc(chat.id) + "/messages";
     const turns = await this.turns(chat.id,60);

@@ -27,10 +27,12 @@ async function fixture(t,mode="conversation"){
  const stats={writer:0,submits:0,uploads:0},opts={};
  const api=new Marinara({origin:"http://marinara"},async(url,o)=>{
    if(url.endsWith("portrait.png"))return new Response(png,{headers:{"content-type":"image/png"}});
-   if(url.endsWith("/gallery/a/upload")){
+   if(url.endsWith("/characters/p/gallery/videos/file/clip.mp4"))
+     return new Response(opts.broken?"invalid":"0000ftypisom0000");
+   if(url.endsWith("/characters/p/gallery/videos/upload")){
      if(opts.noUpload)throw Error("network");
      assert.equal(o.body.get("file").type,"video/mp4");stats.uploads++;
-     return Response.json({id:"v",url:"/api/gallery/file/a/clip.mp4"});
+     return Response.json({id:"v",url:opts.url||"/api/characters/p/gallery/videos/file/clip.mp4"});
    }
    if(url.includes("/messages?"))return Response.json(messages);
    if(url.endsWith("/messages")&&o.method==="POST")messages.push({id:"new",createdAt:new Date().toISOString(),...JSON.parse(o.body)});
@@ -50,6 +52,7 @@ async function fixture(t,mode="conversation"){
    if(u.hostname==="cdn.spicyapi.ai"){
      assert.ok(!new Headers(o.headers).has("authorization"));
      if(o.method==="PUT")return new Response(null);
+     assert.equal(u.pathname,"/out");
      return new Response(opts.badPayload?png:Buffer.from("0000ftypisom0000"));
    }
    assert.equal(o.headers.authorization,"Bearer spicy-secret");
@@ -68,7 +71,7 @@ async function fixture(t,mode="conversation"){
    if(!opts.schema){assert.equal(input.duration,"5");assert.equal(input.image_url,"spicy://f/fil_1");}
    assert.match(input.prompt,/smiles/);assert.ok(o.headers["Idempotency-Key"]);
    opts.sent?.();
-   return Response.json({taskId:"job_1",state:"succeeded",output:{assets:[{url:"https://cdn.spicyapi.ai/out"}]}});
+   return Response.json({taskId:"job_1",state:"succeeded",output:{assets:[{url:"https://cdn.spicyapi.ai/poster.png"},{url:"https://cdn.spicyapi.ai/out",mime:"video/mp4"}]}});
  };
  return {w,shared,ledger,messages,extra,stats,opts,gallery,job:()=>Object.values(ledger.state.jobs)[0]};
 }
@@ -79,6 +82,8 @@ for(const mode of ["conversation","roleplay","game"])test("one confirmed clip, n
  assert.deepEqual(ledger.usage(),{claims:1,text:1,image:1});
  assert.equal(job().spool,null);assert.equal(messages.length,mode==="conversation"?2:1);
  const clip=messages.at(-1).extra.attachments.at(-1);assert.equal(clip.type,"video");assert.equal(clip.durationSeconds,5);
+ assert.equal(clip.videoId,"v");assert.equal(clip.filename,"clip.mp4");assert.ok(!("galleryId" in clip));
+ assert.equal(clip.url,"/api/characters/p/gallery/videos/file/clip.mp4");
  assert.equal(messages[0].extra.attachments[0].type,"image");assert.equal(shared["nativeFrame/a"],undefined);
  delete shared["serverManualResult/a"];shared["serverManual/a"]=original;w.manualLast=false;await w.tick();
  assert.deepEqual(stats,{writer:1,submits:1,uploads:1});assert.deepEqual(ledger.state.cursors,{});
@@ -122,7 +127,7 @@ test("client offers Docker-only key animation and submits IDs only on confirmati
  assert.ok(controls.videoEnabled());
  const row={id:"still",url:path,prompt:"private"};
  await controls.animatePicture(row);assert.equal(queued,undefined);
- yes=true;await controls.animatePicture(row);assert.equal(queued["serverManual/a"].kind,"animate");
+ yes=true;await controls.animatePicture(row);assert.equal(queued["serverManual/a"].kind,"animate");assert.equal(queued["serverManual/a"].saveVideo,true);
  assert.doesNotMatch(JSON.stringify(queued),/private/);
  shared.serverWorkerStatus.clipSchemas=1;shared.config={models:{video:"kling/2.1/image-to-video"}};
  assert.ok(controls.videoEnabled());await controls.animatePicture(row);
@@ -167,4 +172,36 @@ test("video preflight refuses incompatible or changed selections before a writer
  for(const model of ["https://vendor/site/image-to-video","v/../image-to-video","v/model%2f/image-to-video","v/m/text-to-video","v/m/image-to-video?x"]){
    assert.equal(manualRequest({"serverManual/a":{...req(),model}},[chat],"r"),null);
  }
+});
+
+test("broken content, another owner and external video URLs retain the spool without posting",async t=>{
+ for(const opts of [{broken:true},{url:"/api/characters/q/gallery/videos/file/clip.mp4"},
+   {url:"https://other.invalid/api/characters/p/gallery/videos/file/clip.mp4"}]){
+   const f=await fixture(t);Object.assign(f.opts,opts);await f.w.tick();
+   assert.equal(f.job().status,"needs-review");assert.equal(f.job().spool.mime,"video/mp4");
+   assert.equal(f.messages.length,1);assert.equal(f.stats.uploads,1);
+ }
+});
+test("gallery opt-out requires per-clip consent before spending",async t=>{
+ const f=await fixture(t);f.shared.config.charGallery="off";
+ await f.w.tick();assert.equal(f.stats.writer,0);
+ f.shared["serverManual/a"]={...req(),id:"accepted",saveVideo:true};
+ f.w.manualLast=false;await f.w.tick();assert.equal(f.job()?.status,"done");
+});
+test("client rejects wrong-card links and confirms a decoded video frame before posting",async()=>{
+ const src=readFileSync(new URL("../../extension/Chroma%20Likeness/extension.js",import.meta.url),"utf8");
+ let player,posts=0,downloads=0,saved;
+ const controls=runInNewContext(src.slice(src.indexOf("function cardVideoPath("),src.indexOf("async function animatePicture("))+
+   "({sendClip,clipFile})",{URL,location:{origin:"https://host.test"},enc:encodeURIComponent,FormData,own:"chroma-likeness",
+   marinara:{setTimeout,clearTimeout},node:()=>player={removeAttribute(){},load(){},duration:1,videoWidth:64},
+   host:async()=>saved,store:async()=>[],postMedia:async()=>{posts++},showClip:()=>{downloads++},note(){},logStep(){}});
+ const clip=await controls.clipFile(new Blob(["0000ftypisom0000"]));
+ await assert.rejects(controls.clipFile(new Blob(["poster"])),/MP4/);
+ saved={id:"v",url:"/api/characters/q/gallery/videos/file/clip.mp4"};
+ await controls.sendClip("a","p",clip);assert.equal(downloads,1);assert.equal(player,undefined);
+ saved.url=saved.url.replace("/q/","/p/");
+ const failure=controls.sendClip("a","p",clip);await new Promise(setImmediate);
+ player.onerror();await failure;assert.equal(downloads,2);assert.equal(posts,0);
+ const success=controls.sendClip("a","p",clip);await new Promise(setImmediate);
+ assert.equal(posts,0);player.onloadeddata();await success;assert.equal(posts,1);
 });

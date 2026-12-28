@@ -2,19 +2,19 @@
 
 ## Native model checks and narrated groups
 
-Worker **0.17.0** and client **server.44** · [Settings](README.md#live-model-checks) · [Upgrade](UNRAID.md#test-worker-0170)
+Worker **0.17.1** and client **server.45** · [Settings](README.md#live-model-checks) · [Upgrade](UNRAID.md#upgrade-worker-0171)
 
 | Area | Implemented | Remaining differences |
 | --- | --- | --- |
 | Model negotiation | Optional live SpicyAPI and Venice metadata, reference capacity, prompt length, closest ratio and schema-based inputs. Manual checks use Docker credentials and generate nothing. | New SpicyAPI models use generic prompts. Complex required fields and automatic selection of a replacement for an unavailable saved model remain outside this release. |
-| Video | Confirmed single-still, five-second animation using selected compatible SpicyAPI models. The worker checks duration and source before upload. | No long clips, multiple shots, required second frames or custom audio. |
+| Video | Confirmed single-still, five-second animation using selected compatible SpicyAPI models. The worker checks duration and source before upload and verifies the saved character video before posting. | No long clips, multiple shots, required second frames or custom audio. |
 | Group cards | Repeated named actions and attributed dialogue can establish members without speaker labels. | English heuristics miss some phrasing. Ambiguous cards can be marked manually. Newly saved members enter the following plan. |
 
 See [catalogue tests](test/live-models.test.mjs), [provider tests](test/spicy-prompts.test.mjs), [motion tests](test/moving-photo.test.mjs) and [context tests](test/context.test.mjs). The earlier rows below apply to their respective builds.
 
 ## Group cards and editor fallbacks in 0.16.0
 
-[Worker settings and limitations](README.md#group-cards-and-editor-fallbacks) · [Unraid update](UNRAID.md#test-worker-0170)
+[Worker settings and limitations](README.md#group-cards-and-editor-fallbacks) · [Unraid update](UNRAID.md#upgrade-worker-0171)
 
 | Area | Restored | Remaining difference |
 | --- | --- | --- |

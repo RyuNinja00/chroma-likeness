@@ -11,7 +11,7 @@ Send the headers `x-marinara-csrf: 1` and `X-Admin-Secret` (taken from localStor
 | `GET /api/chats`, `GET /api/chats/:id` | `mode` (conversation, roleplay or game), `characterIds`, `connectionId`, `metadata` |
 | `PATCH /api/chats/:id/metadata` | Chat options |
 | `GET /api/chats/:id/messages?limit=N` | Recent messages. `extra` is a JSON string with `attachments`. Roles include assistant, narrator, character and model |
-| `POST /api/chats/:id/messages` | `{role, characterId, content, extra:{attachments:[{type:"image"or"video", url, galleryId, name, prompt, durationSeconds}]}}` |
+| `POST /api/chats/:id/messages` | `{role, characterId, content, extra:{attachments:[{type:"image"or"video", url, name, prompt, …}]}}` |
 | `PATCH /api/chats/:chatId/messages/:messageId/extra` | Adds pictures to an existing message (Roleplay). The extension sends the whole merged `extra` object, then the `{extra}` form if that doesn't work, and reads the message back to confirm |
 | `PATCH /api/chats/:chatId/messages/:messageId` | Edits content only |
 | `GET /api/connections`, `GET /api/connections/:id/models` | Fills the model dropdowns |
@@ -22,6 +22,10 @@ Send the headers `x-marinara-csrf: 1` and `X-Admin-Secret` (taken from localStor
 | `GET/PATCH /api/characters/:id` | Card data. PATCH takes `{data:{extensions}, skipVersionSnapshot, versionSource}`; it deep-merges, and `null` deletes |
 | `GET /api/gallery/:chatId`, `POST /api/gallery/:chatId/upload` | Gallery. Upload is FormData with provider, model, prompt and file. The extension's rows have provider `chroma-likeness` |
 | `GET /api/gallery/file/:chat/:file` | Image files |
+| `POST /api/characters/:id/gallery/videos/upload` | Multipart MP4 or WebM with label, provider, model, prompt and file. The returned clip supplies the attachment URL and videoId. |
+| `GET /api/characters/:id/gallery/videos/file/:filename` | Video playback with range support. Check a decoded frame with the native player before posting. |
+
+Checked against Marinara Engine [c917bd8](https://github.com/Pasta-Devs/Marinara-Engine/commit/c917bd8). The chat gallery upload validates image bytes. Video attachments use `type: "video"`, `filename`, `videoId` and the returned URL. Image attachments use `galleryId`.
 
 - Server-side extensions are sandboxed with no network access, which is why this one runs in the client with full page access.
 - Extension storage: `await marinara.storage.get()` returns this extension's stored object, and `await marinara.storage.patch(values)` merges top-level keys. The extension sends `null` to delete a key. It's documented for personal extensions; the code checks it exists and falls back to the browser.
